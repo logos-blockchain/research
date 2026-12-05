@@ -11,8 +11,9 @@ Measurements, 2026-12-05.
 - SLH-DSA does not fit this key: 0.58 s of sender time per message for the small sets, 68 KB per message for the fast ones.
 - Falcon is the smallest lattice option (6,252 bytes per message) and costs 20 ms of key generation per message.
 - A one-time hash signature (LM-OTS) costs 8,944 bytes and 0.41 ms per message at W=4, or 4,720 bytes and 3.1 ms at W=8.
+- Section 3 looks at larger curves, after the NSA advisory of December 2026. A pairing curve with a larger subgroup means a new scalar field, so it costs the same migration as a hash-based proof, and BLS12-381 does not have a larger subgroup. BW6-761 verifies in 13 ms against 2.3 ms and proves 5.6 times slower.
 
-**Limits.** One machine, an Apple M3, not the Raspberry Pi 5 reference of the benchmark document. The layer measurement is a model built from the same primitives, not the node code, and it leaves out the Proof of Quota. No proof system was measured. The LM-OTS and FN-DSA libraries are pre-release.
+**Limits.** One machine, an Apple M3, not the Raspberry Pi 5 reference of the benchmark document. The layer measurement is a model built from the same primitives, not the node code, and it leaves out the Proof of Quota. No proof system was measured. The LM-OTS and FN-DSA libraries are pre-release. Section 3 rests on an assumption that no public source confirms.
 
 ## What the specification fixes
 
@@ -100,6 +101,54 @@ The message after the key exchange change (22,142 bytes) and then the signature 
 - **LM-OTS.** The one-time signature inside LMS (RFC 8554, approved by NIST SP 800-208 as part of LMS). Signing two messages with one key breaks that key, and here the specification already gives each key one message. The public key is a 32-byte hash plus 24 bytes of identifier that a protocol could fix.
 - **Binding to the Proof of Quota.** The proof binds a 32-byte key. A hash-based public key fits as it is. An ML-DSA or FN-DSA key would be bound by its hash. This is my reading of the circuit input, not something the specification states.
 
+## 3. Larger curves
+
+### What the advisory says
+
+The NSA advisory "Immediate Actions to Push Toward Post-Quantum" (PP-26-4956, December 2026) names no broken algorithm. Its inventory step asks to check for "algorithms not approved in CNSA 2.0 or CNSA 1.0 (e.g., DSA, elliptic curves other than P-384 or P-521 for ECDH or ECDSA, EdDSA, deprecated Diffie-Hellman groups, pairing-based cryptography)". Its interim suite is CNSA 1.0: ECDH and ECDSA on P-384, RSA and Diffie-Hellman at 3072 bits, SHA-384. Its target suite is CNSA 2.0: ML-KEM-1024, ML-DSA-87, AES-256, SHA-384 or SHA-512, and LMS or XMSS for signing firmware and software. A hybrid key exchange is allowed.
+
+The joint statement of Anthropic and OpenAI of 5 December 2026 says that weaknesses were found "in the underlying mathematics" of some widely used cryptography, that NIST's post-quantum standards are not affected, and names no algorithm.
+
+The list above is what the approved suites exclude, so by itself it does not say that 256-bit curves are weak. This section assumes that they are, and that a larger subgroup restores the margin, and asks what that would cost here.
+
+### Proof system
+
+A pairing curve has two margins: the order r of the subgroup that holds the proof elements, and the extension field, attacked by the number field sieve. The second is why BN254 is rated at about 100 bits. A weakness of 256-bit curves concerns the first.
+
+Groth16 with arkworks 0.5, a circuit of 20,000 constraints and 9 public inputs (the Proof of Leadership has 20,460 and 9), one thread, median of three runs:
+
+| Curve | Subgroup r | Base field | Proof | Verification key | Prove | Verify |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BN254 (today) | 254 bits | 254 bits | 128 B | 552 B | 0.32 s | 2.3 ms |
+| BLS12-381 | 255 bits | 381 bits | 192 B | 824 B | 0.53 s | 3.0 ms |
+| BLS12-377 | 253 bits | 377 bits | 192 B | 824 B | 0.54 s | 2.9 ms |
+| BW6-761 | 377 bits | 761 bits | 288 B | 1,352 B | 1.77 s | 13.1 ms |
+| MNT4-753 | 753 bits | 753 bits | 380 B | 1,623 B | 5.82 s | 27.6 ms |
+| MNT6-753 | 753 bits | 753 bits | 475 B | 1,908 B | 8.31 s | 35.8 ms |
+
+The node proves with rapidsnark, which is faster than arkworks, so the ratios matter and not the times. Proving times vary by up to 10% between runs.
+
+- BLS12-381 raises the extension field margin (about 126 bits in the [IETF draft](https://www.ietf.org/archive/id/draft-irtf-cfrg-pairing-friendly-curves-08.html)) and leaves the subgroup at 255 bits.
+- Every curve with a larger subgroup has another scalar field. The Poseidon2 instance, every ZK key, commitment, nullifier and Merkle root, the lottery constants, the circuits and the trusted setup change with it. That is the list of a move to a hash-based proof.
+- circom 2.x accepts `bn128`, `bls12381`, `goldilocks`, `grumpkin`, `pallas`, `vesta` and `secq256r1` as fields, so none of the larger curves can be targeted with the present circuits toolchain. arkworks has BW6-761 and the MNT curves, gnark has BW6-761.
+- BN462 (r of 462 bits), BLS24-509 (409 bits) and BLS48-581 (518 bits) have no arkworks crate and are not measured. The first and last sizes are computed from the parameters in the IETF draft.
+
+### Signatures
+
+Same message as section 2, median of 2,000 runs (500 for P-521), pure Rust `p384` and `p521` 0.13:
+
+| Scheme | Public key | Signature | Key generation | Sign | Verify |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ed25519 (today) | 32 B | 64 B | 17 µs | 102 µs | 90 µs |
+| ECDSA P-384 | 49 B | 96 B | 476 µs | 566 µs | 994 µs |
+| ECDSA P-521 | 67 B | 132 B | 772 µs | 894 µs | 1,417 µs |
+| ML-DSA-44 (section 2) | 1,312 B | 2,420 B | 148 µs | 402 µs | 93 µs |
+| ML-DSA-87 (section 2) | 2,592 B | 4,627 B | 346 µs | 767 µs | 161 µs |
+
+- A larger curve buys small signatures and nothing against a quantum computer. ML-DSA verifies faster than P-384 in these libraries and is the end state.
+- `rustls` 0.23.46 has P-384 as a key exchange group and no hybrid of it with ML-KEM. Its hybrids are X25519MLKEM768 and SECP256R1MLKEM768. The key types of `libp2p-identity` 0.2.14 are Ed25519, RSA, secp256k1 and ECDSA.
+- For key exchange the hybrid with ML-KEM already carries the security if X25519 is weak.
+
 ## Standards, as of December 2026
 
 - FIPS 203 (ML-KEM), FIPS 204 (ML-DSA) and FIPS 205 (SLH-DSA) are final.
@@ -113,12 +162,14 @@ The message after the key exchange change (22,142 bytes) and then the signature 
 - The same change in the node's `blend/message` crate, with the Groth16 verification next to it.
 - XMSS, and LMS with a small tree.
 - A proof system for the Proof of Quota.
+- The extension field margin of the MNT curves, Poseidon2 parameters for the larger fields, and whether a setup ceremony exists for BW6-761.
 
 ## Reproduce
 
 ```sh
 cd bench/layer && cargo run --release
 cd bench/signatures && cargo run --release
+cd bench/curves && cargo run --release
 ```
 
 Outputs of the runs above are in `results/`.
