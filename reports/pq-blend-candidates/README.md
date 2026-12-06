@@ -136,7 +136,7 @@ Groth16 with arkworks 0.5, a circuit of 20,000 constraints and 9 public inputs (
 The node proves with rapidsnark, which is faster than arkworks, so the ratios matter and not the times. Proving times vary by up to 10% between runs.
 
 - BLS12-381 raises the extension field margin (about 126 bits in the [IETF draft](https://www.ietf.org/archive/id/draft-irtf-cfrg-pairing-friendly-curves-08.html)) and leaves the subgroup at 255 bits. It answers reading B and not reading A. circom and snarkjs support it, so the circuits toolchain stays, at 192-byte proofs and 1.7 times the proving time.
-- BW6-761 answers reading A: a 377-bit subgroup, at 5.6 times the proving and verification time of BN254.
+- BW6-761 answers reading A: a 377-bit subgroup, at 5.6 times the proving time and 5.8 times the verification time of BN254.
 - Every curve other than BN254, BLS12-381 included, has another scalar field. The Poseidon2 instance, every ZK key, commitment, nullifier and Merkle root, the lottery constants, the circuits and the trusted setup change with it. That is the list of a move to a hash-based proof.
 - circom 2.x accepts `bn128`, `bls12381`, `goldilocks`, `grumpkin`, `pallas`, `vesta` and `secq256r1` as fields, so BLS12-381 can be targeted with the present circuits toolchain and the curves with a larger subgroup cannot. arkworks has BW6-761 and the MNT curves, gnark has BW6-761.
 - BN462 (r of 462 bits), BLS24-509 (409 bits) and BLS48-581 (518 bits) have no arkworks crate and are not measured. The first and last sizes are computed from the parameters in the IETF draft.
