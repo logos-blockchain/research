@@ -118,6 +118,8 @@ That leaves two readings, and this section costs both:
 - **A, the subgroup.** Curves with a subgroup of about 256 bits are weaker than believed. BLS12-381 has a 255-bit subgroup and does not help.
 - **B, BN254 itself.** The weakness is on the side where BN254 was already weakest, its extension field. The warning names BN254 and clears a chain that runs on BLS12-381, which fits B better. This is my inference.
 
+Vitalik Buterin's post on the warning (as [reported](https://www.tokenpost.com/news/technology/69930)) leans to A. He reports unconfirmed word that elliptic curve discrete logarithms have become cheaper, "maybe O(n^(1/3))" or a subexponential cost with large constants, and says BLS12-381 is "no longer comfortably safe". He also puts BN254 at about 78 bits without any new attack, where this report uses the published estimates of about 100. None of this is published work.
+
 ### Proof system
 
 A pairing curve has two margins: the order r of the subgroup that holds the proof elements, and the extension field, attacked by the number field sieve. The second is why BN254 is rated at about 100 bits. A weakness of 256-bit curves concerns the first.
@@ -137,6 +139,7 @@ The node proves with rapidsnark, which is faster than arkworks, so the ratios ma
 
 - BLS12-381 raises the extension field margin (about 126 bits in the [IETF draft](https://www.ietf.org/archive/id/draft-irtf-cfrg-pairing-friendly-curves-08.html)) and leaves the subgroup at 255 bits. It answers reading B and not reading A. circom and snarkjs support it, so the circuits toolchain stays, at 192-byte proofs and 1.7 times the proving time.
 - BW6-761 answers reading A: a 377-bit subgroup, at 5.6 times the proving time and 5.8 times the verification time of BN254.
+- If the cost of a discrete logarithm were the cube root of r instead of the square root, the first guess in the post above, the subgroups would stand at about 85 bits for BN254, BLS12-381 and Ed25519, 126 bits for BW6-761, 128 bits for P-384 and 174 bits for P-521. This is arithmetic on a rumour and leaves out the extension field. Under a subexponential cost a larger curve gains less, and no figure can be given without the constants.
 - Every curve other than BN254, BLS12-381 included, has another scalar field. The Poseidon2 instance, every ZK key, commitment, nullifier and Merkle root, the lottery constants, the circuits and the trusted setup change with it. That is the list of a move to a hash-based proof.
 - circom 2.x accepts `bn128`, `bls12381`, `goldilocks`, `grumpkin`, `pallas`, `vesta` and `secq256r1` as fields, so BLS12-381 can be targeted with the present circuits toolchain and the curves with a larger subgroup cannot. arkworks has BW6-761 and the MNT curves, gnark has BW6-761.
 - BN462 (r of 462 bits), BLS24-509 (409 bits) and BLS48-581 (518 bits) have no arkworks crate and are not measured. The first and last sizes are computed from the parameters in the IETF draft.
