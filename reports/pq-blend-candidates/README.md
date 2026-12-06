@@ -11,7 +11,7 @@ Measurements, 2026-12-05.
 - SLH-DSA does not fit this key: 0.58 s of sender time per message for the small sets, 68 KB per message for the fast ones.
 - Falcon is the smallest lattice option (6,252 bytes per message) and costs 20 ms of key generation per message.
 - A one-time hash signature (LM-OTS) costs 8,944 bytes and 0.41 ms per message at W=4, or 4,720 bytes and 3.1 ms at W=8.
-- Section 3 looks at larger curves, after the NSA advisory of December 2026. A pairing curve with a larger subgroup means a new scalar field, so it costs the same migration as a hash-based proof, and BLS12-381 does not have a larger subgroup. BW6-761 verifies in 13 ms against 2.3 ms and proves 5.6 times slower.
+- Section 3 looks at larger curves, after the NSA advisory and the Ethereum Foundation warning on BN254 of December 2026. Any other pairing curve means a new scalar field, so the same state migration as a hash-based proof. If the weakness is specific to BN254, BLS12-381 keeps the circuits toolchain: 3.0 ms verification against 2.3 ms. If it is the 255-bit subgroup, BW6-761 is the candidate: 13 ms, proving 5.6 times slower, and a rewrite of the circuits.
 
 **Limits.** One machine, an Apple M3, not the Raspberry Pi 5 reference of the benchmark document. The layer measurement is a model built from the same primitives, not the node code, and it leaves out the Proof of Quota. No proof system was measured. The LM-OTS and FN-DSA libraries are pre-release. Section 3 rests on an assumption that no public source confirms.
 
@@ -109,7 +109,14 @@ The NSA advisory "Immediate Actions to Push Toward Post-Quantum" (PP-26-4956, De
 
 The joint statement of Anthropic and OpenAI of 5 December 2026 says that weaknesses were found "in the underlying mathematics" of some widely used cryptography, that NIST's post-quantum standards are not affected, and names no algorithm.
 
-The list above is what the approved suites exclude, so by itself it does not say that 256-bit curves are weak. This section assumes that they are, and that a larger subgroup restores the margin, and asks what that would cost here.
+The list above is what the approved suites exclude, so by itself it does not say that 256-bit curves are weak.
+
+On 6 December 2026 the Ethereum Foundation (Justin Drake and Antonio Sanso, as [reported](https://cryptobriefing.com/ethereum-foundation-tornado-cash-bn254-warning/)) wrote that BN254 "should be considered cryptographically insecure even against a classical (non-quantum) attacker", and that Ethereum L1, which uses BLS12-381, is not at risk. No attack and no cost is published.
+
+That leaves two readings, and this section costs both:
+
+- **A, the subgroup.** Curves with a subgroup of about 256 bits are weaker than believed. BLS12-381 has a 255-bit subgroup and does not help.
+- **B, BN254 itself.** The weakness is on the side where BN254 was already weakest, its extension field. The warning names BN254 and clears a chain that runs on BLS12-381, which fits B better. This is my inference.
 
 ### Proof system
 
@@ -128,9 +135,10 @@ Groth16 with arkworks 0.5, a circuit of 20,000 constraints and 9 public inputs (
 
 The node proves with rapidsnark, which is faster than arkworks, so the ratios matter and not the times. Proving times vary by up to 10% between runs.
 
-- BLS12-381 raises the extension field margin (about 126 bits in the [IETF draft](https://www.ietf.org/archive/id/draft-irtf-cfrg-pairing-friendly-curves-08.html)) and leaves the subgroup at 255 bits.
-- Every curve with a larger subgroup has another scalar field. The Poseidon2 instance, every ZK key, commitment, nullifier and Merkle root, the lottery constants, the circuits and the trusted setup change with it. That is the list of a move to a hash-based proof.
-- circom 2.x accepts `bn128`, `bls12381`, `goldilocks`, `grumpkin`, `pallas`, `vesta` and `secq256r1` as fields, so none of the larger curves can be targeted with the present circuits toolchain. arkworks has BW6-761 and the MNT curves, gnark has BW6-761.
+- BLS12-381 raises the extension field margin (about 126 bits in the [IETF draft](https://www.ietf.org/archive/id/draft-irtf-cfrg-pairing-friendly-curves-08.html)) and leaves the subgroup at 255 bits. It answers reading B and not reading A. circom and snarkjs support it, so the circuits toolchain stays, at 192-byte proofs and 1.7 times the proving time.
+- BW6-761 answers reading A: a 377-bit subgroup, at 5.6 times the proving and verification time of BN254.
+- Every curve other than BN254, BLS12-381 included, has another scalar field. The Poseidon2 instance, every ZK key, commitment, nullifier and Merkle root, the lottery constants, the circuits and the trusted setup change with it. That is the list of a move to a hash-based proof.
+- circom 2.x accepts `bn128`, `bls12381`, `goldilocks`, `grumpkin`, `pallas`, `vesta` and `secq256r1` as fields, so BLS12-381 can be targeted with the present circuits toolchain and the curves with a larger subgroup cannot. arkworks has BW6-761 and the MNT curves, gnark has BW6-761.
 - BN462 (r of 462 bits), BLS24-509 (409 bits) and BLS48-581 (518 bits) have no arkworks crate and are not measured. The first and last sizes are computed from the parameters in the IETF draft.
 
 ### Signatures
