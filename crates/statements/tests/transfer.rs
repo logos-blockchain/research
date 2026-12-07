@@ -1,7 +1,7 @@
 //! Tests of the ZKTransfer relation (spec §6). Every behavioural test runs for
 //! all four suites.
 
-use p3_field::{PrimeCharacteristicRing, PrimeField64};
+use p3_field::PrimeCharacteristicRing;
 use p3_goldilocks::Goldilocks;
 use pq_primitives::{Digest, GlP2, GlRpo, KbP2, KbRpo, MerklePath, Suite, path_root};
 use pq_statements::notes::{
@@ -11,24 +11,17 @@ use pq_statements::transfer::{
     DEPTH, MAX_INPUTS, MAX_OUTPUTS, TransferOutputs, TransferPublic, TransferViolation,
     TransferWitness, build_transfer, check_transfer,
 };
+mod common;
+
+use common::{random_digest, random_secret, zero};
+use rand::SeedableRng;
 use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
 
 type Public<S> = TransferPublic<<S as Suite>::F>;
 type Witness<S> = TransferWitness<<S as Suite>::F>;
 
 fn rng() -> SmallRng {
     SmallRng::seed_from_u64(0x7a11)
-}
-
-fn zero<S: Suite>() -> Digest<S::F> {
-    Digest::new::<S>(vec![S::F::ZERO; S::DIGEST_LEN])
-}
-
-fn random_elems<S: Suite>(rng: &mut SmallRng, n: usize) -> Vec<S::F> {
-    (0..n)
-        .map(|_| S::F::from_u64(rng.random_range(0..S::F::ORDER_U64)))
-        .collect()
 }
 
 fn build<S: Suite>(n_in: usize, n_out: usize) -> (Public<S>, Witness<S>) {
@@ -155,8 +148,8 @@ fn inactive_input_keys_are_masked<S: Suite>() {
     let mut rng = rng();
     let (p, mut w) = build::<S>(2, 3);
     let expected = check_transfer::<S>(&p, &w).unwrap();
-    w.inputs[3].spending_sk = random_elems::<S>(&mut rng, S::SECRET_LEN);
-    w.inputs[3].nonce = Digest::new::<S>(random_elems::<S>(&mut rng, S::DIGEST_LEN));
+    w.inputs[3].spending_sk = random_secret::<S>(&mut rng);
+    w.inputs[3].nonce = random_digest::<S>(&mut rng);
     assert_eq!(check_transfer::<S>(&p, &w), Ok(expected));
 }
 
@@ -178,7 +171,7 @@ fn nonce_randomness_changes_every_output<S: Suite>() {
                 assert_eq!(after.commitments[i], zero::<S>());
             }
         }
-        w.nonce_randomness = random_elems::<S>(&mut rng, S::SECRET_LEN);
+        w.nonce_randomness = random_secret::<S>(&mut rng);
         let other = check_transfer::<S>(&p, &w).unwrap();
         for i in 0..n_out {
             assert_ne!(other.commitments[i], before.commitments[i], "output {i}");

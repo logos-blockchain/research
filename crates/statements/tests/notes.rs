@@ -13,29 +13,14 @@ use pq_statements::notes::{
     eligible_leaf, entropy_contribution, lottery_ticket, nonce_seed, note_commitment,
     note_nullifier, nullifier_key, output_nonce, public_key, reward_nonce,
 };
+mod common;
+
+use common::{random_digest, random_secret, zero};
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 
 fn rng() -> SmallRng {
     SmallRng::seed_from_u64(0x5eed)
-}
-
-fn random_elems<S: Suite>(rng: &mut SmallRng, n: usize) -> Vec<S::F> {
-    (0..n)
-        .map(|_| S::F::from_u64(rng.random::<u64>() % S::F::ORDER_U64))
-        .collect()
-}
-
-fn random_digest<S: Suite>(rng: &mut SmallRng) -> Digest<S::F> {
-    Digest::new::<S>(random_elems::<S>(rng, S::DIGEST_LEN))
-}
-
-fn random_secret<S: Suite>(rng: &mut SmallRng) -> Vec<S::F> {
-    random_elems::<S>(rng, S::SECRET_LEN)
-}
-
-fn zero<S: Suite>() -> Digest<S::F> {
-    Digest::new::<S>(vec![S::F::ZERO; S::DIGEST_LEN])
 }
 
 fn limbs<S: Suite>(x: u64) -> Vec<S::F> {
