@@ -423,7 +423,20 @@ A comparison `a < c` of two integers in `m`-bit limbs is a *borrow chain*:
 `c − a − 1 = Σ_k d_k · 2^{mk}` with, in column `k`,
 `c_k − a_k − β_{k−1} = d_k − 2^m · β_k` (`β_{−1} = 1`), every `d_k < 2^m`, every borrow
 `β_k` a bit and the last borrow 0. Each column's two sides differ by less than
-`2^{m+1} + 2 < p`. `a ≤ c` is the same chain with `β_{−1} = 0`.
+`2^{m+1} + 2 < p`. `a ≤ c` is the same chain with `β_{−1} = 0`. The last borrow is a
+constrained bit: where the statement requires the comparison (P0–P4, Q0–Q2, the
+residue and canonical checks of O1 and O3) it is constrained to 0. Where the comparison
+is one alternative (P5 and the unspent part of Q4: `next_nf = 0^D` or `nf < next_nf`)
+or, in PoQ, where only the selected role's check must hold (Q3–Q5), the last borrow is
+an output bit: it enters the disjunction, and the bits of the lottery, unspent and PoW
+comparisons enter the role check of §8.5, as the circom's `is_leader` and
+`is_winning_pow` do. Every range check of a chain (its limbs,
+differences and borrows) stays unconditional, whatever the role. A one-element
+difference `c − a − 1 < 2^w` is a sound comparison only for operands below `2^w` with
+`2^{w+1} ≤ p` (Q2: `w = 20`), since a negative difference must wrap above `2^w`. It is
+not a comparison of field elements: on Goldilocks every element is below `2^64`, so
+range-checking `[c] − [a] − 1` to 64 bits accepts everything. Elements are compared by a
+borrow chain on their canonical limbs.
 
 **O1. Canonical decomposition (E-2 / L3, E-5, T2, L5).** In a circuit, an element read
 as an integer is decomposed into limbs *and* the decomposition is proven canonical, i.e.
@@ -444,15 +457,26 @@ check to `w` bits with `2^w < p` is already canonical. The complete list:
 | ticket integer (§2.4): P2, Q4 (lottery); PoW ticket (§8.4): Q5 | the first `k` elements `[d_i]` | canonical, `< p` | a non-canonical read only raises `ticket_int`, by `≥ p^{i+1}`, which never wins more (E-5); required so that the ticket integer is a function of the digest |
 | 64-bit integers (§2.1): `value_i`, `value'_j`, `value`, `slot`, `pol_sl`, the window slots, `reward_value` | 2 / 4 limbs | each `< 2^b` | inflation (O2); many encodings of `pol_sl` (§8.5 Range, L5) |
 | `excess_value` (§2.5) | 3 / 5 limbs | each `< 2^b` | inflation (O2) |
-| `index`, the selected quota (Q2) | one element | `< 2^20` | unbounded quota |
+| `index`, the selected quota (Q2) | one element | `< 2^20`; `index < quota(role)` as `quota(role) − index − 1 < 2^20`, sound since both are `< 2^20` and `2^21 ≤ p` | unbounded quota |
 | `t0`, `t1`, `pol_t0`, `pol_t1`, `pow_blend_difficulty` (§2.5; P0, Q0) | 6 / 10 limbs | each `< 2^b`, and the value `< VRF_order` by a borrow chain against the constant limbs of `VRF_order` | a statement the native checkers reject |
 | threshold residue `r` (O3) | `m`-bit limbs | `r < VRF_order` by a borrow chain | every note wins every slot (O3, E-2 / L3) |
 | quotient `q` (O3) | `m`-bit limbs | `q < 2^128` | the columns of `q · V` are unbounded |
-| multiplication limbs (O3) | the `m`-bit limbs of `v`, `t0`, `t1`, `q`, `r`, `[d_i]`, `pow_blend_difficulty` | each `< 2^m`; the recomposition of each encoding limb or element exact | a wrapped product (O3) |
+| multiplication limbs (O3) | the `m`-bit limbs of `v`, `t0`, `t1`, `q`, `r`, `[d_i]`, `pow_blend_difficulty`, with `m` dividing `b` (16 on Goldilocks, 8 on KoalaBear) | each `< 2^m`; each encoding limb split on its own, `e = Σ_j x_j · 2^{mj}`; each `[d_i]` split canonically | a wrapped product, or a 64-bit recomposition that aliases (O3) |
 | product and radix-conversion carries (O3) | one per column | range-checked to the column's bound (O3) | any threshold (O3) |
 | C5 carries (O2) | one per column | `c_k ∈ [−8, 7]` | any balance (O2, T2) |
-| comparison borrows: Q1 (`pol_sl − first`, `last − pol_sl`), `ticket_int < r` (P2, Q4), `ticket_int < pow_blend_difficulty` (Q5), `r < VRF_order`, the public values `< VRF_order` (P0, Q0), the KoalaBear `hi ≤ 0x7f00` above | one per limb | a bit; the difference limbs range-checked; the last borrow 0 | a slot outside the window (Q1), a losing ticket that wins |
+| comparisons: Q1 (`pol_sl − first`, `last − pol_sl`), `ticket_int < r` (P2, Q4), `ticket_int < pow_blend_difficulty` (Q5), `r < VRF_order`, the public values `< VRF_order` (P0, Q0), the per-element comparisons of the digest order (P4, P5, Q4; gadget below), the KoalaBear `hi ≤ 0x7f00` above; `index < quota(role)` (Q2, one element, above) | borrow chains: one borrow per limb | each borrow a bit; the difference limbs range-checked; the last borrow 0, or an output bit (P5 and Q4 disjunctions; Q4, Q5 role check; above) | a slot outside the window (Q1), a losing ticket that wins, a spent note unspent (P5, Q4) |
 | radix conversion, ticket ↔ threshold (O3) | `ticket_int` in `m`-bit limbs | the exact identity `ticket_int = Σ_{i<k} [d_i] · p^i` | any ticket integer |
+
+*Digest order gadget.* `a < b` on digests (§2.3) is decided at the first index where
+they differ, and that index is not a free hint. With a one-hot selector `s` (bits, `Σ_i
+s_i = 1`) and `pre_i = Σ_{t>i} s_t` (1 before the selected index), the circuit
+constrains `pre_i · (a_i − b_i) = 0` for every `i` (equality of elements, which is
+equality of canonical integers) and `[a_j] < [b_j]` at the selected index `j`, by a
+borrow chain on canonical limbs. Equivalently, per element: `eq_i` by an inverse gadget,
+`lt_i` by a borrow chain whose last borrow is an output bit, and `a < b` as `Σ_i lt_i ·
+Π_{t<i} eq_t`. A deciding index that is only a hint, with the earlier elements
+unconstrained, lets a prover decide at a later index: `a < b` whenever some element of
+`a` is below that of `b`.
 
 *Attack (digest order).* A spent `nf` has the low leaf `(low_nf, nf)`, so P5 / Q4 need
 `nf < next_nf` with `next_nf = nf`. Reading an element `next_nf_e` as `[nf_e] + p` (the
@@ -465,7 +489,9 @@ unspent, leads again (PoL) and counts again for the Leader quota (PoQ).
 KoalaBear in a full witness; on Goldilocks at least on the comparison gadget, with an
 element below `2^32 − 1`). (N1b) An element of the lottery ticket decomposed as
 `[d_i] + p`: rejected. (N1c) `pol_t0`, `t1` or `pow_blend_difficulty` equal to
-`VRF_order`, with limbs in range: rejected (P0, Q0).
+`VRF_order`, with limbs in range: rejected (P0, Q0). (N1d) Digests `a`, `b` with
+`[a_0] > [b_0]` and `[a_1] < [b_1]`, and the deciding index claimed to be 1: `a < b` is
+rejected (P4, P5, Q4). (N1e) `index = quota(role)`: rejected (Q2).
 
 **O2. ZKTransfer integers (T2).** C1, C4 and C5 of §6.5 are proven limb-wise, with the
 `L` limbs (2 / 4) of every value range-checked to `b` bits (§2.1):
@@ -519,65 +545,84 @@ Q0) and `v` the note value, the threshold of §4.2 is proven by:
 - `wins ⇔ ticket_int < r`, a borrow chain in a common radix (below).
 
 *Multiplication limbs.* The encoding widths of §2.1 and §2.5 (`b` = 32 / 16) are not
-multiplication widths: on KoalaBear one product of two 16-bit limbs, `(2^16 − 1)^2 =
-2^32 − 2^17 + 1`, exceeds `p`; on Goldilocks one product of two 32-bit limbs is below
-`p` by only `2^32`, so a column of two products, or of one product and a carry, can
-reach `p`. A circuit re-decomposes `v`, `t0`, `t1` (and `q`, `r`) into `m`-bit limbs
-(each `< 2^m`; the recomposition of an encoding limb is exact, both sides being `< 2^b <
-p`) and carries every product column `j`:
+multiplication widths: on KoalaBear one product of two 16-bit limbs,
+`(2^16 − 1)^2 = 2^32 − 2^17 + 1`, exceeds `p`; on Goldilocks one product of two 32-bit
+limbs is below `p` by only `2^32`, so a column of two products, or of one product and a
+carry, can reach `p`. A circuit splits each encoding limb into multiplication limbs of
+`m` bits, with `m` dividing `b`: `e = Σ_{j<b/m} x_j · 2^{mj}`, each `x_j < 2^m`. The
+split is exact, both sides being below `2^b < p`, and involves one encoding limb only. A
+width that does not divide `b` makes a multiplication limb straddle two encoding limbs,
+and the split becomes a recomposition across them, e.g. `e_0 + 2^32 · e_1 =
+Σ_j x_j · 2^{30j}` on Goldilocks: a 64-bit value as one field element, the form that
+"From field to integer" forbids (it aliases modulo `p`). The recommended widths are
+`m = 16` on Goldilocks and `m = 8` on KoalaBear. `q` and `r` are born as `m`-bit limbs,
+and each `[d_i]` is split canonically (O1). Every product column `j` is carried:
 
     Σ_{a+c=j} x_a · y_c + carry_{j−1} + addend_j = z_j + 2^m · carry_j
 
-with `z_j < 2^m` and each carry range-checked to its bound. *Rule:* in every column,
-`n · (2^m − 1)^2 + (carry bound) + (addend bound) < p`, with `n` the number of limb
-products in the column, so that no column reaches `p`. The most products per column,
-with one incoming carry and one addend limb of `m` bits:
+with `z_j < 2^m` and `carry_j` range-checked to `w` bits. *Rule (no wrap):* a column
+equation holds over the integers only if both of its sides, at the bounds that the range
+checks enforce (not at the honest values), stay below `p`:
 
-| Field | `m` | products per column |
-|---|---|---|
-| Goldilocks | 32 | 0 (one product and a carry can reach `p`) |
-| Goldilocks | 31 | 4 |
-| Goldilocks | 30 | 16 |
-| KoalaBear | 16 | 0 (one product exceeds `p`) |
-| KoalaBear | 15 | 1 |
-| KoalaBear | 14 | 7 |
-| KoalaBear | 13 | 31 |
+    left:  n · (2^m − 1)^2 + (2^w − 1) + (2^m − 1) < p
+    right: (2^m − 1) + 2^m · (2^w − 1) < p
 
-A column of a product has at most as many products as the shorter factor has limbs:
-`⌈64/m⌉` for the products by `v` (3 on Goldilocks at `m = 30`, 5 on KoalaBear at
-`m = 13` or 14), `⌈128/m⌉` for `q · V` (5 at `m = 30`; 10 at `m = 13` or 14), and up to
-`k · ⌈log2 p / m⌉` for the radix conversion below (9 on Goldilocks at `m = 30`, 15 on
-KoalaBear at `m = 13`). Uniform widths that satisfy the rule for every product of the
-statement are therefore `m ≤ 30` on Goldilocks and `m ≤ 13` on KoalaBear (`m = 14` fits
-the products by `v` but not the 10-product columns of `q · V`). A circuit may use other
-widths or another schedule when the rule holds for each of its columns.
+with `n` the number of limb products in the column, one addend limb, and `w` large
+enough for the honest carries. A column with signed terms must lie, at the enforced
+bounds, within one window of `p` consecutive integers. The most products per column
+under both bounds, with power-of-two carry ranges (the widths 30, 31, 13 and 14 do not
+divide `b` and are shown only to illustrate the rule):
+
+| Field | `m` | products per column | carry bits `w` |
+|---|---|---|---|
+| Goldilocks | 32 | 0 (one product and a carry can reach `p`) | — |
+| Goldilocks | 31 | 2 | 32 |
+| Goldilocks | 30 | 8 | 33 |
+| Goldilocks | 16 | 2 147 516 416 (≈ `2^31`) | 47 |
+| KoalaBear | 16 | 0 (one product exceeds `p`) | — |
+| KoalaBear | 14 | 4 | 16 |
+| KoalaBear | 13 | 16 | 17 |
+| KoalaBear | 8 | 16 448 | 22 |
+
+At the recommended widths the operands have `⌈64/m⌉` limbs for `v` (4 on Goldilocks, 8
+on KoalaBear), 12 / 20 for `t0`, `t1`, `r` and `V`, 8 / 16 for `q`, and 4 / 4 for each
+`[d_i]`. The longest columns are those of `q · V` (8 / 16 products) and of the radix
+conversion below, `Σ_{1≤i<k} [d_i] · p^i` (8 / 16 products, plus the addend `[d_0]`,
+since `p^0 = 1`); the products by `v` have 4 / 8. Honest carries fit in 19 / 12 bits,
+far inside both bounds. A circuit may use other widths dividing `b`, or another
+schedule, when both bounds hold for each of its columns.
 
 *Radix conversion.* The ticket integer is in base `p` (§2.4), the threshold in base
 `2^m`. The circuit computes `ticket_int = Σ_{i<k} [d_i] · p^i` in `m`-bit limbs with
-carried columns as above, from the canonical `[d_i]` (O1) and the constant limbs of
-`p^i`, then compares it with `r` by a borrow chain. The PoW win (Q5) is the same
-conversion of the PoW ticket and a borrow chain against `pow_blend_difficulty`
-(re-decomposed to `m` bits), with no reduction. Converting the threshold to base `p`
-instead is equally valid if it is proven as an exact identity.
+carried columns as above, from the canonical limbs of `[d_i]` (O1) and the constant
+limbs of `p^i`, then compares it with `r` by a borrow chain. The PoW win (Q5) is the
+same conversion of the PoW ticket and a borrow chain against `pow_blend_difficulty` (its
+encoding limbs split to `m` bits), with no reduction. Converting the threshold to base
+`p` instead is equally valid if it is proven as an exact identity.
 
-*Attack.* If only the limbs of `r` are range-checked (6 × 32 bits on Goldilocks, 10 × 16
-on KoalaBear), `(q − 1, r + V)` also satisfies the identity, and `r + V ≥ V >
-ticket_int` wins. This needs `q ≥ 1`, which holds for every `v ≥ 1`: `v · (t0 + t1 · v)
-≥ t0 + t1 = V + t0 − ⌊t1_constant / S²⌋ ≥ V`, since `t0 ≥ ⌊t1_constant / S²⌋` for every
-`S ≥ 1` (§4.2). On KoalaBear `⌊2^160 / V⌋ = 33`, so `r + V` fits for every `r`: every
-note of value `≥ 1` wins every slot. On Goldilocks `2^192 − p^3 ≈ 2^161.58`, so `r + V`
-fits when `r < 2^192 − p^3`, i.e. for every note whose honest win probability is below
-`2^-30.4` (`α < 2^-25.5`, below ≈ 20.6 LOGOS at `S = 10^18`, one LEPTA included): such a
-note wins every slot. The result is forged leadership in every PoL proof and every PoQ
-Leader proof. A product column that wraps modulo `p` (16-bit limbs multiplied on
-KoalaBear), or an unbounded carry, gives the same freedom.
+*Attack.* If only the limbs of `r` are range-checked, `(q − 1, r + V)` also satisfies
+the identity, and `r + V ≥ V > ticket_int` wins. The container of `r` is 192 bits on
+Goldilocks (6 × 32 bits in the encoding of §2.5, 12 × 16 at `m = 16`) and 160 bits on
+KoalaBear (10 × 16, or 20 × 8 at `m = 8`): the same in both representations, and a
+wider container only widens the attack. The forgery needs `q ≥ 1`, which holds for every
+`v ≥ 1`: `v · (t0 + t1 · v) ≥ t0 + t1 = V + t0 − ⌊t1_constant / S²⌋ ≥ V`, since
+`t0 ≥ ⌊t1_constant / S²⌋` for every `S ≥ 1` (§4.2). On KoalaBear `⌊2^160 / V⌋ = 33`, so
+`r + V` fits for every `r`: every note of value `≥ 1` wins every slot. On Goldilocks
+`⌊2^192 / V⌋ = 1` and `2^192 − p^3 ≈ 2^161.58`, so `r + V` fits when `r < 2^192 − p^3`,
+i.e. for every note whose honest win probability is below `2^-30.4` (`α < 2^-25.5`,
+below ≈ 20.6 LOGOS at `S = 10^18`, one LEPTA included): such a note wins every slot. The
+result is forged leadership in every PoL proof and every PoQ Leader proof. A product
+column that wraps modulo `p` (16-bit limbs multiplied on KoalaBear), or a carry range
+checked too wide for the right-hand bound, gives the same freedom.
 
 *Negative tests.* (N3a) For a note that loses honestly, the witness `(q − 1, r + V)`
-with the limbs of `r + V` in range (any note on KoalaBear; a note with
-`r < 2^192 − p^3` on Goldilocks): rejected by P2 and by the lottery check of Q4. (N3b)
-A product or conversion column whose carry is the field solution of its equation,
-outside its range: rejected. (N3c) `ticket_int = r` and `ticket_int =
-pow_blend_difficulty` (strictness): lose.
+with the limbs of `r + V` in range: rejected by P2 and by the lottery check of Q4. On
+KoalaBear any note serves; on Goldilocks the note needs `r < 2^192 − p^3` (e.g. a value
+of 1 LEPTA), in either representation. (N3b) A product or conversion column whose carry
+is the field solution of its equation, outside its range: rejected. (N3c)
+`ticket_int = r` and `ticket_int = pow_blend_difficulty` (strictness): lose. (N3d) A
+multiplication-limb split of a value across two encoding limbs (a 64-bit recomposition)
+that aliases modulo `p`: rejected.
 
 **O4. Constant lanes (H2).** Every lane that the hash definitions of §1.2–§1.4 fix is a
 constant of the AIR (preprocessed or fixed by the constraints), never a witness value:
@@ -594,42 +639,75 @@ constant of the AIR (preprocessed or fixed by the constraints), never a witness 
   zero;
 - (g) the reads: a digest is read only from `state[D..2D]` (the nullifier key from its
   first `SE` elements), a compression output only as in §1.4 step 2; no other output
-  lane enters a constraint.
+  lane enters a constraint;
+- (h) state continuity: in a hash of several blocks, the input of permutation `j + 1` is
+  the output of permutation `j` with block `j + 1` added into `state[D..W]`, every
+  capacity lane carried unchanged. The multi-block hashes (§5.2 table) are, on
+  Goldilocks, the note commitment (2 permutations), the nonce seed (3), the lottery
+  ticket (2) and the entropy contribution (2); on KoalaBear, the note commitment (3),
+  the eligible set leaf and the nullifier IMT leaf (2 each), the nonce seed (3), the
+  lottery ticket (2), the entropy contribution (2) and the selection randomness (2).
+  (The proof system's own sponges follow §1.5 as well, lane `W − 1` set before every
+  permutation; that is the prover's obligation, not the statement AIR's.)
 
 The tags are not computed in the circuit (they are constants of the suite, §1.3), and
-each derivation has the permutation count of §5.2. Free tail lanes of a careless AIR:
+each derivation has the permutation count of §5.2. Free tail lanes (c) of a careless
+AIR, for every derivation of §5.2:
 
 | Hash | Goldilocks (`R = 8`): `n`, free tail lanes | KoalaBear (`R = 15`): `n`, free tail lanes |
 |---|---|---|
-| note nullifier | 7, 1 | 15, 0 |
-| key nullifier (PoQ) | 4, 4 | 9, 6 |
+| nullifier key (`NF_KDF_V1`) | 3, 5 | 6, 9 |
+| public key (`KDF`) | 3, 5 | 6, 9 |
 | note commitment | 14, 2 | 31, 14 |
-| Jive (`l ‖ r`, zero lanes `2D..W`) | 8, 4 | 18, 6 |
+| note nullifier | 7, 1 | 15, 0 |
+| eligible set leaf | 8, 0 | 18, 12 |
+| nullifier IMT leaf | 8, 0 | 18, 12 |
+| nonce seed | 19, 5 | 42, 3 |
+| lottery ticket | 13, 3 | 28, 2 |
+| entropy contribution | 9, 7 | 19, 11 |
+| reward nonce | 5, 3 | 10, 5 |
+| PoW ticket | 7, 1 | 15, 0 |
+| selection randomness | 8, 0 | 16, 14 |
+| key nullifier | 4, 4 | 9, 6 |
+| Jive: output nonce, Merkle node (`l ‖ r`, zero lanes `2D..W`) | 8, 4 | 18, 6 |
 
-The capacity lanes (a) and the initial rate (b) are free inputs in every suite as well.
+The capacity lanes (a), the initial rate (b) and, in a multi-block hash, the carried
+state (h) are free inputs in every suite as well, whatever the tail.
 
 *Attack.* A free lane is a free input of the hash. A free lane of the note nullifier (a
 tail lane on Goldilocks; the length or a tag lane in every suite) gives fresh nullifiers
 for a spent note, `p` per free lane, which pass the IMT non-membership and C2: unlimited
-double spends. A free lane of the key nullifier, of the selection randomness or of the
-Leader `x` padding gives fresh key nullifiers for one key and index: unlimited PoQ
-quota. A free lane of an output nonce (its padding or its Jive lanes) makes the output
+double spends. A free lane of the lottery ticket lets the prover grind the ticket: a
+note whose honest win probability is `w` wins any slot after ≈ `1/w` hashes (PoL and the
+PoQ Leader role). A free lane of the PoW ticket wins the Pow role at will. A free lane
+of the entropy contribution lets a leader choose its contribution to the epoch nonce. A
+free lane of the key nullifier, of the selection randomness or of the Leader `x` padding
+gives fresh key nullifiers for one key and index: unlimited PoQ quota. A free lane of an
+output nonce (its padding or its Jive lanes) or of the nonce seed makes the output
 nonces prover-chosen, which breaks RFC-588 uniqueness (§6.5, precondition). A witness
-`n` or tag collapses the domain separation of §1.2–§1.3. Free Jive lanes on a Merkle
-node do not make path forgery cheaper, but void the bounds of §1.4, which assume them
-zero.
+`n` or tag collapses the domain separation of §1.2–§1.3. A free lane elsewhere (key
+derivations, commitments, set and IMT leaves, reward nonce) computes another function
+than the one the ledger and the other statements use, and is excluded whatever its
+immediate use. Free Jive lanes on a Merkle node do not make path forgery cheaper, but
+void the bounds of §1.4, which assume them zero.
 
 *Negative tests.* (N4) A trace honest except for one of these lanes, set non-zero with
 the permutation recomputed: rejected, for each of a tail lane of the note nullifier
-(Goldilocks), a tail lane of the key nullifier (both fields), the length lane and one
-tag lane of the note nullifier, lane `2D` of an output-nonce compression and of a Merkle
-node, the second element of `[i, 0, …, 0]`, and one padding element of the Leader `x`.
+(Goldilocks), of the lottery ticket, of the PoW ticket (Goldilocks), of the entropy
+contribution and of the key nullifier (both fields); the length lane and one tag lane of
+the note nullifier; lane `2D` of an output-nonce compression and of a Merkle node; the
+second element of `[i, 0, …, 0]`; one padding element of the Leader `x`; and, in a
+multi-block hash (the lottery ticket in both fields), one capacity lane of the second
+permutation's input changed from the first permutation's output.
 
 **O5. Digest equality and distinctness (T6).**
 
 - Every equality of digests compares all `D` elements: C3
   (`a_i · (root_{i,e} − tx_cm_root_e) = 0` for every `e < D`), P1, P3, Q3 (registered),
-  Q4 (aged), and the zero test `next_nf = 0^D` of P5 and Q4.
+  Q4 (aged), and the zero test `next_nf = 0^D` of P5 and Q4. Where the result is a bit
+  rather than a requirement (Q3, Q4 and the `next_nf = 0^D` alternative of P5 and Q4),
+  it is the product over all `D` elements of per-element equality bits, each proven by
+  an inverse gadget (`δ · inv = 1 − eq`, `δ · eq = 0` for the difference `δ`).
 - C2 (`a_i ∧ a_j ⇒ N_i ≠ N_j`) is proven by an inverse: of the difference of one
   element, at an index the prover chooses where they differ, or of a combination `Σ_e
   γ^e · (N_{i,e} − N_{j,e})` with `γ` an extension-field challenge drawn after the
@@ -655,6 +733,9 @@ a proof absorbs:
 - the full proof-system configuration, i.e. every parameter the verifier depends on
   (permutation and proof hashing, §1.5; extension degree; blowup; number of queries;
   grinding; FRI parameters; trace shape);
+- the verifying key: the AIR and the commitment to its preprocessed columns (the
+  constant lanes of O4, the round constants), fixed by the verifier for each statement
+  and suite and never taken from the proof;
 - every public input and every public output, in the encodings of §2.5. The outputs are
   public values of the proof exactly as the inputs: ZKTransfer `N_0 … N_3`,
   `C_0 … C_7` and `excess_value` (§6.3); PoL `entropy_contribution` and
@@ -680,7 +761,8 @@ variable length makes `"A"` and `"A\0"` one transcript input.
 input or output element changed (each in turn, e.g. one element of `N_0`, one limb of
 `excess_value`, one element of `key_nullifier`); another statement ID, suite or
 configuration parameter; another `msg`, `k_part_one` or `k_part_two`; a `msg` of 31 or
-33 bytes (a trailing zero byte removed or appended).
+33 bytes (a trailing zero byte removed or appended); a preprocessed commitment supplied
+with the proof instead of the verifier's.
 
 ## 3. Trees
 
@@ -1633,98 +1715,98 @@ cites the obligation of §2.6 that replaces it.
 | `hash_bn/poseidon2_perm.circom:204` `Compression` | 2-to-1 compression | §1.4 Jive, lanes `2D..W` constant zero (§2.6 O4); key derivations as tagged hashes (§5.2) |
 | `misc/constants.circom:13-88` | the DST constants | §1.3 `Dst` |
 | `misc/constants.circom:8-11` `INV_2` | `1/2` for the Lagrange selectors | §8.4 Mux |
-| `hash_bn/merkle.circom:9-29` `compute_merkle_root` | the root from a leaf, nodes and selectors | §3.1 `path_root` |
+| `hash_bn/merkle.circom:9-29` `compute_merkle_root` | the root from a leaf, nodes and selectors | §3.1 `path_root`; the Jive lanes constant (§2.6 O4) |
 | `hash_bn/merkle.circom:34-55` `proof_of_membership` | `out = [root computed = root]` | §3.1 (a path valid for a root); the roots compared on all `D` elements (§2.6 O5) |
 | `misc/comparator.circom:10-60` `SafeFullLessThan` | strict order of two field elements, each decomposed canonically (`Num2Bits_strict`, `:15-16`) | §2.3 digest order; §2.4, §4.2 ticket integers: canonical decomposition (§2.6 O1); for the ticket against the threshold or the difficulty, radix conversion and a borrow chain, since neither is a field element here (§2.6 O3) |
 | `misc/comparator.circom:64-80` `SafeLessThan(n)` | both operands `< 2^n`, then `in[0] < in[1]` | §6.5 C5 and Range: limb columns with bounded carries, not one field element (§2.6 O2); §8.5 Q2: one element `< 2^20` (§2.6 O1) |
 | `misc/comparator.circom:83-104` `DistinctWhenActive` | active entries pairwise distinct | §6.5 C2, by an inverse (§2.6 O5) |
 | `misc/arithmetic.circom:4-16` `Sum64` | sum of the values | §6.5 C5 (integer sums): column sums of limbs, never one field element (§2.6 O2) |
-| `ledger/notes.circom:8-17` | nullifier key | §5.2 |
-| `ledger/notes.circom:19-28` | public key | §5.2 |
-| `ledger/notes.circom:30-45` | note commitment | §5.2 |
-| `ledger/notes.circom:47-58` | note nullifier | §5.2 |
+| `ledger/notes.circom:8-17` | nullifier key | §5.2; constant lanes (§2.6 O4) |
+| `ledger/notes.circom:19-28` | public key | §5.2; constant lanes (§2.6 O4) |
+| `ledger/notes.circom:30-45` | note commitment | §5.2; constant lanes (§2.6 O4) |
+| `ledger/notes.circom:47-58` | note nullifier | §5.2; constant lanes (§2.6 O4) |
 
 ### 10.2 `mantle/transfer.circom`, `zkTransfer(4, 8, 40)`
 
 | Lines | Constraint | Here |
 |---|---|---|
-| `:12-34` | inputs and outputs of the template | §6.1, §6.2, §6.3 |
+| `:12-34` | inputs and outputs of the template | §6.1, §6.2, §6.3; absorbed by the transcript (§2.6 O6) |
 | `:36-39` | `dummy = msg²` | §6.1 (`msg` bound by Fiat–Shamir, at its fixed length, §2.6 O6) |
-| `:41-49` | nullifier key and public key of each input | §6.4 |
+| `:41-49` | nullifier key and public key of each input | §6.4; constant lanes (§2.6 O4) |
 | `:55` | `a_i` is a bit | §6.1 (flags are booleans) |
-| `:56-61` | input commitment | §6.4 |
-| `:64-68` | input nullifier | §6.4 |
+| `:56-61` | input commitment | §6.4; constant lanes (§2.6 O4) |
+| `:64-68` | input nullifier | §6.4; constant lanes (§2.6 O4) |
 | `:70` | `(1 − a_i) · value_i = 0` | §6.5 C1, limb-wise: `(1 − a_i) · value_{i,k} = 0` for every limb (§2.6 O2); on a reconstructed value it admits `p` on Goldilocks |
 | `:72` | `N_i = nf_i · a_i` | §6.4 output nullifier |
 | `:75-80` | active nullifiers distinct | §6.5 C2 |
 | `:86-88` | input path selectors are bits | §6.5 C3 note; §3.1 |
 | `:90-95` | input root | §6.4 root |
 | `:97` | `a_i · (root_i − tx_cm_root) = 0` | §6.5 C3, for every one of the `D` elements (§2.6 O5) |
-| `:101-108` | nonce seed | §6.4; §5.2 |
+| `:101-108` | nonce seed | §6.4; §5.2; constant lanes (§2.6 O4) |
 | `:110-116` | output nonces | §6.4; §5.2; the padding of `[i, 0, …, 0]` and the Jive lanes constant (§2.6 O4) |
 | `:123` | `b_j` is a bit | §6.1 |
-| `:124-128` | output commitment | §6.4 |
+| `:124-128` | output commitment | §6.4; constant lanes (§2.6 O4) |
 | `:130` | `(1 − b_j) · value'_j = 0` | §6.5 C4, limb-wise (§2.6 O2) |
 | `:131` | `C_j = b_j · cm'_j` | §6.4 output commitment |
 | `:136-140` | each output value `< 2^64` | §6.5 Range |
 | `:142-149` | input and output sums | §6.5 C5: limb columns with carries (§2.6 O2) |
 | `:151-154` | `Σ value' < Σ value + 1`, both `< 2^74` | §6.5 C5 and Range: the carries range-checked, the last carry 0, the limbs of `excess_value` range-checked (§2.6 O2) |
 | `:155` | `excess_value = Σ value − Σ value'` | §6.3; §6.5 C5 (its limbs `e_k`, §2.6 O2) |
-| `:158` | public list and instance | §6, §6.1 |
+| `:158` | public list and instance | §6, §6.1; absorbed by the transcript (§2.6 O6) |
 
 ### 10.3 `mantle/pol_lib.circom`, `mantle/pol.circom`
 
 | Lines | Constraint | Here |
 |---|---|---|
-| `:12-28` | lottery ticket | §5.2; §7.4 ticket |
+| `:12-28` | lottery ticket | §5.2; §7.4 ticket; constant lanes (§2.6 O4) |
 | `:30-48` | inputs and outputs of `would_win_leadership` | §7.2; §8.4 |
 | `:50-54` | set and commitment selectors are bits | §7.5 Selectors; §8.5 Selectors |
-| `:58-62` | public key from `nf_sk` (here `nf_key`), staking key from `staking_sk` | §7.4; §8.4 note |
-| `:66-71` | note commitment | §7.4; §8.4 note |
+| `:58-62` | public key from `nf_sk` (here `nf_key`), staking key from `staking_sk` | §7.4; §8.4 note; constant lanes (§2.6 O4) |
+| `:66-71` | note commitment | §7.4; §8.4 note; constant lanes (§2.6 O4) |
 | `:76-81` | aged commitment root | §7.4; §8.4 aged |
-| `:83-87` | aged set leaf | §7.4; §5.2 |
+| `:83-87` | aged set leaf | §7.4; §5.2; constant lanes (§2.6 O4) |
 | `:89-95` | `aged_ok`: the set leaf under `eligible_aged` | §7.5 P1; §8.4 aged; all `D` elements (§2.6 O5) |
-| `:99-103` | ticket | §7.4; §8.4 lottery |
+| `:99-103` | ticket | §7.4; §8.4 lottery; constant lanes (§2.6 O4) |
 | `:107-110` | threshold `v · (t0 + t1 · v)` | §4.2 (modulo `VRF_order`); §7.5 P2; the integer identity with a canonical residue and a bounded quotient, in multiplication limbs (§2.6 O3) |
 | `:114-116` | `ticket < threshold` | §7.5 P2; §8.4 lottery; radix conversion and a borrow chain (§2.6 O1, O3) |
 | `:119` | `out = aged_ok · winning` | §7.5 P1–P2; §8.4 leader |
-| `:125-155` | inputs and outputs of `proof_of_leadership` | §7.1, §7.2, §7.3 |
+| `:125-155` | inputs and outputs of `proof_of_leadership` | §7.1, §7.2, §7.3; absorbed by the transcript (§2.6 O6) |
 | `:159-176` | `would_win_leadership(…).out = 1` | §7.5 P1, P2 |
-| `:180-182` | note nullifier | §7.4 |
+| `:180-182` | note nullifier | §7.4; constant lanes (§2.6 O4) |
 | `:186-188` | low leaf selectors are bits | §7.5 Selectors |
-| `:193-197` | IMT leaf | §3.3; §7.4 |
+| `:193-197` | IMT leaf | §3.3; §7.4; constant lanes (§2.6 O4) |
 | `:199-204` | latest nullifier root | §7.4 |
-| `:206-210` | latest set leaf | §7.4 |
+| `:206-210` | latest set leaf | §7.4; constant lanes (§2.6 O4) |
 | `:212-219` | latest set leaf under `eligible_latest` | §7.5 P3; all `D` elements (§2.6 O5) |
 | `:224-227` | `low_nf < nf` | §7.5 P4; canonical elements (§2.6 O1) |
 | `:229-234` | `next_nf = 0` or `nf < next_nf` | §7.5 P5; canonical elements, the zero test on all `D` elements (§2.6 O1, O5) |
-| `:237-244` | entropy contribution | §7.3; §7.4; §5.2 |
-| `:246-251` | reward nonce | §7.4; §5.2 |
-| `:254-260` | reward commitment | §7.3; §7.4 |
+| `:237-244` | entropy contribution | §7.3; §7.4; §5.2; constant lanes (§2.6 O4) |
+| `:246-251` | reward nonce | §7.4; §5.2; constant lanes (§2.6 O4) |
+| `:254-260` | reward commitment | §7.3; §7.4; constant lanes (§2.6 O4) |
 | `:263-266` | `dummy = msg²` | §7.1 (`msg` bound by Fiat–Shamir, §2.6 O6) |
-| `pol.circom:6` | public list and instance `proof_of_leadership(40)` | §7, §7.1 |
+| `pol.circom:6` | public list and instance `proof_of_leadership(40)` | §7, §7.1; absorbed by the transcript (§2.6 O6) |
 
 ### 10.4 `blend/poq.circom`, `ProofOfQuota(20, 20, 40)`
 
 | Lines | Constraint | Here |
 |---|---|---|
-| `:20-32`, `:212-213` | public inputs, public list and instance | §8, §8.1 |
+| `:20-32`, `:212-213` | public inputs, public list and instance | §8, §8.1; absorbed by the transcript (§2.6 O6) |
 | `:35-39` | `dummy_one = K_part_one²`, `dummy_two = K_part_two²` | §8.1 (bound by Fiat–Shamir, at their fixed length, §2.6 O6) |
-| `:41` | output `key_nullifier` | §8.3 |
+| `:41` | output `key_nullifier` | §8.3; absorbed by the transcript (§2.6 O6) |
 | `:44-69` | private inputs | §8.2 |
 | `:72-75` | `selector ∈ {0, 1, 2}` | §8.2 (`role` by type) |
 | `:77-82` | Lagrange selectors `L1`, `L2` | §8.4 Mux |
 | `:84-88` | `pol_sl − first`, `last − pol_sl` `< 2^64` | §8.5 Q1: borrow chains on range-checked limbs (§2.6 O1) |
 | `:91-97` | `index < quota(role)`, both `< 2^20` | §8.5 Q2 (§2.6 O1) |
-| `:100-102` | `zk_id` | §8.4 core key |
+| `:100-102` | `zk_id` | §8.4 core key; constant lanes (§2.6 O4) |
 | `:105-115` | `zk_id` under `core_root` (with `:109` selectors are bits) | §8.4 registered; §8.5 Q3, Selectors; all `D` elements (§2.6 O5) |
 | `:118-121` | low leaf selectors are bits | §8.5 Selectors |
 | `:122-132` | aged nullifier root from the low leaf | §8.4 aged nullifier root |
-| `:137-153` | `would_win_leadership` against `pol_eligible_aged` | §8.4 note, aged, lottery; §10.3 |
-| `:156-159` | note nullifier | §8.4 nullifier |
+| `:137-153` | `would_win_leadership` against `pol_eligible_aged` | §8.4 note, aged, lottery; §10.3; constant lanes (§2.6 O4) |
+| `:156-159` | note nullifier | §8.4 nullifier; constant lanes (§2.6 O4) |
 | `:160-171` | `low_nf < nf`, `next_nf = 0` or `nf < next_nf` | §8.4 unspent at the freeze (§2.6 O1, O5) |
 | `:172-173` | `is_leader = would_win · unspent_at_freeze` | §8.4 leader; §8.5 Q4 |
-| `:176-179` | PoW ticket | §8.4 PoW ticket |
+| `:176-179` | PoW ticket | §8.4 PoW ticket; constant lanes (§2.6 O4) |
 | `:180-182` | `pow_ticket < pow_blend_difficulty` | §8.4 PoW win; §8.5 Q5; radix conversion and a borrow chain (§2.6 O3) |
 | `:185-188` | the selected role's bit is 1 | §8.5 Q3–Q5 |
 | `:191-200` | selection randomness | §8.4; the zero padding of the Leader `x` constant (§2.6 O4) |
