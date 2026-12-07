@@ -198,7 +198,7 @@ impl<S: Suite> Ledger<S> {
     /// Path of the leaf of set `set` to [`Ledger::eligible_root`]; its
     /// selectors are the bits of `set`.
     pub fn set_path(&self, set: usize) -> MerklePath<S::F> {
-        self.set(set);
+        let _ = self.set(set); // panics on an unknown set
         self.eligible.path(set as u64)
     }
 

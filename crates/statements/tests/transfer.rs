@@ -91,7 +91,7 @@ fn recompute<S: Suite>(p: &Public<S>, w: &Witness<S>) -> TransferOutputs<S::F> {
 // ---------------------------------------------------------------- honest
 
 fn honest_transfers_pass<S: Suite>() {
-    for (n_in, n_out) in [(1, 1), (4, 8), (2, 3)] {
+    for (n_in, n_out) in [(1, 1), (4, 8), (2, 3), (0, 1), (1, 0), (0, 0)] {
         let (ledger, p, w) = build_transfer::<S>(&mut rng(), n_in, n_out);
         assert_eq!(
             p.inputs_active,
@@ -313,6 +313,18 @@ suite_tests! {
 }
 
 // ---------------------------------------------------------------- shape
+
+#[test]
+#[should_panic(expected = "build_transfer: at most MAX_INPUTS inputs and MAX_OUTPUTS outputs")]
+fn build_too_many_inputs_panics() {
+    let _ = build_transfer::<GlP2>(&mut rng(), MAX_INPUTS + 1, 1);
+}
+
+#[test]
+#[should_panic(expected = "build_transfer: at most MAX_INPUTS inputs and MAX_OUTPUTS outputs")]
+fn build_too_many_outputs_panics() {
+    let _ = build_transfer::<GlP2>(&mut rng(), 1, MAX_OUTPUTS + 1);
+}
 
 #[test]
 #[should_panic(expected = "check_transfer: input paths must have DEPTH levels")]

@@ -547,11 +547,14 @@ least pair `(i, j)` in lexicographic order) is reported.
 - **C5**: the sums are integers (below `2^67`, no wrap); `excess_value = Σ_i value_i −
   Σ_j value'_j`. The circom compares them with `SafeLessThan(74)` (`:151-154`) and
   outputs the difference (`:155`).
-- **Range.** Every value is a 64-bit integer by type, which makes the circom 64-bit
-  range check of the output values (`Num2Bits(64)`, `:136-140`) implicit. In a circuit,
-  where a value is its limbs (§2.1), every limb of every output value is range-checked
-  to its limb width. The circom does not range-check input values: they are the values
-  of notes whose commitments are under `tx_cm_root`.
+- **Range.** Every value is a 64-bit integer by type, which makes the circom range
+  checks implicit. The circom range-checks each output value to 64 bits (`Num2Bits(64)`,
+  `:136-140`) and the input sum (plus 1) to 74 bits (`Num2Bits(74)` inside
+  `SafeLessThan(74)`, `misc/comparator.circom:69-72`), not each input value: it relies
+  on the invariant that every commitment under `tx_cm_root` commits to a 64-bit value
+  (here: a value with canonical limbs, §2.1). In a circuit, where a value is its limbs (§2.1), every limb of
+  every output value and of every input value is range-checked to its limb width, so
+  soundness does not depend on that invariant.
 
 *Note (non-normative).* `build_transfer(rng, n_in, n_out)` builds an honest instance: a
 ledger with one note set holding the `n_in` input notes among decoys, inputs active in
