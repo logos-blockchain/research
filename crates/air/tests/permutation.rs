@@ -1,8 +1,10 @@
 //! Tests of the round-per-row permutation AIR on the Poseidon2 suites (gl-p2,
 //! kb-p2): the honest trace satisfies every constraint and its outputs equal
 //! the native permutation, it proves and verifies, a single changed cell is
-//! caught, padding and the wrap-around row are unconstrained without letting
-//! an output be forged, and the constraint degree is at most 3.
+//! caught, a whole row replaced by a consistent one is caught by the
+//! transition into it (every round kind), padding and the wrap-around row
+//! are unconstrained without letting an output be forged, and the constraint
+//! degree is at most 3.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -91,8 +93,9 @@ fn rows_per_permutation() {
 }
 
 /// Changing any single cell of a middle round row, or of an output row, makes
-/// the constraints fail: the state cells through the transition, the
-/// auxiliary cells through the S-box constraints.
+/// the constraints fail. Every such cell is caught by its own row's S-box
+/// constraints (a changed state cell no longer matches its S-box cells), so
+/// this test does not exercise the transitions: `row_swap_fails` does.
 fn single_cell_flip_fails<S: AirSuite>() {
     let n = 3;
     let air = PermutationAir::<S>::new(n);
@@ -275,6 +278,10 @@ macro_rules! prove_verify {
         let air = $air;
         let trace = $trace;
         let degree_bits = trace.height().trailing_zeros() as usize;
+        // The verifier key comes from the AIR alone (its preprocessed trace),
+        // never from the prover's trace.
+        // TODO(plan 2a Task 5): keep it so in the benchmark harness: derive
+        // the verifier key from the AIR, separately from the prover data.
         let (prover_data, vk) = setup_preprocessed(&config, air, degree_bits)
             .expect("preprocessing commitment")
             .expect("preprocessed columns");
@@ -308,23 +315,152 @@ fn prove_verify_kb_p2() {
     }
 }
 
-/// A trace with a forged output does not yield an accepted proof.
+/// Tampered traces, each with the row index (within the permutation) replaced.
+type Swapped<F> = Vec<(usize, RowMajorMatrix<F>)>;
+
+/// The traces of `n = 3` permutations with one whole row of the middle
+/// permutation replaced by the same row of another honest trace, for every
+/// row `1..=R` (round rows and the output row). Each replaced row is
+/// internally consistent (its S-box cells match its state and the row's
+/// constants), so only the transition into it can catch it.
+fn row_swapped_traces<S: AirSuite>() -> (PermutationAir<S>, Swapped<S::F>) {
+    let n = 3;
+    let air = PermutationAir::<S>::new(n);
+    let trace = air.generate_trace(&random_inputs::<S>(n, 7));
+    let other = air.generate_trace(&random_inputs::<S>(n, 8));
+    let rpp = PermutationAir::<S>::rows_per_permutation();
+    let w = trace.width();
+    let swapped = (1..rpp)
+        .map(|r| {
+            let row = rpp + r;
+            let mut bad = trace.clone();
+            bad.values[row * w..(row + 1) * w]
+                .copy_from_slice(&other.values[row * w..(row + 1) * w]);
+            (r, bad)
+        })
+        .collect();
+    (air, swapped)
+}
+
+/// A consistent whole row replaced anywhere in a permutation fails the
+/// transition from the row above: the full and the partial transitions are
+/// each exercised (a dropped transition class would pass every
+/// single-cell test).
+fn row_swap_fails<S: AirSuite>() {
+    let (air, traces) = row_swapped_traces::<S>();
+    assert_eq!(traces.len(), S::ROUND_KINDS.len());
+    for (r, bad) in &traces {
+        assert!(
+            !satisfied(&air, bad),
+            "{}: row {r} of a permutation replaced and still accepted (transition from a {:?} round)",
+            S::NAME,
+            S::ROUND_KINDS[r - 1]
+        );
+    }
+}
+
+#[test]
+fn row_swap_fails_gl_p2() {
+    row_swap_fails::<GlP2>();
+}
+
+#[test]
+fn row_swap_fails_kb_p2() {
+    row_swap_fails::<KbP2>();
+}
+
+/// Release builds only (the debug prover panics on its own constraint check
+/// first): the prover produces a proof of a row-swapped trace and the verifier
+/// rejects it, for every replaced row.
+#[cfg(not(debug_assertions))]
+#[test]
+fn row_swap_not_verified() {
+    let (air, traces) = row_swapped_traces::<GlP2>();
+    for (r, bad) in traces {
+        let result = prove_verify!(test_config_gl(), &air, bad);
+        assert!(
+            matches!(&result, Err(e) if e.starts_with("verifier")),
+            "gl-p2 row {r}: {result:?}"
+        );
+    }
+    let (air, traces) = row_swapped_traces::<KbP2>();
+    for (r, bad) in traces {
+        let result = prove_verify!(test_config_kb(), &air, bad);
+        assert!(
+            matches!(&result, Err(e) if e.starts_with("verifier")),
+            "kb-p2 row {r}: {result:?}"
+        );
+    }
+}
+
+/// A trace whose output row of the middle permutation is another honest
+/// trace's (consistent S-box cells: a forged output, not a corrupted row)
+/// yields no accepted proof: in a debug build the prover's constraint check
+/// panics, in a release build the verifier rejects.
+fn forged_output<S: AirSuite>(seed: u64) -> (PermutationAir<S>, RowMajorMatrix<S::F>) {
+    let n = 3;
+    let air = PermutationAir::<S>::new(n);
+    let mut trace = air.generate_trace(&random_inputs::<S>(n, seed));
+    let other = air.generate_trace(&random_inputs::<S>(n, seed + 100));
+    let rpp = PermutationAir::<S>::rows_per_permutation();
+    let w = trace.width();
+    let out = 2 * rpp - 1;
+    trace.values[out * w..(out + 1) * w].copy_from_slice(&other.values[out * w..(out + 1) * w]);
+    assert_ne!(
+        PermutationAir::<S>::outputs(&trace, 1),
+        PermutationAir::<S>::outputs(&air.generate_trace(&random_inputs::<S>(n, seed)), 1)
+    );
+    (air, trace)
+}
+
 #[test]
 fn forged_output_not_proven() {
-    let n = 3;
-    let air = PermutationAir::<GlP2>::new(n);
-    let mut trace = air.generate_trace(&random_inputs::<GlP2>(n, 23));
-    let rpp = PermutationAir::<GlP2>::rows_per_permutation();
-    let w = trace.width();
-    trace.values[(2 * rpp - 1) * w] += <GlP2 as pq_primitives::Suite>::F::ONE;
-    assert!(prove_verify!(test_config_gl(), &air, trace).is_err());
+    let (air, trace) = forged_output::<GlP2>(23);
+    let gl = prove_verify!(test_config_gl(), &air, trace);
+    let (air, trace) = forged_output::<KbP2>(24);
+    let kb = prove_verify!(test_config_kb(), &air, trace);
+    for (suite, result) in [("gl-p2", gl), ("kb-p2", kb)] {
+        assert!(result.is_err(), "{suite}: forged output accepted");
+        #[cfg(not(debug_assertions))]
+        assert!(
+            matches!(&result, Err(e) if e.starts_with("verifier")),
+            "{suite}: expected a verifier rejection, got {result:?}"
+        );
+    }
+}
 
-    let air = PermutationAir::<KbP2>::new(n);
-    let mut trace = air.generate_trace(&random_inputs::<KbP2>(n, 24));
-    let rpp = PermutationAir::<KbP2>::rows_per_permutation();
-    let w = trace.width();
-    trace.values[(2 * rpp - 1) * w] += <KbP2 as pq_primitives::Suite>::F::ONE;
-    assert!(prove_verify!(test_config_kb(), &air, trace).is_err());
+/// The input map inverts the initial layer: `M · E(e_j) = e_j` for every
+/// unit vector.
+fn inverse_initial_layer_inverts<S: AirSuite>() {
+    let m = PermutationAir::<S>::inverse_initial_layer().expect("Poseidon2 has E");
+    assert_eq!(m.len(), S::WIDTH);
+    for j in 0..S::WIDTH {
+        let mut e = vec![S::F::ZERO; S::WIDTH];
+        e[j] = S::F::ONE;
+        let unit = e.clone();
+        S::linear_layer(RoundKind::Full, &mut e);
+        let back: Vec<S::F> = m
+            .iter()
+            .map(|row| row.iter().zip(&e).map(|(&a, &x)| a * x).sum())
+            .collect();
+        assert_eq!(back, unit, "{} unit vector {j}", S::NAME);
+    }
+}
+
+#[test]
+fn inverse_initial_layer_inverts_gl_p2() {
+    inverse_initial_layer_inverts::<GlP2>();
+}
+
+#[test]
+fn inverse_initial_layer_inverts_kb_p2() {
+    inverse_initial_layer_inverts::<KbP2>();
+}
+
+#[test]
+#[should_panic(expected = "at least one permutation")]
+fn no_permutation_rejected() {
+    let _ = PermutationAir::<GlP2>::new(0);
 }
 
 /// Cross-suite mix (review focus 5): a gl-p2 trace is rejected by an instance

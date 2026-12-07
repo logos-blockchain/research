@@ -64,9 +64,15 @@
 //! constrained, and neither is the wrap-around from the last row to row 0:
 //! the last row is an output or a padding row, since an output row follows
 //! every round row. The output of a permutation is still fixed by its input,
-//! round by round, so a padding row admits no forged output. A hash-mode AIR
-//! (Task 4) adds its own selected linear constraints between the output row of
-//! one permutation and row 0 of the next.
+//! round by round, so a padding row admits no forged output.
+//!
+//! For a hash-mode AIR (Task 4): the output row of permutation `j` sits right
+//! above row 0 of permutation `j + 1`, so a carry or an absorption can be a
+//! forward next-row constraint, linear and selected by a preprocessed
+//! selector on output rows (`sel·(E⁻¹(next) − f(local)) = 0`, degree 2). That
+//! selector must be `0` on the output row of the last permutation of the
+//! trace: that row may be the trace's last row, whose "next" row wraps
+//! around to row 0.
 
 use std::marker::PhantomData;
 
@@ -86,9 +92,10 @@ pub struct PermutationAir<S: AirSuite> {
 }
 
 impl<S: AirSuite> PermutationAir<S> {
-    /// The AIR of `num_perms` permutations. Panics for an RPO suite (plan 2a
-    /// Task 3) or an S-box exponent other than 3 and 7.
+    /// The AIR of `num_perms ≥ 1` permutations. Panics for no permutation,
+    /// an RPO suite (plan 2a Task 3) or an S-box exponent other than 3 and 7.
     pub fn new(num_perms: usize) -> Self {
+        assert!(num_perms > 0, "at least one permutation");
         assert_eq!(
             S::INITIAL_LAYER,
             Some(RoundKind::Full),
