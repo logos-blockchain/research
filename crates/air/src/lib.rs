@@ -1,0 +1,8 @@
+//! Plonky3 AIRs for the hash suites of the PQ Logos circuits: the four
+//! permutations (Poseidon2 and RPO over Goldilocks and KoalaBear) and their
+//! sponge and Jive modes, each matching the native `pq-primitives` suite.
+//! Normative description: `spec/pq-statements.md` §1, §2.6 (O4).
+
+mod rounds;
+
+pub use rounds::{AirSuite, RoundKind, apply_round, permute_by_rounds};

@@ -17,6 +17,6 @@ pub use encode::{
 };
 pub use lottery::{lottery_constants, t0_constant, t1_constant, threshold, wins};
 pub use merkle::{Imt, ImtError, MerklePath, SparseTree, imt_leaf, path_root};
-pub use rpo::KbRpoPermutation;
+pub use rpo::{KbRpoPermutation, gl_rpo_round_constants};
 pub use sponge::dst_tag;
 pub use suite::{Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, Suite};

@@ -352,6 +352,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
+name = "pq-air"
+version = "0.1.0"
+dependencies = [
+ "p3-field",
+ "p3-goldilocks",
+ "p3-koala-bear",
+ "p3-poseidon2",
+ "p3-rescue",
+ "p3-symmetric",
+ "pq-primitives",
+ "rand",
+]
+
+[[package]]
 name = "pq-primitives"
 version = "0.1.0"
 dependencies = [

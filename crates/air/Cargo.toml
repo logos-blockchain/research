@@ -1,0 +1,19 @@
+[package]
+name = "pq-air"
+description = "Plonky3 AIRs for the hash suites of the PQ Logos circuits: permutations, sponge and Jive."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+p3-field.workspace = true
+p3-goldilocks.workspace = true
+p3-koala-bear.workspace = true
+p3-poseidon2.workspace = true
+p3-rescue.workspace = true
+p3-symmetric.workspace = true
+pq-primitives.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
