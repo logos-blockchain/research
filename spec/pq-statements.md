@@ -1041,13 +1041,21 @@ re-based proportionally, rounding down:
     pow_blend_difficulty = ⌊d · VRF_order / N⌋
 
 which keeps the win probability `d / N` up to less than `1 / VRF_order`, rounded toward a
-harder puzzle, never an easier one. The PQ ledger states its difficulty constants and
-clamps against `VRF_order` in the same way (`BLEND_DIFFICULTY_BASE = VRF_order // 2^19`,
-the upper clamp `VRF_order − 1` in place of `p − 1`), and re-scales them if `k` changes.
-A value not re-based is rejected, not misread: upstream `r // 2^19 ≈ 2^234.6` exceeds
-`VRF_order` (`2^192.0`, `2^154.9`), so Q0 fails with `PublicOutOfRange`, as for every
-value `≥ VRF_order` (`crates/statements/tests/poq.rs`,
-`upstream_difficulty_must_be_rebased`).
+harder puzzle, never an easier one. A value not re-based is rejected, not misread:
+upstream `r // 2^19 ≈ 2^234.6` exceeds `VRF_order` (`2^192.0`, `2^154.9`), so Q0 fails
+with `PublicOutOfRange`, as for every value `≥ VRF_order`
+(`crates/statements/tests/poq.rs`, `upstream_difficulty_must_be_rebased`).
+
+*Note (non-normative).* The difficulty constants and clamps belong to the ledger. For
+example, upstream's base re-based is exactly `VRF_order // 2^19`
+(`⌊(r // 2^19) · VRF_order / r⌋ = ⌊VRF_order / 2^19⌋` in both fields, equal, not
+approximately; the test pins it), and its upper clamp `p − 1` becomes `VRF_order − 1`.
+The base is a work calibration that the ledger owns, not only a probability: upstream
+calibrates `BLEND_DIFFICULTY_BASE` to about 38 seconds per solution of the BN254 Poseidon2
+ticket hash on one core of a Raspberry Pi 5 (`proof-of-work.md`, "Blend Difficulty").
+The PQ hashes cost differently, so a PQ ledger recalibrates its base against the PQ
+ticket hash rather than only re-scaling upstream's, and states it against `VRF_order`
+(re-stated if `k` changes).
 
 ### 8.2 Witness
 

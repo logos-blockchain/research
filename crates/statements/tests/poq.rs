@@ -550,11 +550,14 @@ const BN254_R: &str =
 /// Review E-8: an upstream difficulty is a target below `r`. Unscaled, upstream
 /// `BLEND_DIFFICULTY_BASE = r // 2^19` (≈ 2^234.6) is not below `VRF_order` and
 /// is rejected (Q0, fails safe); re-based as `⌊d · VRF_order / r⌋` (spec §8.1)
-/// it is in range.
+/// it is in range, rounded down (never easier), and equal to `VRF_order // 2^19`.
 fn upstream_difficulty_must_be_rebased<S: Suite>() {
     let r = BigUint::parse_bytes(BN254_R.as_bytes(), 10).expect("decimal");
     let base = &r >> 19u32;
     let order = vrf_order::<S>();
+    let rebased = &base * &order / &r;
+    assert_eq!(rebased, &order >> 19u32, "{}", S::NAME);
+    assert!(&rebased * &r <= &base * &order, "{}: rounded up", S::NAME);
     for role in ROLES {
         let (p, w) = build::<S>(role);
         let unscaled = Public::<S> {
@@ -566,12 +569,12 @@ fn upstream_difficulty_must_be_rebased<S: Suite>() {
             Err(PoqViolation::PublicOutOfRange),
             "{role:?}"
         );
-        let rebased = Public::<S> {
-            pow_blend_difficulty: &base * &order / &r,
+        let in_range = Public::<S> {
+            pow_blend_difficulty: rebased.clone(),
             ..p
         };
         assert_ne!(
-            check_poq::<S>(&rebased, &w),
+            check_poq::<S>(&in_range, &w),
             Err(PoqViolation::PublicOutOfRange),
             "{role:?}"
         );

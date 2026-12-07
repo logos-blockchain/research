@@ -218,7 +218,9 @@ fn wrap_point_is_59_s<S: Suite>() {
 #[test]
 fn wrap_point_is_59_s_all_suites() {
     wrap_point_is_59_s::<GlP2>();
+    wrap_point_is_59_s::<GlRpo>();
     wrap_point_is_59_s::<KbP2>();
+    wrap_point_is_59_s::<KbRpo>();
 }
 
 #[test]
