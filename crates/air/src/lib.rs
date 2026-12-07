@@ -3,6 +3,9 @@
 //! sponge and Jive modes, each matching the native `pq-primitives` suite.
 //! Normative description: `spec/pq-statements.md` §1, §2.6 (O4).
 
+pub mod config;
+mod permutation;
 mod rounds;
 
+pub use permutation::PermutationAir;
 pub use rounds::{AirSuite, RoundKind, apply_round, permute_by_rounds};

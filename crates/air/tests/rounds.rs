@@ -136,7 +136,10 @@ fn round_constants_have_width<S: AirSuite>() {
             );
         } else {
             // Full and RPO rounds add a constant to every lane; none of the
-            // tables has a zero (a zero would hint at a mis-read table).
+            // tables has a zero (a zero would hint at a mis-read table). A
+            // heuristic only: a table may legitimately hold a zero, and a
+            // mis-read table need not; the equality with the native
+            // permutation above is the real check.
             assert!(
                 c.iter().all(|x| *x != S::F::ZERO),
                 "{} round {round}",

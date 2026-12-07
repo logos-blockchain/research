@@ -31,18 +31,19 @@
 //!
 //! A Poseidon2 round (`R_F + R_P` of them) and an RPO half-round (`2·rounds`)
 //! is each one linear map and one S-box layer, so each is one transition
-//! `next = round(local)` of the AIR, of degree 3 with one auxiliary column per
-//! S-box lane (`x³`; `σ(x) = x³·x³·x` for `α = 7`, `x³` itself for `α = 3`).
+//! `next = round(local)` of the AIR (`permutation.rs`: its columns, its
+//! degree-3 decomposition of `σ` and where the S-box columns are needed).
 //! Poseidon2 adds constants and applies the S-box before its linear layer
 //! (Plonky3's order); RPO's half-round applies the MDS and the constants
 //! before its S-box, as `rpo.rs` and Plonky3's `rpo` module write it
 //! (`MDS, +ARK, x^α` then `MDS, +ARK, x^{1/α}`). Kept in that order, a
 //! gl-rpo permutation (no concluding step) ends exactly on its last
 //! half-round, and the inverse half-round's output is its own root: the AIR
-//! can constrain `next^α = M·local + c` with no extra `y` column. The two
-//! linear steps outside the rounds — Poseidon2's initial `E` and kb-rpo's
-//! concluding `M·s + c` — are affine in the state, so the AIR can fold them
-//! into a neighbouring constraint at no cost in degree.
+//! can constrain `next^α = M·local + c` rather than compute `x^{1/α}`. The
+//! two linear steps outside the rounds — Poseidon2's initial `E` and kb-rpo's
+//! concluding `M·s + c` — are affine in the state, so they cost no S-box:
+//! the AIR stores `E(x)` in a permutation's first row (`permutation.rs`) and
+//! can constrain the concluding step as one more linear transition.
 
 use std::sync::OnceLock;
 
@@ -96,12 +97,13 @@ pub trait AirSuite: Suite {
     const INITIAL_LAYER: Option<RoundKind>;
 
     /// The `WIDTH` constants `c` of round `round` (zero but on lane 0 for a
-    /// partial round). Panics unless `round < ROUND_KINDS.len()`.
-    fn round_constants(round: usize) -> Vec<Self::F>;
+    /// partial round), from a table built once per suite. Panics unless
+    /// `round < ROUND_KINDS.len()`.
+    fn round_constants(round: usize) -> &'static [Self::F];
 
     /// The constants of the concluding linear step `s ← M·s + c` after the
     /// last round: `Some(c)` for kb-rpo, `None` for the other suites.
-    fn concluding_constants() -> Option<Vec<Self::F>>;
+    fn concluding_constants() -> Option<&'static [Self::F]>;
 
     /// The linear layer of rounds of kind `kind` (`E`, `I` or `M`), on any ring
     /// with a map from the field: the field itself, the challenge extension and
@@ -117,7 +119,7 @@ pub fn apply_round<S: AirSuite>(round: usize, state: &mut [S::F]) {
     assert_eq!(state.len(), S::WIDTH, "state length must equal WIDTH");
     let kind = S::ROUND_KINDS[round];
     let c = S::round_constants(round);
-    let add_constants = |s: &mut [S::F]| s.iter_mut().zip(&c).for_each(|(x, c)| *x += *c);
+    let add_constants = |s: &mut [S::F]| s.iter_mut().zip(c).for_each(|(x, c)| *x += *c);
     match kind {
         RoundKind::Full => {
             add_constants(state);
@@ -137,7 +139,8 @@ pub fn apply_round<S: AirSuite>(round: usize, state: &mut [S::F]) {
         RoundKind::RpoInverse => {
             S::linear_layer(kind, state);
             add_constants(state);
-            let root = inverse_exponent(S::ALPHA, S::F::ORDER_U64 - 1);
+            // Evaluated once per suite, at compile time.
+            let root = const { inverse_exponent(S::ALPHA, S::F::ORDER_U64 - 1) };
             state.iter_mut().for_each(|x| *x = x.exp_u64(root));
         }
     }
@@ -156,23 +159,26 @@ pub fn permute_by_rounds<S: AirSuite>(state: &mut [S::F]) {
     }
     if let Some(c) = S::concluding_constants() {
         S::linear_layer(RoundKind::RpoForward, state);
-        state.iter_mut().zip(&c).for_each(|(x, c)| *x += *c);
+        state.iter_mut().zip(c).for_each(|(x, c)| *x += *c);
     }
 }
 
 /// `e` with `α·e ≡ 1 (mod n)`, so that `(x^α)^e = x` on a field of order
 /// `n + 1`. Panics unless `gcd(α, n) = 1`.
-fn inverse_exponent(alpha: u64, n: u64) -> u64 {
+///
+/// `const` so that `apply_round` evaluates it once per suite, at compile time
+/// (the casts are lossless: `u64` into `i128`, and back from `[0, n)`).
+const fn inverse_exponent(alpha: u64, n: u64) -> u64 {
     // Extended Euclid on (n, alpha), tracking the coefficient of alpha.
-    let (mut r0, mut r1) = (i128::from(n), i128::from(alpha));
+    let (mut r0, mut r1) = (n as i128, alpha as i128);
     let (mut t0, mut t1) = (0i128, 1i128);
     while r1 != 0 {
         let q = r0 / r1;
         (r0, r1) = (r1, r0 - q * r1);
         (t0, t1) = (t1, t0 - q * t1);
     }
-    assert_eq!(r0, 1, "alpha must be invertible modulo p - 1");
-    u64::try_from(t0.rem_euclid(i128::from(n))).expect("reduced below n")
+    assert!(r0 == 1, "alpha must be invertible modulo p - 1");
+    t0.rem_euclid(n as i128) as u64
 }
 
 /// Poseidon2 round kinds: `half_full` full, then partial, then `half_full`
@@ -199,23 +205,30 @@ const fn rpo_kinds<const N: usize>() -> [RoundKind; N] {
     kinds
 }
 
-/// The constants of Poseidon2 round `round` from Plonky3's three tables.
+/// The constants of every Poseidon2 round, `W` per round in round order,
+/// from Plonky3's three tables (a partial round's are zero but on lane 0).
 fn poseidon2_constants<F: Field, const W: usize>(
     initial: &[[F; W]],
     internal: &[F],
     terminal: &[[F; W]],
-    round: usize,
 ) -> Vec<F> {
-    let (half, partial) = (initial.len(), internal.len());
-    if round < half {
-        initial[round].to_vec()
-    } else if round < half + partial {
-        let mut c = vec![F::ZERO; W];
-        c[0] = internal[round - half];
+    let partial = internal.iter().flat_map(|&c0| {
+        let mut c = [F::ZERO; W];
+        c[0] = c0;
         c
-    } else {
-        terminal[round - half - partial].to_vec()
-    }
+    });
+    initial
+        .iter()
+        .flatten()
+        .copied()
+        .chain(partial)
+        .chain(terminal.iter().flatten().copied())
+        .collect()
+}
+
+/// Constants `[round·W, (round + 1)·W)` of a flat table of `W` per round.
+fn round_slice<F>(table: &[F], width: usize, round: usize) -> &[F] {
+    &table[round * width..(round + 1) * width]
 }
 
 fn as_array<R, const W: usize>(state: &mut [R]) -> &mut [R; W] {
@@ -277,17 +290,20 @@ impl AirSuite for GlP2 {
         &poseidon2_kinds::<GL_P2_ROUNDS>(GOLDILOCKS_POSEIDON2_HALF_FULL_ROUNDS);
     const INITIAL_LAYER: Option<RoundKind> = Some(RoundKind::Full);
 
-    fn round_constants(round: usize) -> Vec<Goldilocks> {
+    fn round_constants(round: usize) -> &'static [Goldilocks] {
+        static TABLE: OnceLock<Vec<Goldilocks>> = OnceLock::new();
         assert!(round < GL_P2_ROUNDS, "gl-p2 has {GL_P2_ROUNDS} rounds");
-        poseidon2_constants(
-            &GOLDILOCKS_POSEIDON2_RC_12_EXTERNAL_INITIAL,
-            &GOLDILOCKS_POSEIDON2_RC_12_INTERNAL,
-            &GOLDILOCKS_POSEIDON2_RC_12_EXTERNAL_FINAL,
-            round,
-        )
+        let table = TABLE.get_or_init(|| {
+            poseidon2_constants(
+                &GOLDILOCKS_POSEIDON2_RC_12_EXTERNAL_INITIAL,
+                &GOLDILOCKS_POSEIDON2_RC_12_INTERNAL,
+                &GOLDILOCKS_POSEIDON2_RC_12_EXTERNAL_FINAL,
+            )
+        });
+        round_slice(table, Self::WIDTH, round)
     }
 
-    fn concluding_constants() -> Option<Vec<Goldilocks>> {
+    fn concluding_constants() -> Option<&'static [Goldilocks]> {
         None
     }
 
@@ -310,17 +326,20 @@ impl AirSuite for KbP2 {
         &poseidon2_kinds::<KB_P2_ROUNDS>(KOALABEAR_POSEIDON2_HALF_FULL_ROUNDS);
     const INITIAL_LAYER: Option<RoundKind> = Some(RoundKind::Full);
 
-    fn round_constants(round: usize) -> Vec<KoalaBear> {
+    fn round_constants(round: usize) -> &'static [KoalaBear] {
+        static TABLE: OnceLock<Vec<KoalaBear>> = OnceLock::new();
         assert!(round < KB_P2_ROUNDS, "kb-p2 has {KB_P2_ROUNDS} rounds");
-        poseidon2_constants(
-            &KOALABEAR_POSEIDON2_RC_24_EXTERNAL_INITIAL,
-            &KOALABEAR_POSEIDON2_RC_24_INTERNAL,
-            &KOALABEAR_POSEIDON2_RC_24_EXTERNAL_FINAL,
-            round,
-        )
+        let table = TABLE.get_or_init(|| {
+            poseidon2_constants(
+                &KOALABEAR_POSEIDON2_RC_24_EXTERNAL_INITIAL,
+                &KOALABEAR_POSEIDON2_RC_24_INTERNAL,
+                &KOALABEAR_POSEIDON2_RC_24_EXTERNAL_FINAL,
+            )
+        });
+        round_slice(table, Self::WIDTH, round)
     }
 
-    fn concluding_constants() -> Option<Vec<KoalaBear>> {
+    fn concluding_constants() -> Option<&'static [KoalaBear]> {
         None
     }
 
@@ -347,17 +366,16 @@ impl AirSuite for GlRpo {
     const ROUND_KINDS: &'static [RoundKind] = &rpo_kinds::<GL_RPO_ROUNDS>();
     const INITIAL_LAYER: Option<RoundKind> = None;
 
-    fn round_constants(round: usize) -> Vec<Goldilocks> {
+    fn round_constants(round: usize) -> &'static [Goldilocks] {
         static ARK: OnceLock<Vec<Goldilocks>> = OnceLock::new();
         assert!(
             round < GL_RPO_ROUNDS,
             "gl-rpo has {GL_RPO_ROUNDS} half-rounds"
         );
-        let w = Self::WIDTH;
-        ARK.get_or_init(gl_rpo_round_constants)[round * w..(round + 1) * w].to_vec()
+        round_slice(ARK.get_or_init(gl_rpo_round_constants), Self::WIDTH, round)
     }
 
-    fn concluding_constants() -> Option<Vec<Goldilocks>> {
+    fn concluding_constants() -> Option<&'static [Goldilocks]> {
         None
     }
 
@@ -382,19 +400,21 @@ impl AirSuite for KbRpo {
     const ROUND_KINDS: &'static [RoundKind] = &rpo_kinds::<KB_RPO_ROUNDS>();
     const INITIAL_LAYER: Option<RoundKind> = None;
 
-    fn round_constants(round: usize) -> Vec<KoalaBear> {
+    fn round_constants(round: usize) -> &'static [KoalaBear] {
         assert!(
             round < KB_RPO_ROUNDS,
             "kb-rpo has {KB_RPO_ROUNDS} half-rounds"
         );
-        let w = Self::WIDTH;
-        kb_rpo().round_constants()[round * w..(round + 1) * w].to_vec()
+        round_slice(kb_rpo().round_constants(), Self::WIDTH, round)
     }
 
-    fn concluding_constants() -> Option<Vec<KoalaBear>> {
-        let w = Self::WIDTH;
-        let ark = kb_rpo().round_constants();
-        Some(ark[KB_RPO_ROUNDS * w..(KB_RPO_ROUNDS + 1) * w].to_vec())
+    fn concluding_constants() -> Option<&'static [KoalaBear]> {
+        // The table's last `W` constants, after the `2·ROUNDS` half-rounds'.
+        Some(round_slice(
+            kb_rpo().round_constants(),
+            Self::WIDTH,
+            KB_RPO_ROUNDS,
+        ))
     }
 
     fn linear_layer<R: PrimeCharacteristicRing + From<KoalaBear>>(

@@ -28,6 +28,9 @@ use shake::digest::{ExtendableOutput, Update, XofReader};
 fn shake_constants<F: PrimeField64>(seed: &str, count: usize) -> Vec<F> {
     let p = F::ORDER_U64;
     let bytes_per_constant = (64 - p.leading_zeros() as usize).div_ceil(8) + 1;
+    // A chunk is read into a u128: at most 16 bytes. `p < 2^64` gives at most
+    // 8 + 1 = 9.
+    debug_assert!(bytes_per_constant <= 16, "a constant must fit in a u128");
     let mut xof = Shake256::default();
     xof.update(seed.as_bytes());
     let mut bytes = vec![0u8; count * bytes_per_constant];
