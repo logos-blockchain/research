@@ -475,9 +475,9 @@ panics).
   `nullifier_key` (`NF_KDF_V1`):
   - *Entropy.* A uniform secret of `SE` elements has `SE · log2 p` bits: `3 · 63.99999999966
     = 191.999999999` (Goldilocks) and `6 · 30.9887 = 185.93` (KoalaBear); exactly these,
-    not "at least" a rounder figure. The nullifier key, the first `SE` elements of a
-    sponge output, is uniform on `F_p^{SE}` up to the sponge's distinguishing advantage
-    (§1.2), so it has the same entropy.
+    not "at least" a rounder figure. The nullifier key, a truncated sponge output of an
+    `SE`-element secret, has about `SE · log2 p − 0.83` bits (the image of a random
+    function); the preimage costs below range over all of `F_p^{SE}` and are unaffected.
   - *Preimage, one target.* Recovering a key from its public key (`nf_key` from `pk`,
     `staking_sk` from `stake_pk`, `core_sk` from `zk_id`), or finding another key with the
     same public key, is claimed at 128 bits: the generic search costs `p^{SE}`
@@ -487,8 +487,8 @@ panics).
     length (`SE`) and no salt, so they form one pool of targets. A batch search recovers
     *some* key of `T` after `p^{SE}/T` evaluations: `SE · log2 p − log2 T` bits, 172
     (Goldilocks) and 165.9 (KoalaBear) at `T = 2^20`, 152 and 145.9 at `T = 2^40`. It
-    stays above the 128-bit design level for `T < 2^64` (Goldilocks) and
-    `T < 2^57.9` (KoalaBear). Algebraic (CICO) attacks work one target at a time, so
+    stays above the 128-bit design level for `log2 T < 63.999999999` (Goldilocks) and
+    `log2 T < 57.9` (KoalaBear). Algebraic (CICO) attacks work one target at a time, so
     the generic batch search is the binding multi-target attack. Theft is a search for a
     `spending_sk'` with `public_key(nullifier_key(spending_sk'))` among the targets, at 2
     hashes per try: the same bound.
@@ -502,8 +502,8 @@ panics).
     give two nullifiers per note (a double spend, and the spent note still leads); two
     staking keys with one `stake_pk` double the win probability; two core keys with one
     `zk_id` double the quota. The domain `p^{SE}` exceeds the birthday bound in both
-    fields, so the generic bound is the birthday bound on the digest, `p^{D/2}`: 128 bits
-    (Goldilocks) and 139.4 bits (KoalaBear), claimed at 128. `nullifier_key` needs no
+    fields, so the generic bound is the birthday bound on the digest, `p^{D/2}`:
+    127.9999999993 ≈ 128 bits (Goldilocks) and 139.4 bits (KoalaBear), claimed at 128. `nullifier_key` needs no
     collision resistance: two spending keys with one nullifier key give one public key
     and the same nullifiers, which affects only their holder, who can already spend
     with either.

@@ -1,4 +1,4 @@
-//! Input length and permutation count of every derivation of spec §5–§8
+//! Input length and permutation count of every derivation of spec §3–§8
 //! (§5.2 "Permutation counts"), measured on the reference checkers with the
 //! `trace` instrumentation of `pq-primitives`, for all four suites.
 //!
@@ -11,6 +11,8 @@
 //! costs one more permutation: `NONCE_CONTRIB_V1` on Goldilocks and
 //! `SELECTION_RANDOMNESS_V1` on KoalaBear.
 
+use p3_field::PrimeField64;
+use p3_goldilocks::Goldilocks;
 use pq_primitives::trace::{self, Call};
 use pq_primitives::{Dst, GlP2, GlRpo, KbP2, KbRpo, Suite, limb_layout};
 use pq_statements::pol::{build_pol, check_pol};
@@ -49,7 +51,7 @@ const TABLE: [Row; 14] = [
 ];
 
 fn is_goldilocks<S: Suite>() -> bool {
-    S::WIDTH == 12
+    S::F::ORDER_U64 == Goldilocks::ORDER_U64
 }
 
 /// Permutations of a hash of `len` elements (§1.2); the compression is one.
@@ -143,7 +145,12 @@ fn permutation_counts<S: Suite>() {
         .filter_map(|row| {
             let before = permutations::<S>(row, (row.len)(se - 1, d, l));
             let now = expected::<S>(row).1;
-            assert!(now - before <= 1, "{}: {}", S::NAME, row.name);
+            assert!(
+                before <= now && now <= before + 1,
+                "{}: {} went from {before} to {now} permutations",
+                S::NAME,
+                row.name
+            );
             (now != before).then_some(row.dst)
         })
         .collect();
