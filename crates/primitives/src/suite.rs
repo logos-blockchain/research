@@ -14,10 +14,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::sponge::{self, TagTable};
 
+/// Seals [`Suite`]: only the four suites of this crate implement it, so the
+/// DST tags (`dst_tags`) cannot be supplied from outside.
+mod private {
+    pub trait Sealed {}
+}
+
 /// A field together with a permutation and the derived sponge and compression.
+/// Sealed: implemented only by [`GlP2`], [`GlRpo`], [`KbP2`] and [`KbRpo`].
 ///
 /// State layout of `permute`, the sponge and the compression: see spec §1.
-pub trait Suite: Clone + Copy + Send + Sync + 'static {
+pub trait Suite: private::Sealed + Clone + Copy + Send + Sync + 'static {
     /// The base field.
     type F: PrimeField64;
     /// Short identifier: `"gl-p2" | "gl-rpo" | "kb-p2" | "kb-rpo"`.
@@ -132,6 +139,8 @@ macro_rules! suite {
         const _: () = assert!(2 * $digest <= $width);
         // The ticket integer takes its limbs from one digest.
         const _: () = assert!($ticket <= $digest);
+
+        impl private::Sealed for $suite {}
 
         #[allow(deprecated)] // p3-rescue, see the `use` above
         impl Suite for $suite {

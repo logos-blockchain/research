@@ -15,7 +15,7 @@ capacity. `R = W − D` is the sponge rate.
 
 | Suite | Field, `p` | Permutation | `α` | `W` | `R` | `D` | `SECRET_LEN` | `TICKET_LIMBS` | Rounds | Instance and source of the rounds |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `gl-p2`  | Goldilocks, `2^64 − 2^32 + 1` | Poseidon2 | 7 | 12 | 8  | 4 | 2 | 2 | `R_F = 8`, `R_P = 22` | Plonky3 `default_goldilocks_poseidon2_12`. `R_P`: interpolation bound `⌈64/log2 7⌉ + ⌈log_7 12⌉ − 5 = 20`, +7.5% → 22; `R_F`: statistical bound 6, +2. |
+| `gl-p2`  | Goldilocks, `2^64 − 2^32 + 1` | Poseidon2 | 7 | 12 | 8  | 4 | 2 | 2 | `R_F = 8`, `R_P = 22` | Plonky3 `default_goldilocks_poseidon2_12`. `R_P`: interpolation bound `⌈64/log2 7⌉ + ⌈log_7 12⌉ − 5 = 20`, `⌈1.075 · 20⌉ = 22`; `R_F`: statistical bound 6, +2. |
 | `gl-rpo` | Goldilocks, `2^64 − 2^32 + 1` | RPO       | 7 | 12 | 8  | 4 | 2 | 2 | 7 | Plonky3 `RpoGoldilocks::from_standard_constants` = RPO of eprint 2022/1577 with `(c = 4, λ = 128)`; interoperable with Miden-crypto. |
 | `kb-p2`  | KoalaBear, `2^31 − 2^24 + 1`  | Poseidon2 | 3 | 24 | 15 | 9 | 5 | 4 | `R_F = 8`, `R_P = 23` | Plonky3 `default_koalabear_poseidon2_24`. `R_P`: Gröbner bound `⌈20.23⌉ = 21`, `⌈1.075 · 21⌉ = 23`; `R_F`: statistical bound 6, +2. |
 | `kb-rpo` | KoalaBear, `2^31 − 2^24 + 1`  | RPO (with concluding linear step) | 3 | 24 | 15 | 9 | 5 | 4 | 7 | Plonky3 `RpoKoalaBear::from_standard_constants`, seed `"RPO-KB:p=2130706433,m=24,c=8,n=7"`, layout of RPO-M31 (eprint 2024/1635) with the smallest valid S-box of KoalaBear. Built for capacity 8; used at capacity 9 (argument below). |
@@ -55,11 +55,12 @@ capacity 8 and at capacity 9. The same computation for `gl-rpo` (`W = 12`, `R = 
 improves with the capacity (§1.2).
 
 Both RPO suites use 7 rounds, not 8. The 7 is RPO's own relaxation of the Rescue-Prime
-margin: eprint 2022/1577 fixes 7 rounds where the formula gives 8 (`7 = 1.4 · 5` over the
-5-round floor). It is not an output of the formula above. For `gl-rpo` it is the published RPO instance. For `kb-rpo`
-Plonky3 carries the 7 over unchanged: its `rpo/koala_bear.rs` states that the
-parameters mirror the RPO-M31 layout (eprint 2024/1635, which has `α = 5`) with
-KoalaBear's native S-box (`α = 3`). No separate round analysis for KoalaBear backs it.
+margin: eprint 2022/1577 fixes 7 rounds where the formula gives 8 (`7 = 1.4 · 5` over
+the 5-round floor). It is not an output of the formula above. For `gl-rpo` it is the
+published RPO instance. For `kb-rpo` Plonky3 carries the 7 over unchanged: its
+`rpo/koala_bear.rs` states that the parameters mirror the RPO-M31 layout (eprint
+2024/1635, which has `α = 5`) with KoalaBear's native S-box (`α = 3`). No separate round
+analysis for KoalaBear backs it.
 
 *Caveat*: no published third-party cryptanalysis of RPO over KoalaBear with `α = 3`
 exists; its parameters are Plonky3's, following RPO-M31.
@@ -146,9 +147,12 @@ collisions on different inputs are generic collisions with the bounds above.
 ## 2. Encodings
 
 Reference implementation: `crates/primitives/src/encode.rs`. Every field element is
-read as its canonical integer `[x] ∈ [0, p)`. A field element is never `≥ p` (the
-implementation stores only canonical elements; a circuit cell is an element of `F_p`).
-Every decoder and checker rejects out-of-range input. None of them reduces it.
+read as its canonical integer `[x] ∈ [0, p)`. The internal form of an element need not
+be canonical (Plonky3 stores a Goldilocks element possibly unreduced, a KoalaBear
+element in Montgomery form), so every integer read of an element uses its canonical
+representative (`as_canonical_u64`), and deserialization rejects values `≥ p`. A
+circuit cell is an element of `F_p`. Every decoder and checker rejects out-of-range
+input. None of them reduces it.
 
 ### 2.1 64-bit integers (limbs)
 
@@ -184,13 +188,15 @@ it has no length encoding, so callers must fix the length or encode it themselve
 
 ### 2.3 Digest order
 
-The order is the user's decision. `a < b` (`digest_lt`) for `a, b ∈ F_p^D` compares
-element by element from index 0, each element as its canonical integer in `[0, p)`:
-the first index `i` with `[a_i] ≠ [b_i]` decides, `a < b ⇔ [a_i] < [b_i]`. Equal digests
-are not less than each other. Every element takes part. It is the lexicographic order
-on `([a_0], …, [a_{D−1}])`, a strict total order on `F_p^D`. Digests of different
-lengths are not comparable (the implementation panics). Wherever digests are ordered
-(e.g. the nullifier indexed Merkle tree), this is the order.
+The order is a user decision, 2026-12-07, recorded in the design doc
+the internal design document of 2026-12-07
+(logos-blockchain-circuits repo). `a < b` (`digest_lt`) for `a, b ∈ F_p^D` compares
+element by element from index 0, each element as its canonical integer in `[0, p)`: the
+first index `i` with `[a_i] ≠ [b_i]` decides, `a < b ⇔ [a_i] < [b_i]`. Equal digests are
+not less than each other. Every element takes part. It is the lexicographic order on
+`([a_0], …, [a_{D−1}])`, a strict total order on `F_p^D`. Digests of different lengths
+are not comparable (the implementation panics). Wherever digests are ordered (e.g. the
+nullifier indexed Merkle tree), this is the order.
 
 ### 2.4 Ticket integer and `VRF_order`
 

@@ -138,6 +138,24 @@ fn from_elems_rejects_out_of_range_limbs_koala_bear() {
     from_elems_rejects_out_of_range_limbs::<KoalaBear>();
 }
 
+#[test]
+#[should_panic(expected = "to_u64: invalid limbs")]
+fn to_u64_rejects_out_of_range_limb_goldilocks() {
+    let _ = Limbs(vec![Goldilocks::from_u64(1 << 32), Goldilocks::ZERO]).to_u64();
+}
+
+#[test]
+#[should_panic(expected = "to_u64: invalid limbs")]
+fn to_u64_rejects_out_of_range_limb_koala_bear() {
+    let _ = Limbs(vec![
+        KoalaBear::from_u64(1 << 16),
+        KoalaBear::ZERO,
+        KoalaBear::ZERO,
+        KoalaBear::ZERO,
+    ])
+    .to_u64();
+}
+
 fn from_elems_rejects_wrong_limb_count<F: PrimeField64>() {
     let (n, _) = limb_layout::<F>();
     for len in [0, 1, n - 1, n + 1, 2 * n] {

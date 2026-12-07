@@ -107,8 +107,9 @@ pub fn digest_lt<F: PrimeField64>(a: &Digest<F>, b: &Digest<F>) -> bool {
         b.0.len(),
         "digest_lt: digests must have the same length"
     );
-    let canon = |d: &Digest<F>| d.0.iter().map(F::as_canonical_u64).collect::<Vec<_>>();
-    canon(a).cmp(&canon(b)) == Ordering::Less
+    let a = a.0.iter().map(F::as_canonical_u64);
+    let b = b.0.iter().map(F::as_canonical_u64);
+    a.cmp(b) == Ordering::Less
 }
 
 /// Ticket integer of a digest: `Σ_{i < TICKET_LIMBS} e_i · p^i`, in
