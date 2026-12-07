@@ -9,7 +9,8 @@
 //! permutation count of its row; every row is exercised; and, against
 //! `SE − 1` (`SECRET_LEN` 2 / 5 before review D2), exactly one derivation
 //! costs one more permutation: `NONCE_CONTRIB_V1` on Goldilocks and
-//! `SELECTION_RANDOMNESS_V1` on KoalaBear.
+//! `SELECTION_RANDOMNESS_V1` on KoalaBear. It also checks that no checker
+//! hashes with a DST reserved for proof-system hashing (spec §1.5).
 
 use p3_field::PrimeField64;
 use p3_goldilocks::Goldilocks;
@@ -110,8 +111,21 @@ fn permutation_counts<S: Suite>() {
         );
     }
 
-    // The checkers apply exactly these lengths and counts, and every row.
     let calls = checker_calls::<S>();
+
+    // No statement uses the DSTs reserved for proof-system hashing (spec §1.3,
+    // §1.5): the separation of proof hashing from statement hashing relies on it.
+    for call in &calls {
+        if let Call::Hash { dst, .. } = call {
+            assert!(
+                !matches!(dst, Dst::ProofLeafV1 | Dst::ProofTranscriptV1),
+                "{}: a checker hashes with the reserved {dst:?}",
+                S::NAME
+            );
+        }
+    }
+
+    // The checkers apply exactly these lengths and counts, and every row.
     let mut seen = [false; TABLE.len()];
     for call in calls {
         let (dst, len, perms) = match call {

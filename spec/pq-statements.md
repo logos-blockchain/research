@@ -155,7 +155,8 @@ separate term.
 `NOTE_NF_V1`, `ELIGIBLE_SET_LEAF_V1`, `NULLIFIER_IMT_LEAF_V1`, `NONCE_SEED_V1`,
 `REWARD_NONCE_V1`, `LEAD_V1`, `NONCE_CONTRIB_V1`, `SELECTION_RANDOMNESS_V1`,
 `KEY_NULLIFIER_V1` (the *statement tags*), then two tags reserved for proof-system
-hashing (§1.5), `PROOF_LEAF_V1` and `PROOF_TRANSCRIPT_V1`, which no statement uses.
+hashing (§1.5), `PROOF_LEAF_V1` and `PROOF_TRANSCRIPT_V1`, which no statement uses
+(`crates/statements/tests/permutations.rs` checks every hash of the three checkers).
 
 `tag(dst) ∈ F_p^{D−1}`:
 
@@ -222,35 +223,54 @@ The proof systems that prove these statements (plan 2) hash with the same permut
 collision and preimage bounds would survive a shared input space, but a zero-knowledge
 proof in the random-oracle model programs the Fiat–Shamir oracle, and a simulator
 cannot program `P` on inputs that the relation also evaluates. The two uses must
-therefore start from disjoint permutation inputs.
+therefore apply `P` to disjoint sets of inputs, up to the generic hit terms below.
 
-**Requirement (normative).** Statement hashing starts `P` from three kinds of input:
-a sponge input with capacity `[n, tag(dst)]`, `dst` one of the 13 statement tags
-(§1.2); the tag derivation, capacity zero (§1.3); and Jive, `l ‖ r ‖ 0^{W−2D}` (§1.4).
-Proof-system hashing must start from none of them:
+**Requirement (normative).** In the state layout of §1.2 (capacity `state[0..D]`,
+rate `state[D..W]`; a prover whose library uses another layout maps it), statement
+hashing applies `P` to four kinds of input:
 
-- *Sponges.* A proof-system sponge starts from a capacity whose lanes `1..D` are
-  `tag(PROOF_LEAF_V1)` (Merkle leaves; lane 0 the leaf length) or
-  `tag(PROOF_TRANSCRIPT_V1)` (the Fiat–Shamir sponge; lane 0 zero). The two tags are
-  derived as in §1.3, and all 15 tags are pairwise distinct and non-zero (checked for
-  every suite), so these capacities differ from every statement capacity and from the
-  zero capacity. A sponge that starts from the zero capacity (Plonky3's
-  `PaddingFreeSponge` as is) is excluded.
-- *2-to-1 compression.* A proof-system compression of `l, r ∈ F_p^D` applies `P` to
-  `l ‖ r ‖ c ‖ 0^{W−2D−1}` with `c` a reserved non-zero constant in lane `2D`, whatever
-  its output map. Statement Jive has lane `2D` zero (`W − 2D ≥ 4`, so the lane exists in
-  every suite). Plonky3's `TruncatedPermutation` as is (`P(l ‖ r ‖ 0)[0..D]`, the very
-  inputs of statement Jive) is excluded.
+- (S1) a sponge's first block: capacity `[n, tag(dst)]`, `dst` one of the 13
+  statement tags (§1.2);
+- (S2) the tag derivation's first block: capacity zero (§1.3);
+- (S3) a sponge's later block: capacity a previous permutation output;
+- (J) Jive: `l ‖ r ‖ 0^{W−2D}`, lanes `2D..W` zero (§1.4).
 
-After the first permutation, an input of either use carries a permutation output (the
-capacity of a sponge state, the digests of a Merkle node), and it equals an input of
-the other use only if that output hits a value the other use fixes: `≤ 15/p^{D−1}` per
-query against the reserved starting capacities (the IV-hit term of §1.2, over all 15
-tags), and `≤ E/p^D` per query against `E` other evaluated inputs (a generic
-collision). The zero-knowledge proof (plan 2) assumes this separation,
-disjoint starting inputs by reserved capacities and a reserved compression lane,
-rather than an independent permutation instance. The value of `c` and the exact
-wiring into the prover are plan 2's.
+Proof-system hashing applies `P` only to inputs built as follows:
+
+- *Sponges* (Merkle leaves, the Fiat–Shamir transcript). The capacity starts as
+  `[len, tag(PROOF_LEAF_V1)]` for a leaf of `len` elements, or
+  `[0, tag(PROOF_TRANSCRIPT_V1)]` for the transcript (tags as in §1.3). Before *every*
+  permutation, lane `W − 1` (the last rate lane) is set to the reserved constant `1`;
+  the data occupy lanes `D..W−1`, so a block absorbs `R − 1` elements (7 on
+  Goldilocks, 14 on KoalaBear), and outputs are read from lanes `D..W−1`. The capacity
+  is still `D` lanes, so the generic bounds of §1.2 are unchanged. A sponge
+  that starts from the zero capacity or leaves lane `W − 1` free (Plonky3's
+  `PaddingFreeSponge` or `DuplexChallenger` as is) is excluded.
+- *2-to-1 compression* (Merkle nodes). The input is `l ‖ r ‖ 1 ‖ 0^{W−2D−1}`: lane
+  `2D` holds the reserved constant `1`, lanes `2D+1..W` are zero, whatever the output
+  map. Plonky3's `TruncatedPermutation` as is (`P(l ‖ r ‖ 0)`, the inputs of J) is
+  excluded. `W − 2D ≥ 4` in every suite, so lane `2D` and lane `W − 1` are distinct.
+
+Disjoint by construction, for every block and every node:
+
+- a proof-sponge input and J: lane `W − 1` is `1`, in J it is `0`;
+- a proof compression input and J: lane `2D` is `1`, in J it is `0`;
+- a proof sponge's first block and S1, S2: capacity lanes `1..D` hold a proof tag,
+  and the 15 tags are pairwise distinct and non-zero (checked for every suite);
+- a proof-sponge input and a proof compression input: lane `W − 1` is `1`, resp. `0`.
+
+The remaining coincidences need a permutation output (a sponge capacity after a
+block, or a digest `l`, `r` of a node) to hit a value the other use fixes: a proof
+sponge's later capacity or a node's `l` hitting an S1/S2 capacity, or a statement
+sponge's later capacity hitting a proof starting capacity, has probability
+`≤ 15/p^{D−1}` per query (the IV-hit term of §1.2, over all 15 tags: `2^-188.1` on
+Goldilocks, `2^-244.0` on KoalaBear); a later input of one use equal to one of `E`
+inputs evaluated by the other has probability `≤ E/p^D` (a generic collision on the
+`D` output lanes). The zero-knowledge proof (plan 2) assumes this separation, with
+these terms (reserved capacities, a reserved sponge lane and a reserved compression
+lane), rather than an independent permutation instance. No statement uses the two
+proof tags (`crates/statements/tests/permutations.rs` checks every hash of the three
+checkers). The wiring into the prover is plan 2's.
 
 ## 2. Encodings
 
