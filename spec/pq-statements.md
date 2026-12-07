@@ -1859,16 +1859,18 @@ there).
 
 | Statement | Public: inputs and outputs | Hidden: the witness |
 |---|---|---|
-| ZKTransfer (§6) | the number of inputs and of outputs (the flags; Mantle sets them from the lengths of its lists, §5.3), `tx_cm_root`, `msg`; the input nullifiers, the output commitments, `excess_value` | which notes are spent (commitments, positions, values, keys, nonces); the values, keys and nonces of the outputs; `nonce_randomness` and the seed |
+| ZKTransfer (§6) | the number of inputs and of outputs (the flags; Mantle sets them from the lengths of its lists, §5.3), `tx_cm_root`, `msg`; the input nullifiers, the output commitments, `excess_value` | which notes are spent (commitments, positions, keys, nonces) and their values, except their sum less the output sum (`excess_value`, §11.4); the values, keys and nonces of the outputs, except that sum; `nonce_randomness` and the seed |
 | PoL (§7) | `slot`, `epoch_nonce`, `t0`, `t1`, `eligible_aged`, `eligible_latest`, `msg`, `reward_value`; `entropy_contribution`, `reward_commitment`; and that some aged, unspent note wins `slot` | the note (commitment, value, nonce, keys), its note set and position, its nullifier; `nf_key`, `staking_sk`; `reward_public_key`, `reward_randomness` |
 | PoQ (§8) | the three quotas, `core_root`, `k_part_one`, `k_part_two`, `pol_epoch_nonce`, `pol_t0`, `pol_t1`, the window, `pol_eligible_aged`, `pow_blend_difficulty`; `key_nullifier` | the role and `index`; Core: `core_sk` and its position; Leader: the note, its set, `pol_sl` within the window, `nf_key`, `staking_sk`; Pow: `pow_nonce` |
 
-Every public output that depends on the witness is a hash with a secret input of `SE`
-elements: a nullifier (`nf_key`), an output commitment (`nonce_randomness`, through the
-seed and the keyed Jive of §1.4), the entropy contribution (`staking_sk`), the reward
-commitment (`reward_randomness`; `reward_value` is public), the key nullifier (`core_sk`,
+Every public output that is a hash of the witness has a secret input of `SE` elements:
+a nullifier (`nf_key`), an output commitment (`nonce_randomness`, through the seed and
+the keyed Jive of §1.4), the entropy contribution (`staking_sk`), the reward commitment
+(`reward_randomness`; `reward_value` is public), the key nullifier (`core_sk`,
 `staking_sk` or `pow_nonce`). An observer who guesses the secret recomputes the output
-and links it; the claims below are the cost of that guess.
+and links it; the claims below are the cost of that guess. The one public output that
+depends on the witness and is not a hash is the ZKTransfer's `excess_value`, an
+integer: `Σ value_i − Σ value'_j` in the clear (§11.4).
 
 ### 11.2 Claims and hiding conditions
 
@@ -1885,7 +1887,7 @@ linking some output of `T`, where one guess can be tested against all `T` (§5.2
 | The reward commitment hides `reward_public_key` | `reward_randomness`: uniform, or derived from `staking_sk` (R3) | `SE · log2 p` (derived: the truncated output, about 0.83 bit less, as `nf_key`, §5.2), claimed 128; the slot is in the reward nonce, so a guess tests one slot | derived: through `staking_sk`, the bound of §5.2; uniform and fresh: no amortization | R3 | 24 |
 | A nullifier is unlinkable to its commitment, and the spent note stays hidden | `nf_key` | `SE · log2 p`, claimed 128 | `SE · log2 p − log2 T` (§5.2) | `nf_key` secret; the cold-staking node links (§11.4) | 26, 27, 46 |
 | PoL: the note, its set, value and keys stay hidden; entropy contributions are unlinkable across slots and to the note | `staking_sk` (the entropy contribution; no other output depends on the note) | `SE · log2 p`, claimed 128 | `SE · log2 p − log2 T` (§5.2) | `staking_sk` secret; the cold-staking node links (§11.4) | 48 |
-| PoQ Core and Leader: the key nullifier is unlinkable to the key; the role and `index` stay hidden | `core_sk` (Core), `staking_sk` (Leader) | `SE · log2 p`, claimed 128 | against `M` registered keys (the `zk_id` under `core_root` are public): `SE · log2 p − log2 M`, 172 / 165.9 at `M = 2^20` | R4 | 50 |
+| PoQ Core and Leader: the key nullifier is unlinkable to the key; the role and `index` stay hidden | `core_sk` (Core), `staking_sk` (Leader) | `SE · log2 p`, claimed 128 | Core: against the `M` registered keys (the `zk_id` under `core_root` are public), `SE · log2 p − log2 M`, 172 / 165.9 at `M = 2^20`. Leader: against the `stake_pk` pool, the bound of §5.2; a guess tested against `T` observed key nullifiers directly needs their `index` and `pol_sl` too, so it costs no less | R4 | 50 |
 | PoQ Pow: the same | `pow_nonce` | `SE · log2 p`, claimed 128 | against `N` Pow-role nodes: `SE · log2 p − log2 N` | R4, R5; without R5 the entropy of `pow_nonce` (Z6) | 51 |
 
 The role is never hashed (§8.4): a key nullifier reveals its role only to a holder of
@@ -1910,8 +1912,10 @@ secure source (the OS entropy, or a CSPRNG seeded from it).
   every nonce; it is hidden only by the proof's zero-knowledge.
 - **R3. `reward_randomness`** of the leader reward note must be unpredictable to
   anyone without the wallet's secret and must never be reused across slots (MUST):
-  `reward_value` is public, so a known or repeated `reward_randomness` reveals
-  `reward_public_key` to a search over candidate keys. A wallet SHOULD derive it, as the
+  `reward_value` is public, so a known `reward_randomness` reveals `reward_public_key`
+  to a search over candidate keys, and a repeated one lets one leak or one guess open
+  every reward commitment that shares it (repetition alone reveals nothing, since the
+  slot is in the reward nonce). A wallet SHOULD derive it, as the
   wallet standard recommends, from the staking secret key it leads with and the slot of
   the PoL:
 
@@ -1967,8 +1971,18 @@ secure source (the OS entropy, or a CSPRNG seeded from it).
 - **Key nullifiers.** A key nullifier is the same for every proof of one key, index
   and `x` (§8.4): reusing an index links the messages, by design, since that is how
   the quota is enforced.
+- **Excess value.** A ZkTransfer publishes `excess_value = Σ value_i − Σ value'_j`
+  (§6.3), the difference of its value sums, by design: it pays the fees of the Mantle
+  transaction (logos-lips `bedrock-mantle.md` § "TRANSFER"). With no active output it
+  is the whole input sum; with one active input and no output, that note's value.
 - **Leadership.** A PoL shows that some aged, unspent note wins `slot`; over many slots
   the frequency of wins reflects the stake (§4), by design of the lottery.
+- **Root choice.** `tx_cm_root` is public (§6.1). A wallet should prove against the
+  commitment root a fixed number of blocks below its tip, the same number for every
+  wallet (for example 4), or the root of the latest immutable block if that is
+  shallower, and should not spend a note younger than that root: a younger root would
+  reveal when the note was created (logos-lips `wallet-technical-standard.md` § "Note
+  Tracking").
 - **Ledger-created notes** (a reward or a service note: logos-lips `bedrock-mantle.md`
   § "Note Commitment and Nullifier") take a nonce derived from the public identifier of
   the Operation that creates them and their output number, so their commitments hide
