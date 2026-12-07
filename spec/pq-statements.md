@@ -208,7 +208,7 @@ With `k = TICKET_LIMBS` (2 for Goldilocks, 4 for KoalaBear, §1.1):
 `ticket_int` takes only the first `k` elements of the digest (`k ≤ D` in every suite).
 It is a bijection from `F_p^k` onto `[0, VRF_order)`, so a uniform digest gives a
 uniform ticket in `[0, VRF_order)`. The lottery threshold modulo `VRF_order` is defined
-with the lottery.
+in §4.
 
 ## 3. Trees
 
@@ -264,3 +264,109 @@ Tree" (logos-lips, bedrock-mantle). Each used leaf position holds a pair
   included); fails with `Full` if all `2^depth` positions are used. Otherwise, with
   `(low_nf, old_next)` the low leaf of `nf`: the low leaf becomes `(low_nf, nf)` and
   `(nf, old_next)` is appended at the next free index.
+
+## 4. Lottery
+
+Reference implementation: `crates/primitives/src/lottery.rs`; constants:
+`scripts/lottery_constants.py`. Source: logos-lips `master`,
+`docs/blockchain/raw/cryptarchia-proof-of-leadership.md`, § "Lottery Approximation"
+and its "Error Analysis" and "Corner Case" subsections. Only `VRF_order` changes: BN254
+`p` there, `p^k` here (§2.4).
+
+A note of value `v` (a 64-bit integer) wins a slot with probability
+`φ_f(α) = 1 − (1−f)^α`, `α = v / S`, where `f = 1/30` and `S = inferred_total_stake`
+(a positive 64-bit integer). The circuit uses the order-2 Taylor expansion at 0:
+
+    φ_f(α) ≈ α · (−ln(1−f) − ½ · ln²(1−f) · α)
+
+scaled by `VRF_order` and compared with the ticket integer.
+
+### 4.1 Constants
+
+    t0_constant = ⌊−VRF_order · ln(1−f)⌋
+    t1_constant = ⌊VRF_order · ln²(1−f) / 2⌋
+
+computed with 512-bit reals (mpmath, as the sage code of the source), `f = 1/30`.
+Output of `python3 scripts/lottery_constants.py`:
+
+| Field | `VRF_order` | `t0_constant` | `t1_constant` |
+|---|---|---|---|
+| Goldilocks | `p^2 = 0xfffffffe00000002fffffffe00000001` | `0x8adc5a7a9b3f6d61d4b54a3f6fec7b5` | `0x25a9279c345d22a12c3cc8bce04928` |
+| KoalaBear | `p^4 = 0xf817e017d05fc017a060001fc000001` | `0x86926b01ae8c9d021bed293c776e28` | `0x247f6189ae44740e560e6bd398c8d` |
+| BN254 (check) | `p = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001` | `0x1a3fb997fd5838f2a1585ee090a95c88129ab25cc4d2e2d28f1a95f81d85465` | `0x71e790b4199113a9a00298d823c5716ddac764a110a45fe3b770bbb3e8a57` |
+
+The BN254 row equals the constants of the source; the script asserts it. The constants
+depend on the field only, so both suites of a field share them.
+
+### 4.2 Public constants, threshold, win
+
+For a given `S > 0`, computed outside the circuit with exact integers:
+
+    t0     = ⌊t0_constant / S⌋
+    t1_pub = (VRF_order − ⌊t1_constant / S²⌋) mod VRF_order
+
+`t1_pub` is `−⌊t1_constant / S²⌋` modulo `VRF_order`, as `t1 = p − ⌊t1_constant / S²⌋`
+in the source. The reduction matters only when `⌊t1_constant / S²⌋ = 0`, i.e.
+`S² > t1_constant` (`S > 2^58.6` on Goldilocks, `S > 2^56.6` on KoalaBear); then
+`t1_pub = 0`, as the field element `p − 0 = 0` of the circom circuit. Both constants are in `[0, VRF_order)`. `t0` and
+`t1_pub` are public inputs of the PoL statement. For the note value `v`:
+
+    threshold = v · (t0 + t1_pub · v) mod VRF_order
+              = (v · t0 − v² · ⌊t1_constant / S²⌋) mod VRF_order
+    wins      ⇔ ticket_int(ticket) < threshold
+
+with `ticket_int` of §2.4 and the comparison of integers in `[0, VRF_order)`. `v = 0`
+gives `threshold = 0`, which no ticket is below. The threshold is computed modulo
+`VRF_order`, exactly as the circom circuit computes it modulo `p`. `VRF_order = p^k` is
+not the order of the circuit field, so a circuit computes it with multi-limb arithmetic
+(specified with the AIR).
+
+### 4.3 Error
+
+Relative error `100 · (estimation − real) / real` of the order-1 (`α · −ln(1−f)`) and
+order-2 (`α · (−ln(1−f) − ½ ln²(1−f) α)`) approximations of `φ_f(α)`, real-valued
+(independent of `VRF_order`), `f = 1/30`, `S = 23.5 · 10^9`; output of the script:
+
+| stake (%) | order 1 error | order 2 error |
+| --- | --- | --- |
+| 5% | 0.08% | -0.00005% |
+| 10% | 0.17% | -0.00019% |
+| 15% | 0.25% | -0.00043% |
+| 20% | 0.34% | -0.00077% |
+| 25% | 0.42% | -0.00120% |
+| 30% | 0.51% | -0.00173% |
+| 35% | 0.59% | -0.00235% |
+| 40% | 0.68% | -0.00308% |
+| 45% | 0.76% | -0.00389% |
+| 50% | 0.85% | -0.00481% |
+| 55% | 0.94% | -0.00582% |
+| 60% | 1.02% | -0.00693% |
+| 65% | 1.11% | -0.00814% |
+| 70% | 1.19% | -0.00944% |
+| 75% | 1.28% | -0.01084% |
+| 80% | 1.36% | -0.01234% |
+| 85% | 1.45% | -0.01394% |
+| 90% | 1.53% | -0.01563% |
+| 95% | 1.62% | -0.01743% |
+| 100% | 1.70% | -0.01932% |
+
+The table of the source is this table for `f = 1/20`, not `1/30` (its 95 % order-2 entry
+reads −0.0406 % where `f = 1/20` gives −0.0401 %); the script prints both. The integer
+floors of §4.1–§4.2 add, for `S = 23.5 · 10^9`, a relative error below `2^-84` on `t0`
+and below `2^-44` on the `t1` term (`S / t0_constant`, `S² / t1_constant`), far below
+the approximation error. At `v = S/20` the integer threshold over `VRF_order` is
+within a relative `10^-6` of `φ_f(1/20)` in every suite (test).
+
+### 4.4 Corner case: value above the inferred total stake
+
+The approximation holds for `α = v/S ≪ 1`. Over the reals,
+`v·t0 − v²·⌊t1_constant / S²⌋` is a downward parabola in `v`, with its peak at `v = S / −ln(1−f) ≈ 29.5 · S` and its second
+zero at `v ≈ 59.0 · S`. Past that zero, the real threshold is negative and wraps modulo
+`VRF_order` to a value close to `VRF_order`: the note wins nearly every slot. Further
+out, the threshold keeps wrapping, so `wins` oscillates between near-certain win and
+near-certain loss with `v/S`. This is the circom behaviour with `p` replaced by
+`VRF_order`, kept deliberately: the source (`master`) analyses the regime (chain halt
+and partial restart, mass unstaking, early bootstrap, estimation failure), finds that
+large notes winning aggressively helps liveness until `S` catches up, and concludes
+that no circuit-level mitigation is needed. The reference implementation computes the
+wrap exactly (no panic, no saturation), for every `v < 2^64`.
