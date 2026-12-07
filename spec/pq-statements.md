@@ -3,7 +3,7 @@
 Normative specification of the post-quantum (hash-based STARK) counterparts of the
 Logos circuits. Security target: 128-bit classical for every commitment, nullifier and
 Merkle node. Only Poseidon2 and Rescue-Prime Optimized (RPO) are used as hashes.
-Reference implementation: `crates/primitives`.
+Reference implementation: `crates/primitives` (§1–§4) and `crates/statements` (§5).
 
 ## 1. Suites and hashing
 
@@ -377,3 +377,77 @@ and partial restart, mass unstaking, early bootstrap, estimation failure), finds
 large notes winning aggressively helps liveness until `S` catches up, and concludes
 that no circuit-level mitigation is needed. The reference implementation computes the
 wrap exactly (no panic, no saturation), for every `v < 2^64`.
+
+## 5. Notes
+
+Reference implementation: `crates/statements/src/notes.rs` and
+`crates/statements/src/ledger.rs`. Circom counterparts: repository
+`logos-blockchain-circuits`, branch `tl/unique_commitments` (commit `aea1db3`), cited
+as `file:line`.
+
+### 5.1 Types
+
+A digest is `F_p^D` (§1.1). A secret, and the randomness of a nonce, is `F_p^{SE}` with
+`SE = SECRET_LEN` (2 on Goldilocks, 5 on KoalaBear: at least 128 bits), where the
+circom uses one BN254 element. A value or slot is a 64-bit integer, hashed as its limbs
+`limbs(x)` (§2.1), where the circom uses one field element. Every derivation is one
+tagged hash (§1.2) or one compression (§1.4) whose inputs are concatenated in the order
+of the circom inputs; the length of each input is fixed by its type, and the sponge
+binds the total length. A derivation given an input of another length is not defined
+(the reference implementation panics).
+
+### 5.2 Derivations
+
+| Derivation | Definition | Circom |
+|---|---|---|
+| nullifier key | `nf_key = hash(NF_KDF_V1, spending_sk)` | `ledger/notes.circom:8-17` |
+| public key | `pk = hash(KDF, sk)` | `ledger/notes.circom:19-28` |
+| note commitment | `cm = hash(NOTE_CM_V1, limbs(value) ‖ nonce ‖ pk ‖ stake_pk)` | `ledger/notes.circom:30-45` |
+| note nullifier | `nf = hash(NOTE_NF_V1, cm ‖ nf_key)` | `ledger/notes.circom:47-58` |
+| eligible set leaf | `hash(ELIGIBLE_SET_LEAF_V1, cm_root ‖ nf_root)` | `mantle/pol_lib.circom:83-87`, `:206-210` |
+| nonce seed | `seed = hash(NONCE_SEED_V1, nf_0 ‖ … ‖ nf_{n−1} ‖ nonce_randomness)` | `mantle/transfer.circom:101-108` |
+| output nonce `i` | `compress(seed, [i, 0, …, 0])` | `mantle/transfer.circom:110-116` |
+| lottery ticket | `hash(LEAD_V1, epoch_nonce ‖ limbs(slot) ‖ cm ‖ staking_sk)` | `mantle/pol_lib.circom:12-28`, `:99-103` |
+| entropy contribution | `hash(NONCE_CONTRIB_V1, limbs(slot) ‖ cm ‖ staking_sk)` | `mantle/pol_lib.circom:237-244` |
+| reward nonce | `hash(REWARD_NONCE_V1, limbs(slot) ‖ reward_randomness)` | `mantle/pol_lib.circom:246-251` |
+
+- **Keys.** `spending_sk`, `staking_sk` and the PoQ `core_sk` are secrets. The public
+  key of a note is derived from its nullifier key, a digest: `pk = hash(KDF, nf_key)`
+  (`mantle/transfer.circom:41-49`, `mantle/pol_lib.circom:56-60`); the staking key from
+  the staking secret key, `stake_pk = hash(KDF, staking_sk)`
+  (`mantle/pol_lib.circom:61-62`); the PoQ `zk_id = hash(KDF, core_sk)`
+  (`blend/poq.circom:101-102`). So `KDF` takes an input of length `SE` or `D`; the two
+  are separated by the length in the capacity (§1.2). The circom computes `NF_KDF_V1`
+  and `KDF` as `Compression(dst, sk)`, a 2-to-1 compression of the tag and one
+  element; here the tag is in the sponge capacity and the secret is the input, since a
+  secret of `SE` elements is not a digest.
+- **Output nonce.** The circom `Compression(seed, i)` compresses the seed with the
+  field element `i`; here the right input is the digest `[i, 0, …, 0]`, `i` the output
+  index (`0 ≤ i < 8` in ZKTransfer). Distinct indices give distinct nonces (up to a
+  compression collision).
+- **Nonce seed.** It hashes the input nullifiers as the statement outputs them, in
+  input order: zero for an inactive input (`mantle/transfer.circom:72`, `:105-107`).
+- The nullifier IMT leaf is §3.3 (`mantle/pol_lib.circom:193-197`).
+
+### 5.3 Ledger
+
+The toy ledger mirrors the Mantle ledger (logos-lips, branch `tl/unique_commitments`,
+`docs/blockchain/raw/bedrock-mantle.md` § "Ledger", "Commitment Merkle Mountain Range",
+"Nullifier Indexed Merkle Tree"; `cryptarchia-proof-of-leadership.md` § "Eligible
+Sets"). It builds honest witnesses; it does not validate transactions.
+
+- **Note set.** A commitment tree of depth 40: the commitments of the set, in append
+  order, at leaves `0, 1, …`, every later position zero (§3.2). This is the tree whose
+  root the Mantle commitment MMR computes from its peaks; a commitment is proven by a
+  path of depth 40. And a nullifier IMT of depth 40 (§3.3); spending a note inserts its
+  nullifier.
+- **Eligible tree.** Depth 40; leaf `i` is
+  `eligible_leaf(cm_root_i, nf_root_i)` of set `i`, every position past the last set
+  zero. An empty set has a non-zero leaf (its IMT holds the sentinel). The root
+  changes with any append or spend in any set.
+- **Aged and latest.** A snapshot of the ledger is the aged state (`eligible_aged`);
+  the ledger after later appends and spends is the latest state (`eligible_latest`).
+- **Witnesses.** For set `i`: the path of commitment `j` to the set's commitment root;
+  the path of leaf `i` to the eligible root, whose selectors are the bits of `i`; and,
+  for a nullifier not in the set, its low leaf `(index, low_nf, next_nf)` and the path
+  of `imt_leaf(low_nf, next_nf)` to the set's nullifier root (§3.3).

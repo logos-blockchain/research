@@ -1,0 +1,15 @@
+[package]
+name = "pq-statements"
+description = "Statements of the PQ Logos circuits (PoL, ZKTransfer, PoQ): note derivations, toy ledger, checkers."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+p3-field.workspace = true
+pq-primitives.workspace = true
+
+[dev-dependencies]
+p3-goldilocks.workspace = true
+rand.workspace = true
