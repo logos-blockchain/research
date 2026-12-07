@@ -370,6 +370,7 @@ dependencies = [
 name = "pq-statements"
 version = "0.1.0"
 dependencies = [
+ "num-bigint",
  "p3-field",
  "p3-goldilocks",
  "p3-koala-bear",

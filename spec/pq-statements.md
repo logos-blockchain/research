@@ -3,7 +3,7 @@
 Normative specification of the post-quantum (hash-based STARK) counterparts of the
 Logos circuits. Security target: 128-bit classical for every commitment, nullifier and
 Merkle node. Only Poseidon2 and Rescue-Prime Optimized (RPO) are used as hashes.
-Reference implementation: `crates/primitives` (§1–§4) and `crates/statements` (§5–§6).
+Reference implementation: `crates/primitives` (§1–§4) and `crates/statements` (§5–§7).
 
 ## 1. Suites and hashing
 
@@ -561,3 +561,130 @@ ledger with one note set holding the `n_in` input notes among decoys, inputs act
 slots `0 … n_in − 1`, outputs active in slots `0 … n_out − 1`, uniform 64-bit input
 values, output values summing to at most the input sum, and `tx_cm_root` the set's
 commitment root. Its inactive inputs have random keys and nonce and a random path.
+
+## 7. PoL
+
+Reference implementation: `crates/statements/src/pol.rs` (`check_pol`). Circom
+counterpart: `mantle/pol_lib.circom`, templates `proof_of_leadership` and
+`would_win_leadership`, instance `proof_of_leadership(40)` (`mantle/pol.circom:6`), at
+the commit of §5, cited as `:line` (of `pol_lib.circom` unless stated). Every path has
+`DEPTH = 40` levels: the commitment tree and the nullifier IMT of a note set, and the
+eligible tree (§5.3). The aged state is the ledger when the stake distribution was
+frozen, the latest state the current ledger (§5.3).
+
+### 7.1 Public inputs
+
+In this order, as the circom `public` list (`mantle/pol.circom:6`):
+
+1. `slot`: a 64-bit integer (circom `sl`).
+2. `epoch_nonce`: a digest.
+3. `t0`, `t1`: the lottery constants `t0`, `t1_pub` (§4.2), integers.
+4. `eligible_aged`: a digest, the eligible root of the aged state.
+5. `eligible_latest`: a digest, the eligible root of the latest state.
+6. `msg`: 32 bytes, the hash of the header of the proposed block.
+7. `reward_value`: a 64-bit integer, the value of the leader reward note.
+
+`t0` and `t1` are in `[0, VRF_order)` (§4.2); a statement with either `≥ VRF_order` is
+rejected (P0 below). The circom has no such check: its constants are field elements of
+the circuit field, which is the ring of its lottery. Here `VRF_order = p^k` is not the
+circuit field, so a circuit takes `t0` and `t1` as limbs and range-checks them (with
+the AIR). `msg` is in no constraint: the circom binds it with the dummy `msg · msg`
+(`:263-266`); here the proof binds it through the Fiat–Shamir transcript, as in §6.1.
+The native checker does not use it.
+
+### 7.2 Witness
+
+| Item | Type | Circom |
+|---|---|---|
+| `nf_sk` | digest `F_p^D`: the nullifier key of the note | `nf_sk` |
+| `staking_sk` | secret `F_p^{SE}` | `staking_sk` |
+| `value` | 64-bit integer | `value` |
+| `nonce` | digest | `nonce` |
+| `set_selectors` | 40 bits: the position of the note set in the eligible tree | `set_selectors` |
+| `cm_aged_path` | path of 40 levels (§3.1): nodes and selectors | `cm_aged_path`, `cm_aged_selectors` |
+| `nf_root_aged` | digest: the set's nullifier root in the aged state | `nf_root_aged` |
+| `set_aged_path` | 40 digests | `set_aged_path` |
+| `low_nf`, `next_nf` | digests: the low leaf (§3.3) | `low_leaf_nf`, `low_leaf_next_nf` |
+| `low_leaf_path` | path of 40 levels: nodes and selectors | `low_leaf_path`, `low_leaf_selectors` |
+| `cm_root_latest` | digest: the set's commitment root in the latest state | `cm_root_latest` |
+| `set_latest_path` | 40 digests | `set_latest_path` |
+| `reward_public_key` | digest | `reward_public_key` |
+| `reward_randomness` | `F_p^{SE}` | `reward_randomness` |
+
+The witness holds the nullifier key, not the spending key: the note public key derives
+from it (§5.2), and the circom does the same (`:56-60`). The two set paths share
+`set_selectors`, as in the circom (`:92`, `:215`): the aged and the latest witnesses
+are of the same set. A witness of another shape (paths of other than 40 levels, digests
+or secrets of other lengths) is not a witness of the statement; the reference
+implementation panics on it.
+
+### 7.3 Outputs
+
+`entropy_contribution` and `reward_commitment`: digests. Circom: the outputs of the
+same names.
+
+### 7.4 Derivations
+
+With the derivations of §5.2, `path_root` of §3.1, `imt_leaf` of §3.3, `wins` of §4.2,
+and `set_path(nodes)` the path with these nodes and the selectors `set_selectors`:
+
+| | Definition | Circom |
+|---|---|---|
+| public key | `pk = public_key(nf_sk)` | `:56-60` |
+| staking key | `stake_pk = public_key(staking_sk)` | `:61-62` |
+| commitment | `cm = note_commitment(value, nonce, pk, stake_pk)` | `:66-71` |
+| aged commitment root | `cm_root_aged = path_root(cm, cm_aged_path)` | `:76-81` |
+| aged root | `aged = path_root(eligible_leaf(cm_root_aged, nf_root_aged), set_path(set_aged_path))` | `:83-95` |
+| ticket | `ticket = lottery_ticket(epoch_nonce, slot, cm, staking_sk)` | `:99-103` |
+| nullifier | `nf = note_nullifier(cm, nf_sk)` | `:180-182` |
+| latest nullifier root | `nf_root_latest = path_root(imt_leaf(low_nf, next_nf), low_leaf_path)` | `:193-204` |
+| latest root | `latest = path_root(eligible_leaf(cm_root_latest, nf_root_latest), set_path(set_latest_path))` | `:206-218` |
+| entropy | `entropy_contribution = entropy_contribution(slot, cm, staking_sk)` | `:238-244` |
+| reward nonce | `reward_nonce = reward_nonce(slot, reward_randomness)` | `:247-251` |
+| reward note | `reward_commitment = note_commitment(reward_value, reward_nonce, reward_public_key, reward_public_key)` | `:255-260` |
+
+The reward note has `reward_public_key` as both its public key and its staking key; it
+is free of the winning note.
+
+### 7.5 Constraints
+
+The statement holds iff all of these hold. `check_pol` checks them in this order and
+returns the first violated one: P0 first, then the order of the circom source.
+
+| # | Constraint | Violation | Circom |
+|---|---|---|---|
+| P0 | `t0 < VRF_order` and `t1 < VRF_order` | `PublicOutOfRange` | none (§7.1) |
+| P1 | `aged = eligible_aged` | `NotAged` | `:89-95`, `:119`, `:176` |
+| P2 | `wins(ticket, value, t0, t1)` | `LosesLottery` | `:106-119`, `:176` |
+| P3 | `latest = eligible_latest` | `NotLatest` | `:212-219` |
+| P4 | `low_nf < nf` (digest order, §2.3) | `LowLeafNotBelow` | `:224-227` |
+| P5 | `next_nf = 0^D` or `nf < next_nf` | `NextLeafNotAbove` | `:229-234` |
+
+- **P1–P2**: the circom computes both in `would_win_leadership` and checks their
+  product, `aged_ok · winning = 1` (`:119`, `:176`); the aged check comes first in its
+  source. `wins` is `ticket_int(ticket) < v · (t0 + t1 · v) mod VRF_order` (§4.2),
+  where the circom computes the threshold in its field and compares with
+  `SafeFullLessThan` (`:106-116`).
+- **P3–P5** are the non-membership of `nf` in the latest nullifier IMT of the set
+  (§3.3): the low leaf is a leaf of that IMT, under the same set selectors as the aged
+  path, and `nf` falls strictly between `low_nf` and `next_nf` (or above `low_nf` when
+  `next_nf = 0^D`, `low_nf` being the greatest nullifier). A spent note fails: once `nf`
+  is in the IMT, the leaf `(nf, ·)` fails P4 and the leaf `(·, nf)` fails P5, and a
+  witness from before the spend fails P3. The note commitment is not proven under
+  `cm_root_latest`: that root only completes the set leaf of the latest state, as in
+  the circom (the note is proven aged, P1).
+- **Selectors.** The circom checks every selector to be a bit (`:50-54`, `:185-188`);
+  here a selector is a boolean, and a circuit checks it to be a bit.
+- **Range.** `slot`, `value` and `reward_value` are 64-bit integers by type; the
+  circom, where each is a field element, range-checks none of them. In a circuit,
+  where each is its limbs (§2.1), every limb is range-checked to its limb width (for
+  `value`, as for the input values of §6.5).
+
+*Note (non-normative).* `build_pol(rng)` builds an honest instance and returns it with
+the latest ledger. The note has a uniform value in `[2^20, 2^40)` and the inferred total
+stake `S` is a quarter of it (`α = 4`, §4.4: inside the region where the threshold is
+positive), so that a nonce wins with probability ≈ 0.13; the nonce is drawn again until
+the note wins. The ledger has three note sets, each with decoy commitments and a spent
+nullifier, the note in a random set among decoys. The aged state is a snapshot; then one
+more commitment is appended to, and one more nullifier inserted into, every set, so that
+every aged root differs from its latest counterpart. The note itself is unspent.

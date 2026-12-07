@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use p3_field::{PrimeCharacteristicRing, PrimeField64};
+use p3_field::PrimeCharacteristicRing;
 use pq_primitives::{Digest, MerklePath, Suite, path_root};
 use rand::{Rng, RngExt};
 
@@ -16,6 +16,7 @@ use crate::ledger::{Ledger, NOTE_SET_DEPTH};
 use crate::notes::{
     nonce_seed, note_commitment, note_nullifier, nullifier_key, output_nonce, public_key,
 };
+use crate::random::{random_digest, random_elems};
 
 /// Input slots.
 pub const MAX_INPUTS: usize = 4;
@@ -192,16 +193,6 @@ pub fn check_transfer<S: Suite>(
         commitments,
         excess_value,
     })
-}
-
-fn random_elems<S: Suite>(rng: &mut impl Rng, n: usize) -> Vec<S::F> {
-    (0..n)
-        .map(|_| S::F::from_u64(rng.random_range(0..S::F::ORDER_U64)))
-        .collect()
-}
-
-fn random_digest<S: Suite>(rng: &mut impl Rng) -> Digest<S::F> {
-    Digest(random_elems::<S>(rng, S::DIGEST_LEN))
 }
 
 /// An honest instance: a ledger with one note set holding the `n_in` input
