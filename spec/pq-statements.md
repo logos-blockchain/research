@@ -17,7 +17,7 @@ capacity. `R = W − D` is the sponge rate.
 |---|---|---|---|---|---|---|---|---|---|---|
 | `gl-p2`  | Goldilocks, `2^64 − 2^32 + 1` | Poseidon2 | 7 | 12 | 8  | 4 | 2 | 2 | `R_F = 8`, `R_P = 22` | Plonky3 `default_goldilocks_poseidon2_12`. `R_P`: interpolation bound `⌈64/log2 7⌉ + ⌈log_7 12⌉ − 5 = 20`, +7.5% → 22; `R_F`: statistical bound 6, +2. |
 | `gl-rpo` | Goldilocks, `2^64 − 2^32 + 1` | RPO       | 7 | 12 | 8  | 4 | 2 | 2 | 7 | Plonky3 `RpoGoldilocks::from_standard_constants` = RPO of eprint 2022/1577 with `(c = 4, λ = 128)`; interoperable with Miden-crypto. |
-| `kb-p2`  | KoalaBear, `2^31 − 2^24 + 1`  | Poseidon2 | 3 | 24 | 15 | 9 | 5 | 4 | `R_F = 8`, `R_P = 23` | Plonky3 `default_koalabear_poseidon2_24`. `R_P`: Gröbner bound `20.23`, +7.5% → 23; `R_F`: statistical bound 6, +2. |
+| `kb-p2`  | KoalaBear, `2^31 − 2^24 + 1`  | Poseidon2 | 3 | 24 | 15 | 9 | 5 | 4 | `R_F = 8`, `R_P = 23` | Plonky3 `default_koalabear_poseidon2_24`. `R_P`: Gröbner bound `⌈20.23⌉ = 21`, `⌈1.075 · 21⌉ = 23`; `R_F`: statistical bound 6, +2. |
 | `kb-rpo` | KoalaBear, `2^31 − 2^24 + 1`  | RPO (with concluding linear step) | 3 | 24 | 15 | 9 | 5 | 4 | 7 | Plonky3 `RpoKoalaBear::from_standard_constants`, seed `"RPO-KB:p=2130706433,m=24,c=8,n=7"`, layout of RPO-M31 (eprint 2024/1635) with the smallest valid S-box of KoalaBear. Built for capacity 8; used at capacity 9 (argument below). |
 
 All four instances are the upstream Plonky3 instances at revision
@@ -48,11 +48,18 @@ The capacity enters only through the rate `R`. For `kb-rpo`:
 | 15 (`c = 9`, as used)  | `2^119.6` | `2^216.4` | 3 | 5 |
 
 (squared binomials). A smaller rate lowers the Gröbner estimate slightly, but `l1`
-stays 3 and the 5-round floor is the binding term in both cases, so capacity 9 needs no
-more rounds than capacity 8: the 7 rounds keep the same 40% margin over the floor
-(`7 = 1.4 · 5`) as the instance was built with. The same computation for `gl-rpo`
-(`W = 12`, `R = 8`, `α = 7`) gives `l1 = 3`, floor 5, 7 rounds. Meanwhile the generic
-sponge bound improves with the capacity (§1.2).
+stays 3 and the 5-round floor is the binding term in both cases, so the capacity does
+not change the round count the formula gives: `⌈1.5 · max(5, l1)⌉ = ⌈1.5 · 5⌉ = 8` at
+capacity 8 and at capacity 9. The same computation for `gl-rpo` (`W = 12`, `R = 8`,
+`α = 7`) also gives `l1 = 3`, floor 5, formula 8. Meanwhile the generic sponge bound
+improves with the capacity (§1.2).
+
+Both RPO suites use 7 rounds, not 8. The 7 is RPO's own relaxation of the Rescue-Prime
+margin: eprint 2022/1577 fixes 7 rounds where the formula gives 8 (`7 = 1.4 · 5` over the
+5-round floor). It is not an output of the formula above. For `gl-rpo` it is the published RPO instance. For `kb-rpo`
+Plonky3 carries the 7 over unchanged: its `rpo/koala_bear.rs` states that the
+parameters mirror the RPO-M31 layout (eprint 2024/1635, which has `α = 5`) with
+KoalaBear's native S-box (`α = 3`). No separate round analysis for KoalaBear backs it.
 
 *Caveat*: no published third-party cryptanalysis of RPO over KoalaBear with `α = 3`
 exists; its parameters are Plonky3's, following RPO-M31.

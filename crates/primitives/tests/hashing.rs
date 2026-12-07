@@ -198,6 +198,23 @@ fn digest_new_rejects_wrong_length() {
 }
 
 #[test]
+#[should_panic(expected = "permute: state length must equal WIDTH")]
+fn permute_rejects_wrong_state_length() {
+    let mut state = vec![KoalaBear::ZERO; 23];
+    KbP2::permute(&mut state);
+}
+
+#[test]
+#[should_panic(expected = "compress: digests must have DIGEST_LEN elements")]
+fn compress_rejects_wrong_digest_length() {
+    // `Digest.0` is public and serde accepts any length, so a short digest can
+    // reach `compress`.
+    let short = Digest(vec![Goldilocks::ONE; 3]);
+    let ok = Digest::new::<GlRpo>(vec![Goldilocks::ONE; 4]);
+    let _ = GlRpo::compress(&ok, &short);
+}
+
+#[test]
 fn digest_serde_round_trip() {
     let d = random_digest::<KbRpo>(&mut rng());
     let json = serde_json::to_string(&d).unwrap();

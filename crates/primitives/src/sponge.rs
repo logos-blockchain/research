@@ -3,10 +3,6 @@
 //! State layout: `state[0..DIGEST_LEN]` is the capacity, `state[DIGEST_LEN..WIDTH]`
 //! the rate.
 
-use std::any::{Any, TypeId};
-use std::collections::HashMap;
-use std::sync::{OnceLock, RwLock};
-
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
 
 use crate::encode::bytes_to_elems;
@@ -71,28 +67,14 @@ fn derive_tag<S: Suite>(dst: Dst) -> Vec<S::F> {
     state[d..2 * d - 1].to_vec()
 }
 
-type TagTable<F> = [Vec<F>; Dst::ALL.len()];
+/// The tag table of a suite: entry `i` is the tag of `Dst::ALL[i]`.
+pub type TagTable<F> = [Vec<F>; Dst::ALL.len()];
 
-fn tag<S: Suite>(dst: Dst) -> &'static [S::F] {
-    &tags::<S>()[dst as usize]
+/// All tags of suite `S`, computed in order.
+pub(crate) fn derive_tags<S: Suite>() -> TagTable<S::F> {
+    Dst::ALL.map(derive_tag::<S>)
 }
 
-/// The tag table of suite `S`, computed once. Rust has no generic statics, so
-/// the tables live in one map keyed by the suite's `TypeId`.
-fn tags<S: Suite>() -> &'static TagTable<S::F> {
-    type Cache = RwLock<HashMap<TypeId, &'static (dyn Any + Send + Sync)>>;
-    static CACHE: OnceLock<Cache> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let id = TypeId::of::<S>();
-    let hit = cache.read().expect("tag cache poisoned").get(&id).copied();
-    let table = hit.unwrap_or_else(|| {
-        *cache
-            .write()
-            .expect("tag cache poisoned")
-            .entry(id)
-            .or_insert_with(|| Box::leak(Box::new(Dst::ALL.map(derive_tag::<S>))))
-    });
-    table
-        .downcast_ref::<TagTable<S::F>>()
-        .expect("tag cache entry has the suite's type")
+fn tag<S: Suite>(dst: Dst) -> &'static [S::F] {
+    &S::dst_tags()[dst as usize]
 }

@@ -12,7 +12,7 @@ use p3_rescue::{RpoGoldilocks, RpoKoalaBear};
 use p3_symmetric::Permutation;
 use serde::{Deserialize, Serialize};
 
-use crate::sponge;
+use crate::sponge::{self, TagTable};
 
 /// A field together with a permutation and the derived sponge and compression.
 ///
@@ -43,6 +43,11 @@ pub trait Suite: Clone + Copy + Send + Sync + 'static {
     fn compress(l: &Digest<Self::F>, r: &Digest<Self::F>) -> Digest<Self::F> {
         sponge::jive2::<Self>(l, r)
     }
+
+    /// The suite's DST tags, derived once (a per-suite `static OnceLock`, filled
+    /// by the `suite!` macro). Use [`crate::dst_tag`] instead.
+    #[doc(hidden)]
+    fn dst_tags() -> &'static TagTable<Self::F>;
 }
 
 /// A digest: `DIGEST_LEN` field elements.
@@ -143,6 +148,11 @@ macro_rules! suite {
                     .try_into()
                     .expect("permute: state length must equal WIDTH");
                 PERM.get_or_init(|| $ctor).permute_mut(state);
+            }
+
+            fn dst_tags() -> &'static TagTable<$field> {
+                static TAGS: OnceLock<TagTable<$field>> = OnceLock::new();
+                TAGS.get_or_init(sponge::derive_tags::<Self>)
             }
         }
     };
