@@ -732,6 +732,11 @@ the note nullifier; lane `2D` of an output-nonce compression and of a Merkle nod
 second element of `[i, 0, …, 0]`; one padding element of the Leader `x`; and, in a
 multi-block hash (the lottery ticket in both fields), one capacity lane of the second
 permutation's input changed from the first permutation's output.
+`crates/air/tests/hash.rs` runs (N4) on the sponge and Jive AIR in all four suites, for
+every capacity lane, tail lane, Jive zero lane and carried capacity lane of every
+derivation of the table above, and for a digest read from other lanes (g); the second
+element of `[i, 0, …, 0]` (e) and the Leader padding (f) are values of a call's input,
+fixed by the statement AIRs, not by the hash AIR.
 
 **O5. Digest equality and distinctness (T6).**
 

@@ -97,8 +97,9 @@
 //!
 //! Poseidon2's initial external layer `E` is linear, so the AIR stores its
 //! image: the permutation input is `x = E⁻¹(row 0 state)`, a fixed linear map
-//! ([`PermutationAir::inverse_initial_layer`]) that a hash-mode AIR applies to
-//! constrain inputs. RPO has no initial layer: row 0 holds `x`. The output is
+//! ([`PermutationAir::inverse_initial_layer`]); the sponge and Jive AIR
+//! (`hash.rs`) constrains an input `x` through the forward layer instead,
+//! `row 0 state = E(x)`. RPO has no initial layer: row 0 holds `x`. The output is
 //! the state of row `n − 1`, constrained by the transition into it.
 //!
 //! # Boundaries and padding
@@ -111,15 +112,14 @@
 //! permutation is still fixed by its input, row by row, so a padding row
 //! admits no forged output.
 //!
-//! For a hash-mode AIR (Task 4): the output row of permutation `j` sits right
-//! above row 0 of permutation `j + 1`, so a carry or an absorption can be a
+//! For a hash-mode AIR (`hash.rs`): the output row of permutation `j` sits
+//! right above row 0 of permutation `j + 1`, so a carry or an absorption is a
 //! forward next-row constraint, linear and selected by a preprocessed
-//! selector on output rows (`sel·(x(next) − f(local)) = 0`, degree 2, with
-//! `x(next) = E⁻¹(next)` for Poseidon2 and `next` for RPO). That selector
-//! must be `0` on the output row of the last permutation of the trace: that
-//! row may be the trace's last row, whose "next" row wraps around to row 0.
-//! RPO's chain cells are forced to `0` on output rows: they cannot carry
-//! anything there.
+//! selector on output rows (`sel·(next − E(f(local))) = 0` for Poseidon2,
+//! `sel·(next − f(local)) = 0` for RPO, degree 2). That selector must be `0`
+//! on the output row of the last permutation of the trace: that row may be
+//! the trace's last row, whose "next" row wraps around to row 0. RPO's chain
+//! cells are forced to `0` on output rows: they cannot carry anything there.
 
 use std::marker::PhantomData;
 

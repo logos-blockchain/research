@@ -1,0 +1,588 @@
+//! The sponge and Jive AIR: a fixed schedule of hash calls of one suite —
+//! tagged sponges (spec §1.2) and Jive_2 compressions (§1.4) — over the
+//! round-per-row permutation rows of [`PermutationAir`], with the constant
+//! lanes, the state continuity and the reads of spec §2.6 O4.
+//!
+//! # Schedule
+//!
+//! An instance is a fixed list of call shapes ([`HashCallShape`]):
+//! `Sponge { dst, len }` (a hash of `len` elements with the tag of `dst`) or
+//! `Jive`. The shapes are the AIR's, not the prover's: the length, the tag,
+//! where the data lanes are and which lanes are zero all go into the
+//! preprocessed columns, which the verifier derives from the schedule. The
+//! data — the absorbed blocks, the Jive inputs `l ‖ r` — is the prover's,
+//! in main columns: it is the hash input, free by design.
+//!
+//! A sponge call of `n` elements takes `max(1, ⌈n/R⌉)` permutations
+//! (`R = W − D`), a Jive call one ([`HashCallShape::permutations`]). The
+//! calls' permutations follow each other in schedule order, each in the
+//! `rows_per_permutation()` rows of [`PermutationAir`] (row 0: the input, or
+//! its image `E(x)` for Poseidon2; the last row: the output), then padding
+//! rows up to a power of two.
+//!
+//! # Columns
+//!
+//! Main (`PermutationAir` width `+ W + D`):
+//!
+//! | columns | name     | content |
+//! |---------|----------|---------|
+//! | `PermutationAir` | | the permutation rows (state, S-box cells) |
+//! | `W`     | absorbed `a` | row 0 of a sponge permutation: `0^D ‖ block`, the zero-filled block it absorbs; every row of a Jive permutation: `l ‖ r ‖ 0^{W−2D}`; zero elsewhere |
+//! | `D`     | digest   | the output row of a call's last permutation: the call's digest; zero elsewhere |
+//!
+//! Preprocessed (`PermutationAir` preprocessed width `+ W + D + 5`): the
+//! permutation's (round constants, round selectors, repeated per
+//! permutation), then
+//!
+//! | columns | name | set on |
+//! |---------|------|--------|
+//! | `W` | mask `m` | lane `i` is `1` where `a_i` is a data lane: row 0 of a sponge permutation, the rate lanes of the elements its block holds (none for `n = 0`); every row of a Jive permutation, lanes `0..2D` |
+//! | `D` | initial capacity `c` | row 0 of a sponge call's first permutation: `[n, tag(dst)]` |
+//! | 1 | `First` | row 0 of a call's first permutation |
+//! | 1 | `Absorb` | the output row of a sponge permutation followed by one of the same call |
+//! | 1 | `Hold` | the rows of a Jive permutation but its output row |
+//! | 1 | `SpongeDigest` | the output row of a sponge call's last permutation |
+//! | 1 | `JiveDigest` | the output row of a Jive permutation |
+//!
+//! Padding rows: every main and preprocessed cell zero.
+//!
+//! # Constraints
+//!
+//! With `s`, `a`, `h` the state, absorbed and digest cells of the current
+//! row, `s'`, `a'` those of the next row, and `L` Poseidon2's initial layer
+//! `E` (the identity for RPO, whose row 0 holds the input itself), in this
+//! order after the permutation's own (`PermutationAir::eval_rows`):
+//!
+//! 1. `First · (s − L(c ‖ 0^R + a)) = 0` (`W`): the input of a call is the
+//!    initial state plus the absorbed cells — sponge `[n, tag] ‖ block₀`,
+//!    Jive `l ‖ r ‖ 0` (`c = 0` there).
+//! 2. `Absorb · (s' − L(s + a')) = 0` (`W`): the input of the next
+//!    permutation is this output plus the next absorbed cells, every capacity
+//!    lane carried (O4 h).
+//! 3. `(1 − m) · a = 0` (`W`, unselected): an absorbed cell outside the
+//!    mask is zero, on every row.
+//! 4. `Hold · (a' − a) = 0` (lanes `0..2D`): a Jive permutation keeps
+//!    `l ‖ r` from its input row to its output row.
+//! 5. `h − SpongeDigest · s[D..2D] − JiveDigest · (a[0..D] + a[D..2D] +
+//!    s[0..D] + s[D..2D]) = 0` (`D`, unselected): the digest is the sponge's
+//!    `state[D..2D]` or Jive's feed-forward sum `(x + P(x))[i] +
+//!    (x + P(x))[D + i]`, and zero on every other row.
+//!
+//! Every one has degree 2 (selector or mask times a linear form); the AIR's
+//! degree stays the permutation's 3.
+//!
+//! # The obligations O4 (spec §2.6)
+//!
+//! - (a) initial capacity: `s` of a call's first input is `L(c ‖ …)` with
+//!   `c` preprocessed and `a`'s capacity lanes zero (mask) — constraints 1, 3;
+//! - (b) initial rate zero: constraint 1, the rate lanes of the first input
+//!   are exactly the absorbed cells;
+//! - (c) zero-filled tail of the last block: mask `0` on the tail lanes,
+//!   constraint 3, with 1 (one block) or 2 (later blocks);
+//! - (d) Jive zero lanes `2D..W`: mask `0` there, constraints 1 and 3;
+//! - (g) the reads: constraint 5, with constraint 4 for the Jive input;
+//! - (h) state continuity: constraint 2.
+//!
+//! (e) and (f) — the right input `[i, 0, …, 0]` of an output nonce and the
+//! PoQ Leader padding — constrain the *values* of a Jive or sponge input and
+//! belong to the statement AIRs, which bind these absorbed cells.
+//!
+//! # Boundaries
+//!
+//! Constraints 2 and 4 read the next row; both selectors are zero on the
+//! output row of a call's last permutation, and so on the trace's last row
+//! (an output or a padding row), which wraps around to row 0: consecutive
+//! calls and the wrap-around are not chained.
+
+use std::marker::PhantomData;
+use std::ops::Range;
+
+use p3_air::{Air, AirBuilder, BaseAir, WindowAccess};
+use p3_field::{PrimeCharacteristicRing, PrimeField64};
+use p3_matrix::Matrix;
+use p3_matrix::dense::RowMajorMatrix;
+use pq_primitives::{Digest, Dst, Suite, dst_tag};
+
+use crate::permutation::PermutationAir;
+use crate::rounds::AirSuite;
+
+/// The shape of a hash call: what the AIR fixes, not the data.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum HashCallShape {
+    /// The tagged sponge of `len` elements with the tag of `dst` (§1.2).
+    Sponge { dst: Dst, len: usize },
+    /// The Jive_2 compression of two digests (§1.4).
+    Jive,
+}
+
+impl HashCallShape {
+    /// The permutations of the call: `max(1, ⌈len/R⌉)` for a sponge, one for
+    /// Jive (spec §5.2 "Permutation counts").
+    pub fn permutations<S: Suite>(self) -> usize {
+        match self {
+            Self::Sponge { len, .. } => len.div_ceil(S::WIDTH - S::DIGEST_LEN).max(1),
+            Self::Jive => 1,
+        }
+    }
+}
+
+/// A hash call with its data.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum HashCall<F> {
+    /// `hash(dst, input)` (§1.2).
+    Sponge { dst: Dst, input: Vec<F> },
+    /// `compress(left, right)` (§1.4), `DIGEST_LEN` elements each.
+    Jive { left: Vec<F>, right: Vec<F> },
+}
+
+impl<F> HashCall<F> {
+    /// The call's shape.
+    pub fn shape(&self) -> HashCallShape {
+        match self {
+            Self::Sponge { dst, input } => HashCallShape::Sponge {
+                dst: *dst,
+                len: input.len(),
+            },
+            Self::Jive { .. } => HashCallShape::Jive,
+        }
+    }
+}
+
+/// What a prover chooses for one permutation of the trace: its input `x`
+/// and its absorbed cells `a` (`WIDTH` each). Every other cell follows: the
+/// permutation rows from `x`, the digest from the outputs and `a`
+/// ([`HashAir::trace_from_witness`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PermutationWitness<F> {
+    /// The permutation input `x`.
+    pub input: Vec<F>,
+    /// The absorbed cells `a` of the permutation's row 0.
+    pub absorbed: Vec<F>,
+}
+
+/// The mode selectors, in preprocessed column order (module documentation).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ModeSelector {
+    /// Row 0 of a call's first permutation.
+    First,
+    /// The output row of a sponge permutation followed by one of its call.
+    Absorb,
+    /// The rows of a Jive permutation but its output row.
+    Hold,
+    /// The output row of a sponge call's last permutation.
+    SpongeDigest,
+    /// The output row of a Jive permutation.
+    JiveDigest,
+}
+
+impl ModeSelector {
+    const ALL: [Self; 5] = [
+        Self::First,
+        Self::Absorb,
+        Self::Hold,
+        Self::SpongeDigest,
+        Self::JiveDigest,
+    ];
+}
+
+/// The AIR of a fixed schedule of hash calls of suite `S` (module
+/// documentation).
+pub struct HashAir<S: AirSuite> {
+    /// The calls' shapes, in trace order.
+    pub schedule: Vec<HashCallShape>,
+    _suite: PhantomData<fn() -> S>,
+}
+
+/// Where a permutation of the trace sits in the schedule.
+#[derive(Clone, Copy)]
+struct Slot {
+    shape: HashCallShape,
+    /// The index of the permutation within its call.
+    index: usize,
+    /// The call's permutations.
+    count: usize,
+}
+
+impl<S: AirSuite> HashAir<S> {
+    /// The AIR of `schedule`. Panics for an empty schedule or a sponge length
+    /// not below `p`.
+    pub fn new(schedule: Vec<HashCallShape>) -> Self {
+        assert!(!schedule.is_empty(), "at least one call");
+        for shape in &schedule {
+            if let HashCallShape::Sponge { len, .. } = shape {
+                assert!(
+                    (*len as u64) < S::F::ORDER_U64,
+                    "sponge length must be below p"
+                );
+            }
+        }
+        // Rejects a suite the permutation AIR does not lay out.
+        let _ = PermutationAir::<S>::new(1);
+        Self {
+            schedule,
+            _suite: PhantomData,
+        }
+    }
+
+    /// The permutations of the trace.
+    pub fn num_perms(&self) -> usize {
+        self.schedule.iter().map(|s| s.permutations::<S>()).sum()
+    }
+
+    /// The trace height: the rows of every permutation, padded to a power of
+    /// two.
+    pub fn height(&self) -> usize {
+        (self.num_perms() * PermutationAir::<S>::rows_per_permutation()).next_power_of_two()
+    }
+
+    /// The index in the trace of call `call`'s first permutation.
+    pub fn first_permutation(&self, call: usize) -> usize {
+        self.schedule[..call]
+            .iter()
+            .map(|s| s.permutations::<S>())
+            .sum()
+    }
+
+    /// The row holding call `call`'s digest: the output row of its last
+    /// permutation.
+    pub fn digest_row(&self, call: usize) -> usize {
+        let last = self.first_permutation(call) + self.schedule[call].permutations::<S>();
+        last * PermutationAir::<S>::rows_per_permutation() - 1
+    }
+
+    /// The slot of every permutation of the trace.
+    fn slots(&self) -> Vec<Slot> {
+        self.schedule
+            .iter()
+            .flat_map(|&shape| {
+                let count = shape.permutations::<S>();
+                (0..count).map(move |index| Slot {
+                    shape,
+                    index,
+                    count,
+                })
+            })
+            .collect()
+    }
+
+    /// Main columns: the permutation's, the absorbed cells, the digest.
+    pub fn main_width() -> usize {
+        PermutationAir::<S>::main_width() + S::WIDTH + S::DIGEST_LEN
+    }
+
+    /// The main columns of the absorbed cells `a`, lane by lane.
+    pub fn absorbed_columns() -> Range<usize> {
+        let start = PermutationAir::<S>::main_width();
+        start..start + S::WIDTH
+    }
+
+    /// The main columns of the digest.
+    pub fn digest_columns() -> Range<usize> {
+        let start = Self::absorbed_columns().end;
+        start..start + S::DIGEST_LEN
+    }
+
+    /// Preprocessed columns: the permutation's, the mask, the initial
+    /// capacity, the mode selectors.
+    pub fn prep_width() -> usize {
+        Self::selector_column(ModeSelector::JiveDigest) + 1
+    }
+
+    /// The preprocessed columns of the mask, lane by lane.
+    pub fn mask_columns() -> Range<usize> {
+        let start = PermutationAir::<S>::prep_width();
+        start..start + S::WIDTH
+    }
+
+    /// The preprocessed columns of the initial capacity `[n, tag(dst)]`.
+    pub fn iv_columns() -> Range<usize> {
+        let start = Self::mask_columns().end;
+        start..start + S::DIGEST_LEN
+    }
+
+    /// The preprocessed column of a mode selector.
+    pub fn selector_column(selector: ModeSelector) -> usize {
+        let index = ModeSelector::ALL
+            .iter()
+            .position(|&s| s == selector)
+            .expect("a selector");
+        Self::iv_columns().end + index
+    }
+
+    /// The witness of `calls` (one per call of the schedule, of its shape):
+    /// for a sponge call the zero-filled blocks `0^D ‖ block` as absorbed
+    /// cells, each input the initial state `[n, tag] ‖ 0^R` (first) or the
+    /// previous output plus the block; for a Jive call `l ‖ r ‖ 0` as both.
+    /// Panics unless the calls match the schedule.
+    pub fn witness(&self, calls: &[HashCall<S::F>]) -> Vec<PermutationWitness<S::F>> {
+        assert_eq!(calls.len(), self.schedule.len(), "one call per shape");
+        let (w, d) = (S::WIDTH, S::DIGEST_LEN);
+        let mut witness = Vec::with_capacity(self.num_perms());
+        for (c, (call, shape)) in calls.iter().zip(&self.schedule).enumerate() {
+            assert_eq!(call.shape(), *shape, "the shape of call {c}");
+            match call {
+                HashCall::Sponge { dst, input } => {
+                    let mut state = vec![S::F::ZERO; w];
+                    state[0] = S::F::from_usize(input.len());
+                    state[1..d].copy_from_slice(&dst_tag::<S>(*dst));
+                    let blocks: Vec<&[S::F]> = if input.is_empty() {
+                        vec![&[]]
+                    } else {
+                        input.chunks(w - d).collect()
+                    };
+                    for block in blocks {
+                        let mut absorbed = vec![S::F::ZERO; w];
+                        absorbed[d..d + block.len()].copy_from_slice(block);
+                        for (s, &a) in state.iter_mut().zip(&absorbed) {
+                            *s += a;
+                        }
+                        witness.push(PermutationWitness {
+                            input: state.clone(),
+                            absorbed,
+                        });
+                        S::permute(&mut state);
+                    }
+                }
+                HashCall::Jive { left, right } => {
+                    assert!(
+                        left.len() == d && right.len() == d,
+                        "Jive inputs of DIGEST_LEN elements"
+                    );
+                    let mut x = vec![S::F::ZERO; w];
+                    x[..d].copy_from_slice(left);
+                    x[d..2 * d].copy_from_slice(right);
+                    witness.push(PermutationWitness {
+                        input: x.clone(),
+                        absorbed: x,
+                    });
+                }
+            }
+        }
+        witness
+    }
+
+    /// The trace of a witness (one entry per permutation, whatever its
+    /// values): each permutation's rows from its input, its absorbed cells
+    /// on row 0 (Jive: lanes `0..2D` on every row), each call's digest on its
+    /// digest row from the outputs and the absorbed cells as constraint 5
+    /// reads them. The honest witness gives the honest trace; a tampered one
+    /// a trace that breaks only what the tampering breaks (tests).
+    pub fn trace_from_witness(&self, witness: &[PermutationWitness<S::F>]) -> RowMajorMatrix<S::F> {
+        assert_eq!(witness.len(), self.num_perms(), "one entry per permutation");
+        let (w, d) = (S::WIDTH, S::DIGEST_LEN);
+        let (pw, width) = (PermutationAir::<S>::main_width(), Self::main_width());
+        let rpp = PermutationAir::<S>::rows_per_permutation();
+        let (a_col, h_col) = (Self::absorbed_columns().start, Self::digest_columns().start);
+        let mut values = vec![S::F::ZERO; self.height() * width];
+        let mut perm_rows = vec![S::F::ZERO; rpp * pw];
+        for (k, (slot, wit)) in self.slots().iter().zip(witness).enumerate() {
+            assert!(
+                wit.input.len() == w && wit.absorbed.len() == w,
+                "witness lanes of WIDTH"
+            );
+            let states = PermutationAir::<S>::row_states(&wit.input);
+            PermutationAir::<S>::fill_rows_from_states(&mut perm_rows, &states);
+            let rows = &mut values[k * rpp * width..(k + 1) * rpp * width];
+            for (r, row) in rows.chunks_exact_mut(width).enumerate() {
+                row[..pw].copy_from_slice(&perm_rows[r * pw..(r + 1) * pw]);
+                match slot.shape {
+                    HashCallShape::Sponge { .. } if r == 0 => {
+                        row[a_col..a_col + w].copy_from_slice(&wit.absorbed);
+                    }
+                    HashCallShape::Sponge { .. } => {}
+                    HashCallShape::Jive => {
+                        let held = if r == 0 { w } else { 2 * d };
+                        row[a_col..a_col + held].copy_from_slice(&wit.absorbed[..held]);
+                    }
+                }
+            }
+            let out = &states[rpp - 1];
+            let digest = &mut rows[(rpp - 1) * width + h_col..(rpp - 1) * width + h_col + d];
+            match slot.shape {
+                HashCallShape::Sponge { .. } if slot.index + 1 == slot.count => {
+                    digest.copy_from_slice(&out[d..2 * d]);
+                }
+                HashCallShape::Sponge { .. } => {}
+                HashCallShape::Jive => {
+                    let a = &wit.absorbed;
+                    for (i, h) in digest.iter_mut().enumerate() {
+                        *h = a[i] + a[d + i] + out[i] + out[d + i];
+                    }
+                }
+            }
+        }
+        RowMajorMatrix::new(values, width)
+    }
+
+    /// The trace of `calls` (one per call of the schedule, of its shape).
+    pub fn generate_trace(&self, calls: &[HashCall<S::F>]) -> RowMajorMatrix<S::F> {
+        self.trace_from_witness(&self.witness(calls))
+    }
+
+    /// The digest of call `call`: the digest cells of its digest row.
+    pub fn digest(&self, trace: &RowMajorMatrix<S::F>, call: usize) -> Digest<S::F> {
+        let row = trace
+            .row_slice(self.digest_row(call))
+            .expect("digest row in the trace");
+        Digest(row[Self::digest_columns()].to_vec())
+    }
+
+    /// The preprocessed rows of the permutations, in trace order (module
+    /// documentation), without the padding.
+    fn preprocessed_rows(&self) -> Vec<S::F> {
+        let (w, d) = (S::WIDTH, S::DIGEST_LEN);
+        let rpp = PermutationAir::<S>::rows_per_permutation();
+        let (pp, width) = (PermutationAir::<S>::prep_width(), Self::prep_width());
+        let perm_rows = PermutationAir::<S>::preprocessed_rows();
+        let slots = self.slots();
+        let mut values = vec![S::F::ZERO; slots.len() * rpp * width];
+        for (slot, rows) in slots.iter().zip(values.chunks_exact_mut(rpp * width)) {
+            for (r, row) in rows.chunks_exact_mut(width).enumerate() {
+                row[..pp].copy_from_slice(&perm_rows[r * pp..(r + 1) * pp]);
+                let (first_row, output_row) = (r == 0, r == rpp - 1);
+                let mask = &mut row[Self::mask_columns()];
+                match slot.shape {
+                    HashCallShape::Sponge { len, .. } if first_row => {
+                        let data = len.saturating_sub(slot.index * (w - d)).min(w - d);
+                        mask[d..d + data].fill(S::F::ONE);
+                    }
+                    HashCallShape::Sponge { .. } => {}
+                    HashCallShape::Jive => mask[..2 * d].fill(S::F::ONE),
+                }
+                if let HashCallShape::Sponge { dst, len } = slot.shape
+                    && first_row
+                    && slot.index == 0
+                {
+                    let iv = &mut row[Self::iv_columns()];
+                    iv[0] = S::F::from_usize(len);
+                    iv[1..].copy_from_slice(&dst_tag::<S>(dst));
+                }
+                let (sponge, jive) = match slot.shape {
+                    HashCallShape::Sponge { .. } => (true, false),
+                    HashCallShape::Jive => (false, true),
+                };
+                let last = slot.index + 1 == slot.count;
+                for (selector, set) in [
+                    (ModeSelector::First, first_row && slot.index == 0),
+                    (ModeSelector::Absorb, sponge && output_row && !last),
+                    (ModeSelector::Hold, jive && !output_row),
+                    (ModeSelector::SpongeDigest, sponge && output_row && last),
+                    (ModeSelector::JiveDigest, jive && output_row),
+                ] {
+                    row[Self::selector_column(selector)] = S::F::from_bool(set);
+                }
+            }
+        }
+        values
+    }
+
+    /// The mode constraints of one row against the next (module
+    /// documentation, constraints 1–5).
+    fn eval_modes<AB: AirBuilder<F = S::F>>(
+        builder: &mut AB,
+        local: &[AB::Var],
+        next: &[AB::Var],
+        prep: &[AB::Var],
+    ) {
+        let (w, d) = (S::WIDTH, S::DIGEST_LEN);
+        let (a_cols, h_cols) = (Self::absorbed_columns(), Self::digest_columns());
+        let (state, next_state) = (&local[..w], &next[..w]);
+        let (absorbed, next_absorbed) = (&local[a_cols.clone()], &next[a_cols]);
+        let digest = &local[h_cols];
+        let (mask, iv) = (&prep[Self::mask_columns()], &prep[Self::iv_columns()]);
+        let sel = |s: ModeSelector| -> AB::Expr { prep[Self::selector_column(s)].into() };
+        // Poseidon2's row 0 holds E(x); RPO's holds x.
+        let layer = |x: &mut Vec<AB::Expr>| {
+            if let Some(kind) = S::INITIAL_LAYER {
+                S::linear_layer(kind, x);
+            }
+        };
+
+        // 1. First: s = L(c ‖ 0 + a).
+        let mut x: Vec<AB::Expr> = absorbed.iter().map(|&a| a.into()).collect();
+        for (x, &c) in x.iter_mut().zip(iv) {
+            *x += c.into();
+        }
+        layer(&mut x);
+        let mut when = builder.when(sel(ModeSelector::First));
+        for (&s, x) in state.iter().zip(x) {
+            when.assert_eq(s, x);
+        }
+
+        // 2. Absorb: s' = L(s + a').
+        let mut x: Vec<AB::Expr> = state
+            .iter()
+            .zip(next_absorbed)
+            .map(|(&s, &a)| s + a)
+            .collect();
+        layer(&mut x);
+        let mut when = builder.when(sel(ModeSelector::Absorb));
+        for (&s, x) in next_state.iter().zip(x) {
+            when.assert_eq(s, x);
+        }
+
+        // 3. Mask: (1 − m)·a = 0 on every row.
+        for (&m, &a) in mask.iter().zip(absorbed) {
+            builder.when(AB::Expr::ONE - m.into()).assert_zero(a);
+        }
+
+        // 4. Hold: a' = a on lanes 0..2D.
+        let mut when = builder.when(sel(ModeSelector::Hold));
+        for (&n, &a) in next_absorbed[..2 * d].iter().zip(&absorbed[..2 * d]) {
+            when.assert_eq(n, a);
+        }
+
+        // 5. Digest: h = SpongeDigest·s[D..2D] + JiveDigest·((a + s)[i] + (a + s)[D + i]).
+        let (sponge, jive) = (
+            sel(ModeSelector::SpongeDigest),
+            sel(ModeSelector::JiveDigest),
+        );
+        for (i, &h) in digest.iter().enumerate() {
+            let feed_forward = absorbed[i] + absorbed[d + i] + state[i] + state[d + i];
+            builder.assert_eq(
+                h,
+                sponge.clone() * state[d + i] + jive.clone() * feed_forward,
+            );
+        }
+    }
+}
+
+impl<S: AirSuite> BaseAir<S::F> for HashAir<S> {
+    fn width(&self) -> usize {
+        Self::main_width()
+    }
+
+    fn preprocessed_trace(&self) -> Option<RowMajorMatrix<S::F>> {
+        let width = Self::prep_width();
+        let mut values = self.preprocessed_rows();
+        values.resize(self.height() * width, S::F::ZERO);
+        Some(RowMajorMatrix::new(values, width))
+    }
+
+    fn preprocessed_width(&self) -> usize {
+        Self::prep_width()
+    }
+
+    /// The constraints read the current preprocessed row only.
+    fn preprocessed_next_row_columns(&self) -> Vec<usize> {
+        Vec::new()
+    }
+}
+
+impl<S: AirSuite, AB: AirBuilder<F = S::F>> Air<AB> for HashAir<S> {
+    fn eval(&self, builder: &mut AB) {
+        let main = builder.main();
+        let prep = builder.preprocessed().clone();
+        let (local, next, prep) = (
+            main.current_slice(),
+            main.next_slice(),
+            prep.current_slice(),
+        );
+        let (pw, pp) = (
+            PermutationAir::<S>::main_width(),
+            PermutationAir::<S>::prep_width(),
+        );
+        PermutationAir::<S>::eval_rows(builder, &local[..pw], &next[..pw], &prep[..pp]);
+        Self::eval_modes(builder, local, next, prep);
+    }
+}

@@ -4,8 +4,10 @@
 //! Normative description: `spec/pq-statements.md` §1, §2.6 (O4).
 
 pub mod config;
+mod hash;
 mod permutation;
 mod rounds;
 
+pub use hash::{HashAir, HashCall, HashCallShape, ModeSelector, PermutationWitness};
 pub use permutation::PermutationAir;
 pub use rounds::{AirSuite, RoundKind, apply_round, permute_by_rounds};

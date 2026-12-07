@@ -632,9 +632,11 @@ fn rpo_u<S: AirSuite>(round: usize, state: &[S::F]) -> S::F {
 
 /// A malicious prover's lane 0 of round `round`, which breaks S-box step `j`
 /// only: the lane's auxiliary cells and the next state, chosen so that every
-/// other step and the round's linear part hold. Cells before the broken step
-/// are honest; a free cell (the honest value + 1) is picked and the rest,
-/// including the next state, solved from it.
+/// other step and the round's linear part hold. A free cell (the honest
+/// value + 1) is picked and the rest, including the next state, solved from
+/// it. The cells before the broken step are honest in a Poseidon2 or RPO
+/// forward round; in an inverse round, whose `v` is the forged next state,
+/// they are consistent with that forged `v`, not honest.
 fn forged_round<S: AirSuite>(round: usize, j: usize, state: &[S::F]) -> (Vec<S::F>, Vec<S::F>) {
     let one = S::F::ONE;
     let mut next = state.to_vec();
@@ -725,12 +727,12 @@ fn forged_round<S: AirSuite>(round: usize, j: usize, state: &[S::F]) -> (Vec<S::
     (cells, next)
 }
 
-/// Every S-box step of every round kind is constrained on its own (review
-/// focus 3, and Task 2's decomposition): for every round of the middle
-/// permutation and every step `j`, lane 0 is forged by [`forged_round`] so
-/// that step `j` alone fails — the rest of the permutation recomputed
-/// honestly from the forged next state — and the AIR rejects at that row and
-/// nowhere else. A dropped step would accept a forged round output.
+/// Every S-box step of every round kind is constrained on its own: for every
+/// round of the middle permutation and every step `j`, lane 0 is forged by
+/// [`forged_round`] so that step `j` alone fails — the rest of the
+/// permutation recomputed honestly from the forged next state — and the AIR
+/// rejects at that row and nowhere else. A dropped step would accept a forged
+/// round output.
 fn adversarial_chain<S: AirSuite>() {
     let n = 3;
     let air = PermutationAir::<S>::new(n);
