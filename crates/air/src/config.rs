@@ -3,9 +3,11 @@
 //! never GL² / KB⁴), at the like-for-like baseline of review §4.8: rate
 //! `ρ = 1/8`, 38 queries, 16 bits of query grinding.
 //!
-//! - [`test_config_gl`], [`test_config_kb`] (one per field, unit tests only):
-//!   the Merkle trees and the Fiat–Shamir transcript hash with Keccak
-//!   (Plonky3's test configuration).
+//! - `test_config_gl`, `test_config_kb` (one per field, tests only; feature
+//!   `test-config`, off by default): the Merkle trees and the Fiat–Shamir
+//!   transcript hash with Keccak (Plonky3's test configuration). Keccak is
+//!   not a permitted proof hash: these configurations exist for this crate's
+//!   tests and the cost table's reference column only.
 //! - [`ProofHashSuite::proof_config`] (one per suite, measurements): the
 //!   Merkle trees and the transcript hash with the suite's own permutation
 //!   ([`SuitePermutation`]), with the design's digest and capacity sizes —
@@ -22,26 +24,25 @@
 
 use std::marker::PhantomData;
 
-use p3_challenger::{
-    DuplexChallenger, HashChallenger, SerializingChallenger32, SerializingChallenger64,
-};
+use p3_challenger::DuplexChallenger;
 use p3_commit::{ExtensionMmcs, Mmcs};
 use p3_dft::Radix2DitParallel;
 use p3_field::extension::{CubicTrinomialExtensionField, QuinticTrinomialExtensionField};
 use p3_field::{Field, PackedValue};
 use p3_fri::{FriParameters, TwoAdicFriPcs};
 use p3_goldilocks::Goldilocks;
-use p3_keccak::{Keccak256Hash, KeccakF, VECTOR_LEN};
 use p3_koala_bear::KoalaBear;
 use p3_merkle_tree::MerkleTreeMmcs;
 use p3_symmetric::{
-    CompressionFunctionFromHasher, CryptographicPermutation, PaddingFreeSponge, Permutation,
-    SerializingHasher, TruncatedPermutation,
+    CryptographicPermutation, PaddingFreeSponge, Permutation, TruncatedPermutation,
 };
 use p3_uni_stark::StarkConfig;
 use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo, Suite};
 
 use crate::rounds::AirSuite;
+
+#[cfg(feature = "test-config")]
+pub use keccak::{GlConfig, KbConfig, test_config_gl, test_config_kb};
 
 /// `log2(1/ρ)`: the FRI blowup is 8.
 pub const LOG_BLOWUP: usize = 3;
@@ -50,51 +51,10 @@ pub const NUM_QUERIES: usize = 38;
 /// Grinding bits before the FRI queries are sampled.
 pub const QUERY_POW_BITS: usize = 16;
 
-type KeccakSponge = PaddingFreeSponge<KeccakF, 25, 17, 4>;
-type KeccakCompress = CompressionFunctionFromHasher<KeccakSponge, 2, 4>;
-type ValMmcs<F> = MerkleTreeMmcs<
-    [F; VECTOR_LEN],
-    [u64; VECTOR_LEN],
-    SerializingHasher<KeccakSponge>,
-    KeccakCompress,
-    2,
-    4,
->;
-type Pcs<F, EF> =
-    TwoAdicFriPcs<F, Radix2DitParallel<F>, ValMmcs<F>, ExtensionMmcs<F, EF, ValMmcs<F>>>;
-type Transcript = HashChallenger<u8, Keccak256Hash, 32>;
-
 /// Goldilocks challenge field: the cubic extension.
 pub type GlChallenge = CubicTrinomialExtensionField<Goldilocks>;
 /// KoalaBear challenge field: the quintic extension.
 pub type KbChallenge = QuinticTrinomialExtensionField<KoalaBear>;
-
-/// The Goldilocks test configuration (gl-p2, gl-rpo).
-pub type GlConfig = StarkConfig<
-    Pcs<Goldilocks, GlChallenge>,
-    GlChallenge,
-    SerializingChallenger64<Goldilocks, Transcript>,
->;
-/// The KoalaBear test configuration (kb-p2, kb-rpo).
-pub type KbConfig = StarkConfig<
-    Pcs<KoalaBear, KbChallenge>,
-    KbChallenge,
-    SerializingChallenger32<KoalaBear, Transcript>,
->;
-
-/// FRI over `F` with challenge field `EF` at the baseline parameters, the
-/// Keccak Merkle trees of the test configurations.
-fn pcs<F: Field, EF>() -> Pcs<F, EF>
-where
-    Radix2DitParallel<F>: Default,
-{
-    let sponge = KeccakSponge::new(KeccakF {});
-    fri_pcs(ValMmcs::<F>::new(
-        SerializingHasher::new(sponge),
-        KeccakCompress::new(sponge),
-        0,
-    ))
-}
 
 /// FRI over `F` with challenge field `EF` at the baseline parameters, with
 /// the Merkle trees of `val_mmcs`.
@@ -115,24 +75,6 @@ where
         mmcs: ExtensionMmcs::new(val_mmcs.clone()),
     };
     TwoAdicFriPcs::new(Radix2DitParallel::default(), val_mmcs, fri)
-}
-
-/// The Goldilocks test configuration: non-ZK, GL³ challenges, `ρ = 1/8`,
-/// 38 queries, query grinding 16 bits. Preliminary (module documentation).
-pub fn test_config_gl() -> GlConfig {
-    GlConfig::new(
-        pcs(),
-        SerializingChallenger64::from_hasher(vec![], Keccak256Hash {}),
-    )
-}
-
-/// The KoalaBear test configuration: non-ZK, KB⁵ challenges, `ρ = 1/8`,
-/// 38 queries, query grinding 16 bits. Preliminary (module documentation).
-pub fn test_config_kb() -> KbConfig {
-    KbConfig::new(
-        pcs(),
-        SerializingChallenger32::from_hasher(vec![], Keccak256Hash {}),
-    )
 }
 
 /// The permutation of suite `S` (the native `S::permute`) as a Plonky3
@@ -236,7 +178,9 @@ where
 /// queries, query grinding 16 bits, GL³ / KB⁵ challenges, §1.5 separation
 /// not applied. Preliminary (module documentation).
 pub trait ProofHashSuite: AirSuite {
-    /// The configuration type.
+    /// The configuration type: [`GlSuiteConfig`] or [`KbSuiteConfig`] of the
+    /// suite itself, hashing with `SuitePermutation<Self>` (a test checks the
+    /// type; the bound alone would accept another suite's of the same field).
     type Config;
     /// The configuration.
     fn proof_config() -> Self::Config;
@@ -267,5 +211,82 @@ impl ProofHashSuite for KbRpo {
     type Config = KbSuiteConfig<Self>;
     fn proof_config() -> Self::Config {
         suite_hash_config()
+    }
+}
+
+/// The Keccak test configurations (feature `test-config`).
+#[cfg(feature = "test-config")]
+mod keccak {
+    use p3_challenger::{HashChallenger, SerializingChallenger32, SerializingChallenger64};
+    use p3_commit::ExtensionMmcs;
+    use p3_dft::Radix2DitParallel;
+    use p3_field::Field;
+    use p3_fri::TwoAdicFriPcs;
+    use p3_goldilocks::Goldilocks;
+    use p3_keccak::{Keccak256Hash, KeccakF, VECTOR_LEN};
+    use p3_koala_bear::KoalaBear;
+    use p3_merkle_tree::MerkleTreeMmcs;
+    use p3_symmetric::{CompressionFunctionFromHasher, PaddingFreeSponge, SerializingHasher};
+    use p3_uni_stark::StarkConfig;
+
+    use super::{GlChallenge, KbChallenge, fri_pcs};
+
+    type KeccakSponge = PaddingFreeSponge<KeccakF, 25, 17, 4>;
+    type KeccakCompress = CompressionFunctionFromHasher<KeccakSponge, 2, 4>;
+    type ValMmcs<F> = MerkleTreeMmcs<
+        [F; VECTOR_LEN],
+        [u64; VECTOR_LEN],
+        SerializingHasher<KeccakSponge>,
+        KeccakCompress,
+        2,
+        4,
+    >;
+    type Pcs<F, EF> =
+        TwoAdicFriPcs<F, Radix2DitParallel<F>, ValMmcs<F>, ExtensionMmcs<F, EF, ValMmcs<F>>>;
+    type Transcript = HashChallenger<u8, Keccak256Hash, 32>;
+
+    /// The Goldilocks test configuration (gl-p2, gl-rpo).
+    pub type GlConfig = StarkConfig<
+        Pcs<Goldilocks, GlChallenge>,
+        GlChallenge,
+        SerializingChallenger64<Goldilocks, Transcript>,
+    >;
+    /// The KoalaBear test configuration (kb-p2, kb-rpo).
+    pub type KbConfig = StarkConfig<
+        Pcs<KoalaBear, KbChallenge>,
+        KbChallenge,
+        SerializingChallenger32<KoalaBear, Transcript>,
+    >;
+
+    /// FRI over `F` with challenge field `EF` at the baseline parameters, the
+    /// Keccak Merkle trees of the test configurations.
+    fn pcs<F: Field, EF>() -> Pcs<F, EF>
+    where
+        Radix2DitParallel<F>: Default,
+    {
+        let sponge = KeccakSponge::new(KeccakF {});
+        fri_pcs(ValMmcs::<F>::new(
+            SerializingHasher::new(sponge),
+            KeccakCompress::new(sponge),
+            0,
+        ))
+    }
+
+    /// The Goldilocks test configuration: non-ZK, GL³ challenges, `ρ = 1/8`,
+    /// 38 queries, query grinding 16 bits. Preliminary (module documentation).
+    pub fn test_config_gl() -> GlConfig {
+        GlConfig::new(
+            pcs(),
+            SerializingChallenger64::from_hasher(vec![], Keccak256Hash {}),
+        )
+    }
+
+    /// The KoalaBear test configuration: non-ZK, KB⁵ challenges, `ρ = 1/8`,
+    /// 38 queries, query grinding 16 bits. Preliminary (module documentation).
+    pub fn test_config_kb() -> KbConfig {
+        KbConfig::new(
+            pcs(),
+            SerializingChallenger32::from_hasher(vec![], Keccak256Hash {}),
+        )
     }
 }

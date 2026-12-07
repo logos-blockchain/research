@@ -3,8 +3,8 @@
 //! key derived from the AIR alone, and the table and CSV carry every suite.
 //! No timing is asserted.
 
-use pq_air::PermutationAir;
 use pq_air::costs::{Threads, csv, markdown, measure_all, shapes};
+use pq_air::{HashAir, PermutationAir};
 use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo};
 
 const SUITES: [&str; 4] = ["gl-p2", "gl-rpo", "kb-p2", "kb-rpo"];
@@ -24,6 +24,46 @@ fn generator_runs_on_all_suites() {
         assert_eq!(shape.max_degree, 3, "{}", shape.suite);
         assert!(shape.main_columns > 0 && shape.preprocessed_columns > 0);
     }
+    // The sponge / Jive AIR's shape, from `HashAir` itself.
+    let hash = [
+        (HashAir::<GlP2>::main_width(), HashAir::<GlP2>::prep_width()),
+        (
+            HashAir::<GlRpo>::main_width(),
+            HashAir::<GlRpo>::prep_width(),
+        ),
+        (HashAir::<KbP2>::main_width(), HashAir::<KbP2>::prep_width()),
+        (
+            HashAir::<KbRpo>::main_width(),
+            HashAir::<KbRpo>::prep_width(),
+        ),
+    ];
+    for (shape, (main, prep)) in shapes.iter().zip(hash) {
+        assert_eq!(shape.hash_main_columns, main, "{}", shape.suite);
+        assert_eq!(shape.hash_preprocessed_columns, prep, "{}", shape.suite);
+        assert_eq!(shape.hash_max_degree, 3, "{}", shape.suite);
+        assert_eq!(
+            main,
+            shape.main_columns + shape.width + shape.digest,
+            "{}",
+            shape.suite
+        );
+    }
+    assert_eq!(
+        (
+            shapes[0].hash_main_columns,
+            shapes[0].hash_preprocessed_columns
+        ),
+        (52, 35),
+        "gl-p2"
+    );
+    assert_eq!(
+        (
+            shapes[2].hash_main_columns,
+            shapes[2].hash_preprocessed_columns
+        ),
+        (81, 64),
+        "kb-p2"
+    );
 
     let rows = measure_all(&[4], 1, &[Threads::One]);
     assert_eq!(rows.iter().map(|m| m.suite).collect::<Vec<_>>(), SUITES);
@@ -37,17 +77,35 @@ fn generator_runs_on_all_suites() {
             m.suite
         );
         assert!(m.proof_bytes > 0, "{}", m.suite);
+        // The tests build with `test-config`: the Keccak reference runs.
+        assert!(
+            m.keccak_prove_ms.is_some_and(|t| t > 0.0),
+            "{}: Keccak reference",
+            m.suite
+        );
     }
 
     let table = markdown(&shapes, &rows, "test machine");
-    for needle in SUITES
-        .into_iter()
-        .chain(["non-ZK", "preliminary", "no security claim", "§1.5"])
-    {
+    for needle in SUITES.into_iter().chain([
+        "non-ZK",
+        "preliminary",
+        "no security claim",
+        "§1.5",
+        "76–98%",
+        "prove ms (Keccak proof hash, reference only)",
+        "not a permitted proof hash",
+        "Sponge / Jive AIR shape",
+    ]) {
         assert!(table.contains(needle), "table lacks {needle:?}");
     }
     let csv = csv(&shapes, &rows);
     assert_eq!(csv.lines().count(), 1 + rows.len());
+    assert!(
+        csv.lines()
+            .next()
+            .is_some_and(|h| h.ends_with(",prove_ms_keccak_reference")),
+        "CSV header lacks the Keccak reference column"
+    );
     for suite in SUITES {
         assert!(
             csv.lines().any(|l| l.starts_with(suite)),
@@ -86,4 +144,50 @@ fn suite_permutation_is_native() {
     check::<GlRpo, 12>();
     check::<KbP2, 24>();
     check::<KbRpo, 24>();
+}
+
+/// Each suite's cost-table configuration is built over that suite: its
+/// Merkle trees and transcript hash with `SuitePermutation<S>` of the suite
+/// itself, never another suite's permutation (the associated type alone does
+/// not tie them).
+#[test]
+fn proof_config_is_built_over_its_suite() {
+    use std::any::type_name;
+
+    use pq_air::config::ProofHashSuite;
+
+    fn permutation<S>() -> String {
+        format!("SuitePermutation<{}>", type_name::<S>())
+    }
+    fn check<S: ProofHashSuite>(others: [String; 3]) {
+        let config = type_name::<S::Config>();
+        assert!(
+            config.contains(&permutation::<S>()),
+            "{}: {config}",
+            S::NAME
+        );
+        for other in others {
+            assert!(!config.contains(&other), "{}: {other} in {config}", S::NAME);
+        }
+    }
+    check::<GlP2>([
+        permutation::<GlRpo>(),
+        permutation::<KbP2>(),
+        permutation::<KbRpo>(),
+    ]);
+    check::<GlRpo>([
+        permutation::<GlP2>(),
+        permutation::<KbP2>(),
+        permutation::<KbRpo>(),
+    ]);
+    check::<KbP2>([
+        permutation::<GlP2>(),
+        permutation::<GlRpo>(),
+        permutation::<KbRpo>(),
+    ]);
+    check::<KbRpo>([
+        permutation::<GlP2>(),
+        permutation::<GlRpo>(),
+        permutation::<KbP2>(),
+    ]);
 }

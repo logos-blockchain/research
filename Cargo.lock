@@ -610,6 +610,7 @@ dependencies = [
  "p3-symmetric",
  "p3-uni-stark",
  "postcard",
+ "pq-air",
  "pq-primitives",
  "rand",
  "rayon",

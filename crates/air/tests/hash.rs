@@ -1108,3 +1108,114 @@ fn witness_is_the_native_sponge() {
         S::permute(&mut state);
     }
 }
+
+/// A host AIR that embeds a [`HashAir`] through its public hook
+/// (`HashAir::eval_rows`, `HashAir::preprocessed_rows`) at a column offset:
+/// `HOST` host main columns and `HOST` host preprocessed columns before the
+/// hash AIR's, which the host leaves unconstrained (filled with arbitrary
+/// values), and no constraint of its own.
+struct Embedded<S: AirSuite> {
+    hash: HashAir<S>,
+}
+
+/// The host's own main and preprocessed columns, before the hash AIR's.
+const HOST: usize = 2;
+
+impl<S: AirSuite> BaseAir<S::F> for Embedded<S> {
+    fn width(&self) -> usize {
+        HOST + HashAir::<S>::main_width()
+    }
+
+    fn preprocessed_trace(&self) -> Option<RowMajorMatrix<S::F>> {
+        let (inner, height) = (HashAir::<S>::prep_width(), self.hash.height());
+        let mut rows = self.hash.preprocessed_rows();
+        rows.resize(height * inner, S::F::ZERO);
+        let mut values = Vec::with_capacity(height * (HOST + inner));
+        for (r, row) in rows.chunks_exact(inner).enumerate() {
+            values.extend((0..HOST).map(|c| S::F::from_usize(7 * r + c + 3)));
+            values.extend_from_slice(row);
+        }
+        Some(RowMajorMatrix::new(values, HOST + inner))
+    }
+
+    fn preprocessed_width(&self) -> usize {
+        HOST + HashAir::<S>::prep_width()
+    }
+
+    fn preprocessed_next_row_columns(&self) -> Vec<usize> {
+        Vec::new()
+    }
+}
+
+impl<S: AirSuite, AB: p3_air::AirBuilder<F = S::F>> p3_air::Air<AB> for Embedded<S> {
+    fn eval(&self, builder: &mut AB) {
+        use p3_air::WindowAccess;
+        let main = builder.main();
+        let prep = builder.preprocessed().clone();
+        let (local, next, prep) = (
+            main.current_slice(),
+            main.next_slice(),
+            prep.current_slice(),
+        );
+        HashAir::<S>::eval_rows(builder, &local[HOST..], &next[HOST..], &prep[HOST..]);
+    }
+}
+
+/// `trace` (a hash AIR trace) behind `HOST` host columns of arbitrary values.
+fn embed<S: AirSuite>(trace: &RowMajorMatrix<S::F>) -> RowMajorMatrix<S::F> {
+    let width = HOST + trace.width();
+    let mut values = Vec::with_capacity(trace.height() * width);
+    for (r, row) in trace.values.chunks_exact(trace.width()).enumerate() {
+        values.extend((0..HOST).map(|c| S::F::from_usize(5 * r + c + 1)));
+        values.extend_from_slice(row);
+    }
+    RowMajorMatrix::new(values, width)
+}
+
+/// The `(row, constraint)` of every failing constraint.
+fn verdict<A, F: Field>(air: &A, trace: &RowMajorMatrix<F>) -> BTreeSet<(usize, usize)>
+where
+    A: for<'a> p3_air::Air<p3_air::DebugConstraintBuilder<'a, F>>,
+{
+    check_all_constraints(air, trace, &[], None)
+        .failures
+        .iter()
+        .map(|f| (f.row, f.constraint))
+        .collect()
+}
+
+/// The hash AIR embedded in a host through its public hook gives the hash
+/// AIR's own verdict, constraint by constraint: none on the honest trace,
+/// the same failures on every N4 trace.
+fn embedding_same_verdicts<S: AirSuite>() {
+    let (air, traces) = n4_traces::<S>();
+    let calls = instance::<S>(air.schedule.clone(), 14).1;
+    let host = Embedded {
+        hash: HashAir::<S>::new(air.schedule.clone()),
+    };
+    let honest = air.generate_trace(&calls);
+    assert!(verdict(&air, &honest).is_empty(), "{}: honest", S::NAME);
+    assert!(
+        verdict(&host, &embed::<S>(&honest)).is_empty(),
+        "{}: embedded honest",
+        S::NAME
+    );
+    for (what, trace) in traces {
+        let own = verdict(&air, &trace);
+        assert!(!own.is_empty(), "{}: {what}", S::NAME);
+        assert_eq!(
+            verdict(&host, &embed::<S>(&trace)),
+            own,
+            "{}: embedded {what}",
+            S::NAME
+        );
+    }
+}
+
+#[test]
+fn embedding_same_verdicts_all_suites() {
+    embedding_same_verdicts::<GlP2>();
+    embedding_same_verdicts::<GlRpo>();
+    embedding_same_verdicts::<KbP2>();
+    embedding_same_verdicts::<KbRpo>();
+}

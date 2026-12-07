@@ -1,10 +1,13 @@
 //! The preliminary per-suite cost table of the permutation AIR
 //! ([`PermutationAir`]): its shape (columns, rows per permutation, constraint
-//! degree) and, for `2^k` permutations, the proof size and the prove and
-//! verify times with the cost-table configuration
-//! ([`ProofHashSuite::proof_config`]). The binary `hash_costs` writes the
-//! table (`docs/benchmarks/`); [`markdown`] states what it measures and what
-//! it does not claim.
+//! degree) and the sponge / Jive AIR's ([`HashAir`]) columns, and, for `2^k`
+//! permutations, the proof size and the prove and verify times with the
+//! cost-table configuration ([`ProofHashSuite::proof_config`]). With the
+//! feature `test-config` (the binary `hash_costs` requires it) each prove is
+//! also timed with the Keccak test configuration, a reference that isolates
+//! the AIR's cost from the proof hash's: Keccak is not a permitted proof
+//! hash. The binary writes the table (`docs/benchmarks/`); [`markdown`]
+//! states what it measures and what it does not claim.
 //!
 //! **Preliminary:** non-ZK proofs, the spec §1.5 proof-hash separation not
 //! applied, no security claim (plan 2c sizes the parameters).
@@ -15,10 +18,10 @@ use p3_air::symbolic::{AirLayout, get_max_constraint_degree};
 use p3_field::PrimeCharacteristicRing;
 use p3_matrix::Matrix;
 use p3_uni_stark::{prove_with_preprocessed, setup_preprocessed, verify_with_preprocessed};
-use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo, Suite};
+use pq_primitives::{Dst, GlP2, GlRpo, KbP2, KbRpo, Suite};
 
 use crate::config::{LOG_BLOWUP, NUM_QUERIES, ProofHashSuite, QUERY_POW_BITS};
-use crate::{AirSuite, PermutationAir};
+use crate::{AirSuite, HashAir, HashCallShape, PermutationAir};
 
 /// The Plonky3 revision the measurements are made with (workspace manifest).
 pub const PLONKY3_REV: &str = "0d803737b681774186cd283b1fd2d8e493655c82";
@@ -42,6 +45,13 @@ pub struct Shape {
     pub rows_per_permutation: usize,
     /// The maximum constraint degree (Plonky3's symbolic evaluation).
     pub max_degree: usize,
+    /// The sponge / Jive AIR's ([`HashAir`]) main columns.
+    pub hash_main_columns: usize,
+    /// The sponge / Jive AIR's preprocessed columns.
+    pub hash_preprocessed_columns: usize,
+    /// The sponge / Jive AIR's maximum constraint degree, on a schedule of
+    /// one Jive call and one two-permutation sponge call.
+    pub hash_max_degree: usize,
 }
 
 /// The thread pool a measurement runs in.
@@ -81,6 +91,11 @@ pub struct Measurement {
     pub prove_ms: f64,
     /// The median wall-clock time of `verify_with_preprocessed`.
     pub verify_ms: f64,
+    /// The median wall-clock time of `prove_with_preprocessed` on the same
+    /// AIR and trace with the Keccak test configuration (feature
+    /// `test-config`; `None` without it): a reference isolating the AIR's
+    /// cost, not a permitted configuration.
+    pub keccak_prove_ms: Option<f64>,
 }
 
 /// The shape of every suite, in the order gl-p2, gl-rpo, kb-p2, kb-rpo.
@@ -95,6 +110,13 @@ pub fn shapes() -> Vec<Shape> {
 
 fn shape<S: AirSuite>(field: &'static str) -> Shape {
     let air = PermutationAir::<S>::new(1);
+    let hash = HashAir::<S>::new(vec![
+        HashCallShape::Jive,
+        HashCallShape::Sponge {
+            dst: Dst::Kdf,
+            len: S::WIDTH,
+        },
+    ]);
     Shape {
         suite: S::NAME,
         field,
@@ -108,13 +130,22 @@ fn shape<S: AirSuite>(field: &'static str) -> Shape {
             AirLayout::from_air(&air),
             air.height(),
         ),
+        hash_main_columns: HashAir::<S>::main_width(),
+        hash_preprocessed_columns: HashAir::<S>::prep_width(),
+        hash_max_degree: get_max_constraint_degree::<S::F, _>(
+            &hash,
+            AirLayout::from_air(&hash),
+            hash.height(),
+        ),
     }
 }
 
 /// Proves and verifies `2^log_perms` permutations of suite `S`, `reps`
-/// times. A macro: the configuration type is concrete per suite.
+/// times, with its cost-table configuration and (feature `test-config`) with
+/// the Keccak test configuration `$keccak`. A macro: the configuration types
+/// are concrete per suite.
 macro_rules! measure {
-    ($suite:ty, $log_perms:expr, $reps:expr) => {{
+    ($suite:ty, $log_perms:expr, $reps:expr, $keccak:expr) => {{
         type S = $suite;
         let (log_perms, reps): (usize, usize) = ($log_perms, $reps);
         {
@@ -155,6 +186,27 @@ macro_rules! measure {
                     .expect("proof serialization")
                     .len();
             }
+            #[cfg(feature = "test-config")]
+            let keccak_prove_ms = Some({
+                let config = $keccak;
+                let (prover_data, vk) = setup_preprocessed(&config, &air, degree_bits)
+                    .expect("Keccak preprocessed data")
+                    .expect("preprocessed columns");
+                let mut times = Vec::new();
+                for _ in 0..reps {
+                    let trace = trace.clone();
+                    let t = Instant::now();
+                    let proof =
+                        prove_with_preprocessed(&config, &air, trace, &[], Some(&prover_data))
+                            .expect("Keccak prover");
+                    times.push(ms(t));
+                    verify_with_preprocessed(&config, &air, &proof, &[], Some(&vk))
+                        .unwrap_or_else(|e| panic!("{}: Keccak verifier: {e:?}", S::NAME));
+                }
+                median(times)
+            });
+            #[cfg(not(feature = "test-config"))]
+            let keccak_prove_ms = None;
             Measurement {
                 suite: S::NAME,
                 log_perms,
@@ -163,6 +215,7 @@ macro_rules! measure {
                 proof_bytes,
                 prove_ms: median(prove_ms),
                 verify_ms: median(verify_ms),
+                keccak_prove_ms,
             }
         }
     }};
@@ -170,9 +223,9 @@ macro_rules! measure {
 
 /// Proves and verifies `2^log_perms` permutations of each suite in each
 /// thread pool of `threads`, `reps ≥ 1` times, and returns the proof size
-/// and median times (suite-major, then size, then pool). Panics if a proof
-/// fails to verify, or for [`Threads::Default`] without the `parallel`
-/// feature.
+/// and median times (suite-major, then size, then pool), with the Keccak
+/// reference times under the feature `test-config`. Panics if a proof fails
+/// to verify, or for [`Threads::Default`] without the `parallel` feature.
 pub fn measure_all(log_perms: &[usize], reps: usize, threads: &[Threads]) -> Vec<Measurement> {
     assert!(reps > 0, "at least one run");
     let mut rows = Vec::new();
@@ -180,10 +233,10 @@ pub fn measure_all(log_perms: &[usize], reps: usize, threads: &[Threads]) -> Vec
         for &k in log_perms {
             for &pool in threads {
                 let (threads, run) = in_pool(pool, || match suite {
-                    0 => measure!(GlP2, k, reps),
-                    1 => measure!(GlRpo, k, reps),
-                    2 => measure!(KbP2, k, reps),
-                    _ => measure!(KbRpo, k, reps),
+                    0 => measure!(GlP2, k, reps, crate::config::test_config_gl()),
+                    1 => measure!(GlRpo, k, reps, crate::config::test_config_gl()),
+                    2 => measure!(KbP2, k, reps, crate::config::test_config_kb()),
+                    _ => measure!(KbRpo, k, reps, crate::config::test_config_kb()),
                 });
                 rows.push(Measurement { threads, ..run });
             }
@@ -234,12 +287,13 @@ fn ms(t: Instant) -> f64 {
 pub fn csv(shapes: &[Shape], rows: &[Measurement]) -> String {
     let mut out = String::from(
         "suite,field,width,digest,main_columns,preprocessed_columns,rows_per_permutation,\
-         max_degree,log_perms,permutations,trace_rows,threads,proof_bytes,prove_ms,verify_ms\n",
+         max_degree,log_perms,permutations,trace_rows,threads,proof_bytes,prove_ms,verify_ms,\
+         prove_ms_keccak_reference\n",
     );
     for m in rows {
         let s = shape_of(shapes, m.suite);
         out += &format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.2}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.2},{}\n",
             s.suite,
             s.field,
             s.width,
@@ -255,6 +309,8 @@ pub fn csv(shapes: &[Shape], rows: &[Measurement]) -> String {
             m.proof_bytes,
             m.prove_ms,
             m.verify_ms,
+            m.keccak_prove_ms
+                .map_or(String::new(), |t| format!("{t:.1}")),
         );
     }
     out
@@ -267,10 +323,38 @@ fn shape_of<'a>(shapes: &'a [Shape], suite: &str) -> &'a Shape {
         .expect("a shape per measured suite")
 }
 
+/// The proof hash's share of the prove time, `1 − Keccak / suite`, as the
+/// lowest and highest over the rows with a Keccak reference on one thread
+/// (`one_thread`) or on more, in percent.
+fn proof_hash_share(rows: &[Measurement], one_thread: bool) -> Option<(f64, f64)> {
+    rows.iter()
+        .filter(|m| (m.threads == 1) == one_thread)
+        .filter_map(|m| m.keccak_prove_ms.map(|k| 100.0 * (1.0 - k / m.prove_ms)))
+        .fold(None, |range, x| match range {
+            None => Some((x, x)),
+            Some((lo, hi)) => Some((f64::min(lo, x), f64::max(hi, x))),
+        })
+}
+
 /// The Markdown table of the shapes and measurements, with the
 /// configuration, the measurement method and the caveats; `machine`
 /// describes where it ran.
 pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String {
+    let this_run = match (proof_hash_share(rows, true), proof_hash_share(rows, false)) {
+        (None, _) => String::from(" This table was generated without the Keccak reference."),
+        (Some((lo, hi)), more) => {
+            let more = more.map_or(String::new(), |(lo, hi)| {
+                format!(
+                    "; in the multi-thread pool {lo:.0}–{hi:.0}% (the scalar proof \
+                     hash and the AIR work parallelize differently)"
+                )
+            });
+            format!(
+                " In this table's runs, `1 − Keccak ms / prove ms` is \
+                 {lo:.0}–{hi:.0}% on one thread{more}."
+            )
+        }
+    };
     let mut out = format!(
         "# Hash permutation AIR costs per suite (preliminary)\n\
          \n\
@@ -283,8 +367,23 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
          `PROOF_TRANSCRIPT_V1`, lane `W − 1 = 1`, lane `2D = 1`) is **not \
          applied** yet (plan 2c). Numbers will move when ZK and §1.5 land.\n\
          \n\
-         Generated by `cargo run --release -p pq-air --features parallel --bin \
-         hash_costs`; the CSV next to this file holds the same rows.\n\
+         > **Prove ms measures the proof hash more than the AIR.** The proof \
+         hash (Merkle trees, Fiat–Shamir transcript, grinding) runs the \
+         suite's permutation on scalars, unvectorized, and takes ≈76–98% of \
+         the prove time (plan 2a final review, one thread, 2^8 permutations, \
+         Keccak-hash run vs suite-hash run: gl-p2 193 vs 958 ms, gl-rpo 115 vs \
+         1974, kb-p2 199 vs 816, kb-rpo 219 vs 9553).{this_run} The prove ms \
+         column therefore compares proof-hash implementations more than AIRs: \
+         gl-rpo's AIR alone proves faster than gl-p2's. The column \
+         \"prove ms (Keccak proof hash, reference only)\" proves the same AIR \
+         and trace with Keccak Merkle trees and transcript to isolate the \
+         AIR's cost: Keccak is **not a permitted proof hash** (only the \
+         suite's own permutation is, spec §1.5); that column is a reference, \
+         never a configuration.\n\
+         \n\
+         Generated by `cargo run --release -p pq-air --features \
+         parallel,test-config --bin hash_costs`; the CSV next to this file \
+         holds the same rows.\n\
          \n\
          ## Configuration\n\
          \n\
@@ -304,7 +403,8 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
          hash.\n\
          - AIR: `PermutationAir`, independent permutations, one row per round \
          (RPO: per half-round), selectors and round constants preprocessed. \
-         The sponge / Jive AIR (`HashAir`) adds `W + D` main columns.\n\
+         The sponge / Jive AIR (`HashAir`) adds `W + D` main columns and \
+         `W + D + 5` preprocessed ones (shape below); it is not measured here.\n\
          \n\
          ## Measurement\n\
          \n\
@@ -326,6 +426,12 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
          inverse S-box (`x^(1/α)`) makes the RPO suites' proof hash, hence \
          their prove times, much slower than Poseidon2's at similar trace \
          sizes. Proof bytes do not depend on the permutation's speed.\n\
+         - Prove ms (Keccak proof hash, reference only): the same prove of the \
+         same AIR and trace with the Keccak test configuration (Keccak Merkle \
+         trees and transcript, same FRI parameters and challenge field; feature \
+         `test-config`), median of the runs, each proof verified. It isolates \
+         the AIR's share of the prove time; Keccak is not a permitted proof \
+         hash and this is not a configuration of these statements.\n\
          - Machine: {machine}.\n\
          \n\
          ## Shape per suite\n\
@@ -346,13 +452,37 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
             s.max_degree
         );
     }
-    out += "\n## Proof size and times\n\n\
-            | suite | permutations | trace rows | threads | proof bytes | prove ms | verify ms |\n\
-            |---|---:|---:|---:|---:|---:|---:|\n";
-    for m in rows {
+    out += "\n## Sponge / Jive AIR shape per suite\n\n\
+            `HashAir`: the permutation AIR's columns, then the absorbed cells \
+            (`W`) and the digest (`D`); preprocessed, the permutation's, then \
+            the mask (`W`), the initial capacity (`D`) and five mode selectors. \
+            Same rows per permutation as above.\n\n\
+            | suite | main columns | preprocessed columns | max constraint degree |\n\
+            |---|---:|---:|---:|\n";
+    for s in shapes {
         out += &format!(
-            "| {} | 2^{} | {} | {} | {} | {:.1} | {:.2} |\n",
-            m.suite, m.log_perms, m.trace_rows, m.threads, m.proof_bytes, m.prove_ms, m.verify_ms
+            "| {} | {} | {} | {} |\n",
+            s.suite, s.hash_main_columns, s.hash_preprocessed_columns, s.hash_max_degree
+        );
+    }
+    out += "\n## Proof size and times\n\n\
+            | suite | permutations | trace rows | threads | proof bytes | prove ms | verify ms | \
+            prove ms (Keccak proof hash, reference only) |\n\
+            |---|---:|---:|---:|---:|---:|---:|---:|\n";
+    for m in rows {
+        let keccak = m
+            .keccak_prove_ms
+            .map_or("—".to_string(), |t| format!("{t:.1}"));
+        out += &format!(
+            "| {} | 2^{} | {} | {} | {} | {:.1} | {:.2} | {} |\n",
+            m.suite,
+            m.log_perms,
+            m.trace_rows,
+            m.threads,
+            m.proof_bytes,
+            m.prove_ms,
+            m.verify_ms,
+            keccak
         );
     }
     out

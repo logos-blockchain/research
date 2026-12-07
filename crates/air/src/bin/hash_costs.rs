@@ -2,11 +2,13 @@
 //! `<out>/2026-12-07-hash-air-costs.md` and `.csv`.
 //!
 //! ```text
-//! cargo run --release -p pq-air --features parallel --bin hash_costs -- \
+//! cargo run --release -p pq-air --features parallel,test-config --bin hash_costs -- \
 //!     [--log-perms 8,10,12] [--reps 3] [--out docs/benchmarks]
 //! ```
 //!
-//! Without `--features parallel` only the one-thread rows are measured.
+//! The binary requires `test-config`: the table's Keccak reference column
+//! (reference only; Keccak is not a permitted proof hash). Without
+//! `--features parallel` only the one-thread rows are measured.
 
 use std::path::PathBuf;
 

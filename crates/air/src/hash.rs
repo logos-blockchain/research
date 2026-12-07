@@ -93,6 +93,42 @@
 //! output row of a call's last permutation, and so on the trace's last row
 //! (an output or a padding row), which wraps around to row 0: consecutive
 //! calls and the wrap-around are not chained.
+//!
+//! # Embedding in a larger AIR
+//!
+//! A statement AIR may carry the hash calls in its own trace: it reserves
+//! [`HashAir::main_width`] main and [`HashAir::prep_width`] preprocessed
+//! columns at offsets of its choice, fills them row for row with this AIR's
+//! trace ([`HashAir::generate_trace`] or [`HashAir::trace_from_witness`])
+//! and preprocessed rows ([`HashAir::preprocessed_rows`], then zero rows),
+//! and calls [`HashAir::eval_rows`] on the sub-slices of its current main,
+//! next main and current preprocessed rows, on every row. The column
+//! accessors ([`HashAir::absorbed_columns`], [`HashAir::digest_columns`],
+//! [`HashAir::mask_columns`], [`HashAir::iv_columns`],
+//! [`HashAir::selector_column`]) are relative to those sub-slices; a call's
+//! absorbed cells start on row `first_permutation(call) · n`
+//! ([`HashAir::first_permutation`], `n` =
+//! [`PermutationAir::rows_per_permutation`]) and its digest is on row
+//! [`HashAir::digest_row`]. The host must keep this contract:
+//!
+//! - **Bind every lane it relies on.** Every absorbed data cell (the mask's
+//!   lanes) and every Jive input lane is a free hash input by design, and a
+//!   digest cell is only the hash of whatever was absorbed. A data or digest
+//!   lane the statement relies on but does not constrain to its own cells is
+//!   a prover-chosen value: exactly the O4 attack. The fixed values of O4 (e)
+//!   and (f) are the host's to constrain.
+//! - **Next-row selectors are `0` on the last row.** `Absorb` and `Hold` read
+//!   the next row, and the host trace's last row has row 0 as its next row:
+//!   there they, and any next-row selector the host adds, must be `0`.
+//!   [`HashAir::preprocessed_rows`] ends on the output row of a call's last
+//!   permutation, where both are `0`; the host rows after it, if any, are
+//!   padding rows for these columns (every main and preprocessed cell zero).
+//! - **Openings.** The constraints read the next main row of these columns:
+//!   a host overriding `main_next_row_columns` lists all of them. They read
+//!   the current preprocessed row only, so `preprocessed_next_row_columns`
+//!   may leave them out.
+//! - **Unselected, degree 3.** The constraints already have degree 3; a host
+//!   selector multiplied onto them would exceed the budget.
 
 use std::marker::PhantomData;
 use std::ops::Range;
@@ -431,8 +467,10 @@ impl<S: AirSuite> HashAir<S> {
     }
 
     /// The preprocessed rows of the permutations, in trace order (module
-    /// documentation), without the padding.
-    fn preprocessed_rows(&self) -> Vec<S::F> {
+    /// documentation), without the padding: `num_perms() ·
+    /// rows_per_permutation()` rows of [`Self::prep_width`] cells, row-major.
+    /// The padding rows up to [`Self::height`] are zero.
+    pub fn preprocessed_rows(&self) -> Vec<S::F> {
         let (w, d) = (S::WIDTH, S::DIGEST_LEN);
         let rpp = PermutationAir::<S>::rows_per_permutation();
         let (pp, width) = (PermutationAir::<S>::prep_width(), Self::prep_width());
@@ -477,6 +515,31 @@ impl<S: AirSuite> HashAir<S> {
             }
         }
         values
+    }
+
+    /// Every constraint of one row against the next: the permutation's
+    /// ([`PermutationAir::eval_rows`]), then the mode constraints 1–5
+    /// (module documentation), in this order. `local`, `next` (main) and
+    /// `prep` (current preprocessed row) are this AIR's columns only,
+    /// exactly [`Self::main_width`] and [`Self::prep_width`] long: a host AIR
+    /// embedding this one passes its sub-slices ("Embedding" in the module
+    /// documentation). Panics on another length.
+    pub fn eval_rows<AB: AirBuilder<F = S::F>>(
+        builder: &mut AB,
+        local: &[AB::Var],
+        next: &[AB::Var],
+        prep: &[AB::Var],
+    ) {
+        // A shorter slice would silently drop constraints.
+        assert_eq!(local.len(), Self::main_width(), "hash AIR columns");
+        assert_eq!(next.len(), Self::main_width(), "hash AIR columns");
+        assert_eq!(prep.len(), Self::prep_width(), "preprocessed columns");
+        let (pw, pp) = (
+            PermutationAir::<S>::main_width(),
+            PermutationAir::<S>::prep_width(),
+        );
+        PermutationAir::<S>::eval_rows(builder, &local[..pw], &next[..pw], &prep[..pp]);
+        Self::eval_modes(builder, local, next, prep);
     }
 
     /// The mode constraints of one row against the next (module
@@ -576,16 +639,11 @@ impl<S: AirSuite, AB: AirBuilder<F = S::F>> Air<AB> for HashAir<S> {
     fn eval(&self, builder: &mut AB) {
         let main = builder.main();
         let prep = builder.preprocessed().clone();
-        let (local, next, prep) = (
+        Self::eval_rows(
+            builder,
             main.current_slice(),
             main.next_slice(),
             prep.current_slice(),
         );
-        let (pw, pp) = (
-            PermutationAir::<S>::main_width(),
-            PermutationAir::<S>::prep_width(),
-        );
-        PermutationAir::<S>::eval_rows(builder, &local[..pw], &next[..pw], &prep[..pp]);
-        Self::eval_modes(builder, local, next, prep);
     }
 }
