@@ -86,6 +86,10 @@ impl<F: PrimeField64> Limbs<F> {
 
 /// Bytes to field elements: little-endian chunks of 7 bytes if `p > 2^56`, else
 /// 3 bytes; the last chunk may be short. A chunk is below `p`, never reduced.
+///
+/// Not injective across lengths: `"A"` and `"A\0"` give the same elements. Every
+/// caller fixes the length (the DST names, `msg`, `k_part_*`) or encodes it, the
+/// Fiat–Shamir transcript included (spec §2.2, §2.6 O6).
 pub fn bytes_to_elems<F: PrimeField64>(b: &[u8]) -> Vec<F> {
     let per_elem = if F::ORDER_U64 > 1 << 56 {
         7

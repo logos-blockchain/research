@@ -122,7 +122,9 @@ State layout: `state[0..D]` is the capacity, `state[D..W]` the rate.
 This is the SAFE-style construction: the IO pattern (here the single length `n`) and
 the domain separator are bound into the capacity at initialisation instead of being
 absorbed, so a hash costs `max(1, ⌈n/R⌉)` permutations. No padding is needed: for a
-fixed `n` the zero-filled blocks determine `x`, and `n` is fixed by the capacity.
+fixed `n` the zero-filled blocks determine `x`, and `n` is fixed by the capacity. In a
+circuit the length lane, the tag lanes, the initial rate and the zero-filled lanes are
+constants of the AIR, never witness values (§2.6 O4).
 
 **Security.** For each pair `(n, dst)` the sponge is a sponge with a fixed initial
 capacity; distinct pairs give distinct initial capacities (`n < p` is encoded exactly
@@ -184,7 +186,8 @@ compression mode", CRYPTO 2023) on the zero-padded state:
 1. `x = l ‖ r ‖ 0^{W−2D}`, `y = P(x)`.
 2. Output `i < D`: `(x + y)[i] + (x + y)[D + i]`.
 
-It is used for 2-to-1 Merkle nodes; it is not symmetric in `(l, r)`.
+It is used for 2-to-1 Merkle nodes; it is not symmetric in `(l, r)`. In a circuit the
+lanes `2D..W` of `x` are the constant zero (§2.6 O4).
 
 **Security.** Jive_2 is proven for a permutation of exactly `2D` elements; here the
 `W − 2D` extra lanes (4 for Goldilocks, 6 for KoalaBear) are fixed to zero on input and
@@ -286,15 +289,9 @@ be canonical (Plonky3 stores a Goldilocks element possibly unreduced, a KoalaBea
 element in Montgomery form), so every integer read of an element uses its canonical
 representative (`as_canonical_u64`), and deserialization rejects values `≥ p`. A
 circuit cell is an element of `F_p`. Every decoder and checker rejects out-of-range
-input. None of them reduces it.
-
-**Canonical decomposition (normative).** In a circuit, an element read as an integer
-(the digest order, §2.3; the ticket integer, §2.4, of the lottery and of the PoW ticket;
-the quota and slot comparisons, §2.5, §8.5) is decomposed into limbs *and* the
-decomposition is proven canonical, i.e. the integer it denotes is `< p`, as circom's
-`Num2Bits_strict` / `AliasCheck` do (`misc/comparator.circom:15-16`). Range-checking the
-limbs alone is unsound: on KoalaBear, `x` and `x + p` are both below `2^32`, so both
-decompose into two 16-bit limbs, and a prover could read the element as either integer.
+input. None of them reduces it. A circuit reads an element or a multi-limb value as an
+integer only through a canonical decomposition, and proves every integer relation limb
+by limb, never on one reconstructed element (§2.6, normative).
 
 ### 2.1 64-bit integers (limbs)
 
@@ -325,8 +322,12 @@ valid limb vectors. In a circuit this is a range check of every limb to `b` bits
 `bytes_to_elems(b)`: split `b` into chunks of 7 bytes if `p > 2^56` (Goldilocks), else 3
 bytes (KoalaBear). The last chunk may be short. Each chunk is read as a little-endian
 integer and becomes one element. A chunk is below `2^56` resp. `2^24`, hence below `p`,
-so nothing is reduced. The empty input gives no element. Used for the DST names (§1.3);
-it has no length encoding, so callers must fix the length or encode it themselves.
+so nothing is reduced. The empty input gives no element. Used for the DST names (§1.3)
+and the byte inputs `msg` and `k_part_*` (§2.5). It has no length encoding and is not
+injective across lengths: `"A"` and `"A\0"` give the same elements. Every use has a
+fixed length (the 15 DST names; `msg` 32 bytes; `k_part_one`, `k_part_two` 16 bytes
+each), and a byte input is absorbed only at its fixed length or length-prefixed, the
+Fiat–Shamir transcript included (§2.6 O6).
 
 ### 2.3 Digest order
 
@@ -339,7 +340,8 @@ not less than each other. Every element takes part. It is the lexicographic orde
 `([a_0], …, [a_{D−1}])`, a strict total order on `F_p^D`. Digests of different lengths
 are not comparable (the implementation panics). Wherever digests are ordered (e.g. the
 nullifier indexed Merkle tree), this is the order. In a circuit, every element compared
-is decomposed canonically (§2): its integer `[a_i]` is the canonical one, not `[a_i] + p`.
+is decomposed canonically (§2.6 O1): its integer `[a_i]` is the canonical one, not
+`[a_i] + p`.
 
 ### 2.4 Ticket integer and `VRF_order`
 
@@ -353,8 +355,8 @@ With `k = TICKET_LIMBS` (3 for Goldilocks, 5 for KoalaBear, §1.1):
 implementation (`crates/primitives/src/suite.rs`). It is a bijection from `F_p^k` onto
 `[0, VRF_order)`, so a uniform digest gives a uniform ticket in `[0, VRF_order)`. The
 lottery threshold modulo `VRF_order` is defined in §4. In a circuit, each `[d_i]` is
-decomposed canonically (§2); read as `[d_i] + p`, an element would give another integer
-than the ticket integer, possibly not below `VRF_order`.
+decomposed canonically (§2.6 O1); read as `[d_i] + p`, an element would give another
+integer than the ticket integer, possibly not below `VRF_order`.
 
 *Choice of `k`.* The stake `S` and every value count LEPTA, the indivisible unit:
 1 LOGOS is `10^9` LEPTA, the hard cap `10^19` LEPTA `≈ 2^63.1`, the staking target
@@ -373,8 +375,8 @@ approximation (+0.085 % relative at `α = 1/20`). `k = 3` / `5` is the least `k`
 ### 2.5 Public value encoding
 
 The public inputs of §6.1, §7.1 and §8.1 are given to the proof system as field
-elements, range-checked in the circuit (with canonical decompositions, §2, wherever an
-element is read as an integer). With `b = 32` on Goldilocks and `b = 16` on KoalaBear
+elements, range-checked in the circuit (with canonical decompositions, §2.6 O1, wherever
+an element is read as an integer). With `b = 32` on Goldilocks and `b = 16` on KoalaBear
 (the limb width of §2.1):
 
 | Public value | Encoding | Range |
@@ -385,14 +387,300 @@ element is read as an integer). With `b = 32` on Goldilocks and `b = 16` on Koal
 | `t0`, `t1`, `pol_t0`, `pol_t1`, `pow_blend_difficulty` | little-endian base-`2^b` limbs, `⌈log2(VRF_order) / b⌉` of them: 6 (Goldilocks, `⌈192.0 / 32⌉`), 10 (KoalaBear, `⌈154.94 / 16⌉`) | every limb `< 2^b`, and the value `< VRF_order` (else `PublicOutOfRange`) |
 | digests | `D` elements | canonical by type |
 | flags | one element each | a bit |
-| `msg` (32 bytes), `k_part_one`, `k_part_two` (16 bytes each) | bytes, absorbed into the Fiat–Shamir transcript with `bytes_to_elems` (§2.2) | none: in no constraint |
+| `msg` (32 bytes), `k_part_one`, `k_part_two` (16 bytes each) | bytes, absorbed into the Fiat–Shamir transcript at their fixed length with `bytes_to_elems` (§2.2): `msg` as 5 elements (Goldilocks) or 11 (KoalaBear), each `k_part_*` as 3 or 6 | none: in no constraint; a verifier rejects another length |
 
-The exact layout of the transcript is fixed with the proof system.
+The exact layout of the transcript is fixed with the proof system; what it absorbs, and
+when, is §2.6 O6.
 
 Quotas are `u32` in the reference implementation. A quota `≥ p` (possible on KoalaBear
 only) has no encoding as one element, so the native checker rejects it as well: the
 selected quota is already rejected by Q2 (`IndexOverQuota`, since it is `≥ 2^20`), and
 the quota of another role is rejected by Q0 (`PublicOutOfRange`, §8.5).
+
+### 2.6 Circuit obligations (normative)
+
+The reference implementation checks the statements over integers and typed values, which
+makes several conditions implicit: a value is a `u64`, a sum a `u128`, a hash input has
+the length and the zero lanes of its definition. A circuit computes in `F_p` and must
+enforce each of them. The obligations O1–O6 bind the AIR and the proof system (plan 2).
+Each states the attack it prevents, with the finding IDs of the security review
+(the internal security review of 2026-12-07), and the negative tests plan 2
+implements: witnesses, traces or proofs that a careless AIR or verifier accepts and that
+must be rejected. The native checkers cannot express most of them, since their types
+exclude them; they are tests of the AIR and of the verifier.
+
+**From field to integer.** A circuit equation holds modulo `p`. It proves the equation
+of integers only when the integer values of its two sides differ by less than `p`, which
+the range checks of every limb, carry and borrow in it must establish. Every integer
+relation of §2–§8 (a comparison, a sum, a product, a reduction) is proven by such
+equations, limb by limb or column by column. No 64-bit value, and no other multi-limb
+integer, is ever reconstructed as one field element: on Goldilocks the range-valid limbs
+`(1, 2^32 − 1)` reconstruct to `1 + (2^32 − 1) · 2^32 = p ≡ 0`, and on KoalaBear the
+limbs `(1, 32512, 0, 0)` of `p = 0x7f000001` do the same (8 657 571 868 multiples of `p`
+lie below `2^64`).
+
+A comparison `a < c` of two integers in `m`-bit limbs is a *borrow chain*:
+`c − a − 1 = Σ_k d_k · 2^{mk}` with, in column `k`,
+`c_k − a_k − β_{k−1} = d_k − 2^m · β_k` (`β_{−1} = 1`), every `d_k < 2^m`, every borrow
+`β_k` a bit and the last borrow 0. Each column's two sides differ by less than
+`2^{m+1} + 2 < p`. `a ≤ c` is the same chain with `β_{−1} = 0`.
+
+**O1. Canonical decomposition (E-2 / L3, E-5, T2, L5).** In a circuit, an element read
+as an integer is decomposed into limbs *and* the decomposition is proven canonical, i.e.
+the integer it denotes is `< p`, as circom's `Num2Bits_strict` / `AliasCheck` do
+(`misc/comparator.circom:15-16`). Range-checking the limbs alone is unsound: on
+KoalaBear, `x` and `x + p` are both below `2^32`, so both decompose into two 16-bit
+limbs, and a prover could read the element as either integer. (For example, on
+Goldilocks `x = lo + 2^32 · hi` with `lo, hi < 2^32` and `hi = 2^32 − 1 ⇒ lo = 0`, since
+`p − 1 = (2^32 − 1) · 2^32`; on KoalaBear `x = lo + 2^16 · hi` with `lo, hi < 2^16`, `hi
+≤ 0x7f00`, and `hi = 0x7f00 ⇒ lo = 0`, since `p − 1 = 0x7f00 · 2^16`.) Likewise every
+multi-limb integer that a circuit takes or derives is held in limbs range-checked to
+their width and, where its bound is not a power of two, proven below its bound. A range
+check to `w` bits with `2^w < p` is already canonical. The complete list:
+
+| Where | Integer | Obligation | If omitted |
+|---|---|---|---|
+| digest order (§2.3): P4, P5, Q4 (unspent) | every compared element of `low_nf`, `nf`, `next_nf` | canonical, `< p` | a spent note proves non-membership (below); soundness-critical (E-5) |
+| ticket integer (§2.4): P2, Q4 (lottery); PoW ticket (§8.4): Q5 | the first `k` elements `[d_i]` | canonical, `< p` | a non-canonical read only raises `ticket_int`, by `≥ p^{i+1}`, which never wins more (E-5); required so that the ticket integer is a function of the digest |
+| 64-bit integers (§2.1): `value_i`, `value'_j`, `value`, `slot`, `pol_sl`, the window slots, `reward_value` | 2 / 4 limbs | each `< 2^b` | inflation (O2); many encodings of `pol_sl` (§8.5 Range, L5) |
+| `excess_value` (§2.5) | 3 / 5 limbs | each `< 2^b` | inflation (O2) |
+| `index`, the selected quota (Q2) | one element | `< 2^20` | unbounded quota |
+| `t0`, `t1`, `pol_t0`, `pol_t1`, `pow_blend_difficulty` (§2.5; P0, Q0) | 6 / 10 limbs | each `< 2^b`, and the value `< VRF_order` by a borrow chain against the constant limbs of `VRF_order` | a statement the native checkers reject |
+| threshold residue `r` (O3) | `m`-bit limbs | `r < VRF_order` by a borrow chain | every note wins every slot (O3, E-2 / L3) |
+| quotient `q` (O3) | `m`-bit limbs | `q < 2^128` | the columns of `q · V` are unbounded |
+| multiplication limbs (O3) | the `m`-bit limbs of `v`, `t0`, `t1`, `q`, `r`, `[d_i]`, `pow_blend_difficulty` | each `< 2^m`; the recomposition of each encoding limb or element exact | a wrapped product (O3) |
+| product and radix-conversion carries (O3) | one per column | range-checked to the column's bound (O3) | any threshold (O3) |
+| C5 carries (O2) | one per column | `c_k ∈ [−8, 7]` | any balance (O2, T2) |
+| comparison borrows: Q1 (`pol_sl − first`, `last − pol_sl`), `ticket_int < r` (P2, Q4), `ticket_int < pow_blend_difficulty` (Q5), `r < VRF_order`, the public values `< VRF_order` (P0, Q0), the KoalaBear `hi ≤ 0x7f00` above | one per limb | a bit; the difference limbs range-checked; the last borrow 0 | a slot outside the window (Q1), a losing ticket that wins |
+| radix conversion, ticket ↔ threshold (O3) | `ticket_int` in `m`-bit limbs | the exact identity `ticket_int = Σ_{i<k} [d_i] · p^i` | any ticket integer |
+
+*Attack (digest order).* A spent `nf` has the low leaf `(low_nf, nf)`, so P5 / Q4 need
+`nf < next_nf` with `next_nf = nf`. Reading an element `next_nf_e` as `[nf_e] + p` (the
+first element whose shifted value fits the decomposition: every element on KoalaBear,
+`[nf_e] < 2^32 − 1` on Goldilocks) makes `next_nf > nf`: the spent note proves itself
+unspent, leads again (PoL) and counts again for the Leader quota (PoQ).
+
+*Negative tests.* (N1a) The low leaf `(low_nf, nf)` of a spent note, with an element of
+`next_nf` decomposed as `[nf_e] + p`: P5 and the unspent check of Q4 reject it (on
+KoalaBear in a full witness; on Goldilocks at least on the comparison gadget, with an
+element below `2^32 − 1`). (N1b) An element of the lottery ticket decomposed as
+`[d_i] + p`: rejected. (N1c) `pol_t0`, `t1` or `pow_blend_difficulty` equal to
+`VRF_order`, with limbs in range: rejected (P0, Q0).
+
+**O2. ZKTransfer integers (T2).** C1, C4 and C5 of §6.5 are proven limb-wise, with the
+`L` limbs (2 / 4) of every value range-checked to `b` bits (§2.1):
+
+- C1, C4: `(1 − a_i) · value_{i,k} = 0` and `(1 − b_j) · value'_{j,k} = 0` for every
+  limb `k`. With the range checks, each limb is 0 as an integer.
+- C5: with `K` the limb count of `excess_value` (3 on Goldilocks, 5 on KoalaBear,
+  §2.5), its limbs `e_k` range-checked to `b` bits, `c_{−1} = 0`, and the value limbs
+  taken as 0 for `k ≥ L`, the `K` column equations
+
+      Σ_i value_{i,k} + c_{k−1} = Σ_j value'_{j,k} + e_k + 2^b · c_k,    k < K,
+
+  with every carry range-checked to `c_k ∈ [−8, 7]` (`c_k + 8` to 4 bits) and the last
+  carry `c_{K−1} = 0`. A column holds 4 input limbs, 8 output limbs and an excess limb,
+  so the honest carries lie in `[−8, 3]` for `k < L` and in `[−1, 0]` for `k ≥ L`. The
+  two sides of a column differ by less than `2^{b+4}` (`2^36` on Goldilocks, `2^20` on
+  KoalaBear), below `p`, so each column holds over the integers, and their weighted sum
+  is `Σ_i value_i = Σ_j value'_j + excess_value` exactly, with `excess_value ≥ 0`: this
+  is C5 and the `excess_value` of §6.3. All slots enter the sums: an inactive slot's
+  limbs are 0 (C1, C4).
+- No value and no sum is reconstructed as one field element.
+
+*Attack.* The three natural in-field forms are unsound. (1) C1 on the reconstructed
+value: on Goldilocks an inactive input with limbs `(1, 2^32 − 1)` passes `(1 − a_i) ·
+(lo + 2^32 · hi) = 0` (it reconstructs to `p ≡ 0`), needs no path and no nullifier, and
+adds `p ≈ 1.84 · 10^19` LEPTA, 1.8× the supply, to a limb-wise balance: up to 3 inactive
+slots per transfer (§6.5, precondition). On KoalaBear every multiple of `p` below `2^64`
+does the same. (2) The balance as one field equation: on Goldilocks it accepts `Σ_j
+value'_j = Σ_i value_i + p`; on KoalaBear it wraps at `p ≈ 2^31`. (3) Column equations
+with unbounded carries: `c_0 = (Σ_i value_{i,0} − Σ_j value'_{j,0} − e_0) · 2^{−b} mod
+p` satisfies column 0 for any limbs, and so on: any balance.
+
+*Negative tests.* (N2a) An inactive input with limbs `(1, 2^32 − 1)` (Goldilocks) or
+`(1, 32512, 0, 0)` (KoalaBear), and outputs carrying `p` LEPTA more than the active
+inputs: rejected. (N2b) `Σ_j value'_j = Σ_i value_i + p` on Goldilocks, with column
+equations and carries that satisfy the single field equation: rejected. (N2c)
+`Σ_j value'_j = Σ_i value_i + 1`, with each carry the field solution of its column:
+rejected.
+
+**O3. Lottery threshold and ticket comparisons (E-2 / L3).** `V = VRF_order = p^k` is
+not the order of the circuit field. With `t0`, `t1` the public constants (`< V`, P0 /
+Q0) and `v` the note value, the threshold of §4.2 is proven by:
+
+- the integer identity `v · (t0 + t1 · v) = q · V + r`;
+- `r < V`, by a borrow chain against the constant limbs of `V`; the threshold is `r`;
+- `q < 2^128`, by its limbs. The left side is at most `(2^64 − 1) · 2^64 · (V − 1)
+  < 2^128 · V`, so the true quotient is at most `2^128 − 2^64 − 1` (both fields) and the
+  128-bit bound admits it; with `r < V` the identity then fixes `q` and `r` as the
+  quotient and the residue. The bound fixes the size of `q · V`, so that both sides of
+  the identity have the same limbs;
+- `wins ⇔ ticket_int < r`, a borrow chain in a common radix (below).
+
+*Multiplication limbs.* The encoding widths of §2.1 and §2.5 (`b` = 32 / 16) are not
+multiplication widths: on KoalaBear one product of two 16-bit limbs, `(2^16 − 1)^2 =
+2^32 − 2^17 + 1`, exceeds `p`; on Goldilocks one product of two 32-bit limbs is below
+`p` by only `2^32`, so a column of two products, or of one product and a carry, can
+reach `p`. A circuit re-decomposes `v`, `t0`, `t1` (and `q`, `r`) into `m`-bit limbs
+(each `< 2^m`; the recomposition of an encoding limb is exact, both sides being `< 2^b <
+p`) and carries every product column `j`:
+
+    Σ_{a+c=j} x_a · y_c + carry_{j−1} + addend_j = z_j + 2^m · carry_j
+
+with `z_j < 2^m` and each carry range-checked to its bound. *Rule:* in every column,
+`n · (2^m − 1)^2 + (carry bound) + (addend bound) < p`, with `n` the number of limb
+products in the column, so that no column reaches `p`. The most products per column,
+with one incoming carry and one addend limb of `m` bits:
+
+| Field | `m` | products per column |
+|---|---|---|
+| Goldilocks | 32 | 0 (one product and a carry can reach `p`) |
+| Goldilocks | 31 | 4 |
+| Goldilocks | 30 | 16 |
+| KoalaBear | 16 | 0 (one product exceeds `p`) |
+| KoalaBear | 15 | 1 |
+| KoalaBear | 14 | 7 |
+| KoalaBear | 13 | 31 |
+
+A column of a product has at most as many products as the shorter factor has limbs:
+`⌈64/m⌉` for the products by `v` (3 on Goldilocks at `m = 30`, 5 on KoalaBear at
+`m = 13` or 14), `⌈128/m⌉` for `q · V` (5 at `m = 30`; 10 at `m = 13` or 14), and up to
+`k · ⌈log2 p / m⌉` for the radix conversion below (9 on Goldilocks at `m = 30`, 15 on
+KoalaBear at `m = 13`). Uniform widths that satisfy the rule for every product of the
+statement are therefore `m ≤ 30` on Goldilocks and `m ≤ 13` on KoalaBear (`m = 14` fits
+the products by `v` but not the 10-product columns of `q · V`). A circuit may use other
+widths or another schedule when the rule holds for each of its columns.
+
+*Radix conversion.* The ticket integer is in base `p` (§2.4), the threshold in base
+`2^m`. The circuit computes `ticket_int = Σ_{i<k} [d_i] · p^i` in `m`-bit limbs with
+carried columns as above, from the canonical `[d_i]` (O1) and the constant limbs of
+`p^i`, then compares it with `r` by a borrow chain. The PoW win (Q5) is the same
+conversion of the PoW ticket and a borrow chain against `pow_blend_difficulty`
+(re-decomposed to `m` bits), with no reduction. Converting the threshold to base `p`
+instead is equally valid if it is proven as an exact identity.
+
+*Attack.* If only the limbs of `r` are range-checked (6 × 32 bits on Goldilocks, 10 × 16
+on KoalaBear), `(q − 1, r + V)` also satisfies the identity, and `r + V ≥ V >
+ticket_int` wins. This needs `q ≥ 1`, which holds for every `v ≥ 1`: `v · (t0 + t1 · v)
+≥ t0 + t1 = V + t0 − ⌊t1_constant / S²⌋ ≥ V`, since `t0 ≥ ⌊t1_constant / S²⌋` for every
+`S ≥ 1` (§4.2). On KoalaBear `⌊2^160 / V⌋ = 33`, so `r + V` fits for every `r`: every
+note of value `≥ 1` wins every slot. On Goldilocks `2^192 − p^3 ≈ 2^161.58`, so `r + V`
+fits when `r < 2^192 − p^3`, i.e. for every note whose honest win probability is below
+`2^-30.4` (`α < 2^-25.5`, below ≈ 20.6 LOGOS at `S = 10^18`, one LEPTA included): such a
+note wins every slot. The result is forged leadership in every PoL proof and every PoQ
+Leader proof. A product column that wraps modulo `p` (16-bit limbs multiplied on
+KoalaBear), or an unbounded carry, gives the same freedom.
+
+*Negative tests.* (N3a) For a note that loses honestly, the witness `(q − 1, r + V)`
+with the limbs of `r + V` in range (any note on KoalaBear; a note with
+`r < 2^192 − p^3` on Goldilocks): rejected by P2 and by the lottery check of Q4. (N3b)
+A product or conversion column whose carry is the field solution of its equation,
+outside its range: rejected. (N3c) `ticket_int = r` and `ticket_int =
+pow_blend_difficulty` (strictness): lose.
+
+**O4. Constant lanes (H2).** Every lane that the hash definitions of §1.2–§1.4 fix is a
+constant of the AIR (preprocessed or fixed by the constraints), never a witness value:
+
+- (a) the initial capacity of every sponge: `state[0] = n`, the input length of the
+  derivation (§5.2 table), and `state[1..D] = tag(dst)`, the tag of its DST (§1.3);
+- (b) the initial rate: zero, so the first block's rate lanes are the first `R` inputs;
+- (c) the zero-filled tail of the last block;
+- (d) Jive: the lanes `2D..W` of the input are zero (§1.4), for the Merkle nodes and for
+  the output nonces;
+- (e) the right input `[i, 0, …, 0]` of output nonce `i` (§5.2): `i` the constant index
+  of the output slot, the other `D − 1` elements zero;
+- (f) the PoQ Leader `x = limbs(pol_sl) ‖ 0^{D−L}` (§8.4): the `D − L` padding elements
+  zero;
+- (g) the reads: a digest is read only from `state[D..2D]` (the nullifier key from its
+  first `SE` elements), a compression output only as in §1.4 step 2; no other output
+  lane enters a constraint.
+
+The tags are not computed in the circuit (they are constants of the suite, §1.3), and
+each derivation has the permutation count of §5.2. Free tail lanes of a careless AIR:
+
+| Hash | Goldilocks (`R = 8`): `n`, free tail lanes | KoalaBear (`R = 15`): `n`, free tail lanes |
+|---|---|---|
+| note nullifier | 7, 1 | 15, 0 |
+| key nullifier (PoQ) | 4, 4 | 9, 6 |
+| note commitment | 14, 2 | 31, 14 |
+| Jive (`l ‖ r`, zero lanes `2D..W`) | 8, 4 | 18, 6 |
+
+The capacity lanes (a) and the initial rate (b) are free inputs in every suite as well.
+
+*Attack.* A free lane is a free input of the hash. A free lane of the note nullifier (a
+tail lane on Goldilocks; the length or a tag lane in every suite) gives fresh nullifiers
+for a spent note, `p` per free lane, which pass the IMT non-membership and C2: unlimited
+double spends. A free lane of the key nullifier, of the selection randomness or of the
+Leader `x` padding gives fresh key nullifiers for one key and index: unlimited PoQ
+quota. A free lane of an output nonce (its padding or its Jive lanes) makes the output
+nonces prover-chosen, which breaks RFC-588 uniqueness (§6.5, precondition). A witness
+`n` or tag collapses the domain separation of §1.2–§1.3. Free Jive lanes on a Merkle
+node do not make path forgery cheaper, but void the bounds of §1.4, which assume them
+zero.
+
+*Negative tests.* (N4) A trace honest except for one of these lanes, set non-zero with
+the permutation recomputed: rejected, for each of a tail lane of the note nullifier
+(Goldilocks), a tail lane of the key nullifier (both fields), the length lane and one
+tag lane of the note nullifier, lane `2D` of an output-nonce compression and of a Merkle
+node, the second element of `[i, 0, …, 0]`, and one padding element of the Leader `x`.
+
+**O5. Digest equality and distinctness (T6).**
+
+- Every equality of digests compares all `D` elements: C3
+  (`a_i · (root_{i,e} − tx_cm_root_e) = 0` for every `e < D`), P1, P3, Q3 (registered),
+  Q4 (aged), and the zero test `next_nf = 0^D` of P5 and Q4.
+- C2 (`a_i ∧ a_j ⇒ N_i ≠ N_j`) is proven by an inverse: of the difference of one
+  element, at an index the prover chooses where they differ, or of a combination `Σ_e
+  γ^e · (N_{i,e} − N_{j,e})` with `γ` an extension-field challenge drawn after the
+  nullifiers are fixed. An inverse proves distinctness soundly whatever the combination;
+  a fixed public linear combination is not complete: it vanishes on a pair of distinct
+  nullifiers with probability `1/p` per pair (`2^-31` on KoalaBear, for each of the 6
+  pairs).
+
+*Attack.* A comparison of a prefix of `j < D` elements reduces path forgery to a
+collision on `j` elements, `p^{j/2}` evaluations (`2^{32j}` on Goldilocks, `2^{15.5j}`
+on KoalaBear): a note never appended passes C3, P1 or Q4.
+
+*Negative tests.* (N5a) For each root comparison (C3, P1, P3, Q3, Q4), a public root
+equal to the computed one except in its last element, and separately in its first:
+rejected. (N5b) `next_nf` zero except in its last element, with `nf > next_nf`: rejected
+by P5. (N5c) Two active inputs with equal nullifiers: rejected (C2); two active
+nullifiers that differ in one element only: accepted.
+
+**O6. Transcript (T3, E-4).** Before its first challenge, the Fiat–Shamir transcript of
+a proof absorbs:
+
+- the statement ID (the relation and its version) and the suite (§1.1);
+- the full proof-system configuration, i.e. every parameter the verifier depends on
+  (permutation and proof hashing, §1.5; extension degree; blowup; number of queries;
+  grinding; FRI parameters; trace shape);
+- every public input and every public output, in the encodings of §2.5. The outputs are
+  public values of the proof exactly as the inputs: ZKTransfer `N_0 … N_3`,
+  `C_0 … C_7` and `excess_value` (§6.3); PoL `entropy_contribution` and
+  `reward_commitment` (§7.3); PoQ `key_nullifier` (§8.3);
+- every byte input at its fixed length (§2.2, §2.5): `msg` (32 bytes, 5 elements on
+  Goldilocks, 11 on KoalaBear), `k_part_one` and `k_part_two` (16 bytes, 3 or 6 elements
+  each). A verifier given a byte input of another length rejects it.
+
+The Fiat–Shamir-compiled proof system must be simulation-extractable, at least
+simulation-sound with `msg` part of the statement (plan 2 prover, plan 3 prover).
+
+*Attack.* An output that is not absorbed before a challenge can be chosen after it (the
+"Frozen Heart" class): a prover fixes any nullifier, commitment or `excess_value`.
+Plonky3 observes all `public_values` before its first challenge
+(`uni-stark/src/transcript.rs:598`, `batch-stark/src/transcript.rs:817` at the revision
+of §1.1), so every output must be passed as a public value. Without
+simulation-extractability, a front-runner re-binds a victim's ZKTransfer to its own
+Mantle transaction (another `msg`) and spends the victim's `excess_value`, which enters
+`tx_balance`; the output commitments stay the victim's. A byte input absorbed at a
+variable length makes `"A"` and `"A\0"` one transcript input.
+
+*Negative tests.* (N6) A valid proof is rejected when verified with: any one public
+input or output element changed (each in turn, e.g. one element of `N_0`, one limb of
+`excess_value`, one element of `key_nullifier`); another statement ID, suite or
+configuration parameter; another `msg`, `k_part_one` or `k_part_two`; a `msg` of 31 or
+33 bytes (a trailing zero byte removed or appended).
 
 ## 3. Trees
 
@@ -505,11 +793,13 @@ and `t1_pub` are public inputs of the PoL statement. For the note value `v`:
 
 with `ticket_int` of §2.4 and the comparison of integers in `[0, VRF_order)`. `v = 0`
 gives `threshold = 0`, which no ticket is below. The threshold is an element of
-`Z/VRF_order`, the ring the ticket integer lives in (§2.4), and is not clamped: it
-wraps once the integer `v · t0 − v² · ⌊t1_constant / S²⌋` becomes negative (at
-`v ≈ 59.0 · S` for every 64-bit `S`, far outside the approximation's domain `α ≪ 1`;
-§4.4). `VRF_order = p^k` is not the order of the circuit field, so a circuit computes it
-with multi-limb arithmetic (specified with the AIR).
+`Z/VRF_order`, the ring the ticket integer lives in (§2.4), and is not clamped: it wraps
+once the integer `v · t0 − v² · ⌊t1_constant / S²⌋` becomes negative (at `v ≈ 59.0 · S`
+for every 64-bit `S`, far outside the approximation's domain `α ≪ 1`; §4.4). `VRF_order
+= p^k` is not the order of the circuit field, so a circuit computes it with multi-limb
+arithmetic: the integer identity `v · (t0 + t1_pub · v) = q · VRF_order + r` with `r <
+VRF_order` and `q < 2^128`, in multiplication limbs no column of which reaches `p`, and
+the comparison in a common radix (§2.6 O3).
 
 ### 4.3 Error
 
@@ -747,6 +1037,33 @@ Sets"). It builds honest witnesses; it does not validate transactions.
   for a nullifier not in the set, its low leaf `(index, low_nf, next_nf)` and the path
   of `imt_leaf(low_nf, next_nf)` to the set's nullifier root (§3.3).
 
+**Ledger invariants (normative for the ledger).** PoL (§7) and PoQ (§8) prove facts
+relative to the roots of the ledger's trees; they mean what §7 and §8 say only if the
+ledger keeps these invariants. The Mantle ledger keeps them.
+
+- A nullifier is inserted only into the IMT of the set whose commitment tree holds its
+  note. P3–P5 (and Q4) prove non-membership in the IMT of the note's own set: a
+  nullifier inserted elsewhere would leave a spent note provably unspent.
+- Every IMT is well formed: its leaves are the sorted linked list of §3.3 (the sentinel,
+  each `next` the least greater nullifier, insertion as §3.3). A low leaf proves
+  non-membership only then; leaves whose intervals overlap would let a spent nullifier
+  fall between a stale pair.
+- Positions in the eligible tree never move: set `i` stays at leaf `i` (Mantle: the
+  ledger note set, the SDP note set, then the channels in creation order,
+  `cryptarchia-proof-of-leadership.md` § "Eligible Sets"). The aged and the latest paths
+  share `set_selectors` (§7.2); if a position moved, a note proven aged in one set could
+  be proven unspent against the IMT of another.
+- The leader reward note of an uncle never enters the ledger (logos-lips,
+  `cryptarchia-protocol.md` § "Uncle References": an uncle is not executed). A PoL does
+  not consume the winning note, so a note that wins a slot proves leadership on every
+  fork of that slot; only the reward of the block on the chain is paid.
+- The zero digest `0^D` is the output of an inactive slot (`N_i`, `C_j`, §6.4) and also
+  the IMT sentinel and the empty leaf (§3.2, §3.3). A ledger takes from a ZKTransfer
+  only the nullifiers and commitments of the active slots, by the public flags, so a
+  zero entry is never inserted as a nullifier nor appended as a commitment. Mantle does:
+  the verifier sets the flags from the lengths of the `inputs` and `outputs` lists
+  (`bedrock-mantle.md` § "Zero Knowledge Transfer Proof (ZkTransfer)").
+
 ## 6. ZKTransfer
 
 Reference implementation: `crates/statements/src/transfer.rs` (`check_transfer`).
@@ -767,8 +1084,9 @@ In this order, as the circom `public` list (`:158`):
 The flags are booleans; the circom checks `a(1 − a) = 0` (`:55`, `:123`), a circuit
 checks each flag to be a bit. `msg` is in no constraint: the circom binds it with the
 dummy `msg · msg` (`:36-39`); here the proof binds it through the Fiat–Shamir
-transcript, which absorbs the public inputs (fixed with the proof system). The native
-checker does not use it.
+transcript, which absorbs every public input and output, the statement ID, the suite
+and the full configuration before the first challenge (§2.6 O6). The native checker
+does not use it.
 
 ### 6.2 Witness
 
@@ -832,15 +1150,22 @@ least pair `(i, j)` in lexicographic order) is reported.
 | C4 | `¬b_j ⇒ value'_j = 0`, every `j` | `InactiveOutputHasValue(j)` | `:130` |
 | C5 | `Σ_i value_i ≥ Σ_j value'_j` | `Unbalanced` | `:136-155` |
 
+- **C1, C4** are stated on the integer values. In a circuit they are limb-wise,
+  `(1 − a_i) · value_{i,k} = 0` for every limb `k` (and likewise for `b_j`), never on a
+  reconstructed value, which on Goldilocks lets an inactive input carry `p` (§2.6 O2).
 - **C2** is the circom `DistinctWhenActive` (`misc/comparator.circom:83-104`): only
   pairs of active inputs are compared, so the zero nullifiers of inactive inputs are
-  not duplicates. Digests are equal iff every element is equal.
+  not duplicates. Digests are equal iff every element is equal; a circuit proves
+  `N_i ≠ N_j` by an inverse (§2.6 O5).
 - **C3**: an inactive input needs no valid path; its root is computed and not
-  compared, as in the circom. The circom also checks every selector to be a bit
-  (`:86-88`); here a selector is a boolean, and a circuit checks it to be a bit.
+  compared, as in the circom. An active input's root is compared on all `D` elements
+  (§2.6 O5). The circom also checks every selector to be a bit (`:86-88`); here a
+  selector is a boolean, and a circuit checks it to be a bit.
 - **C5**: the sums are integers (below `2^67`, no wrap); `excess_value = Σ_i value_i −
   Σ_j value'_j`. The circom compares them with `SafeLessThan(74)` (`:151-154`) and
-  outputs the difference (`:155`).
+  outputs the difference (`:155`). In a circuit C5 is the limb-column equations of
+  §2.6 O2, with range-checked signed carries, the last carry 0 and the limbs of
+  `excess_value` range-checked; no sum is one field element.
 - **Range.** Every value is a 64-bit integer by type, which makes the circom range
   checks implicit. The circom range-checks each output value to 64 bits (`Num2Bits(64)`,
   `:136-140`), and `SafeLessThan(74)` range-checks both of its operands, the input sum
@@ -850,6 +1175,16 @@ least pair `(i, j)` in lexicographic order) is reported.
   (here: a value with canonical limbs, §2.1). In a circuit, where a value is its limbs
   (§2.1), every limb of every output value and of every input value is range-checked to
   its limb width, so soundness does not depend on that invariant.
+- **Precondition (ledger; RFC-588).** The statement accepts a transfer with no active
+  input, as the circom does. Output-nonce uniqueness needs at least one: with
+  `a = 0000` the seed is `hash(NONCE_SEED_V1, 0^{4D} ‖ nonce_randomness)`, so two such
+  transfers with the same `nonce_randomness` and the same outputs give the same
+  commitments. With an active input, its nullifier, which the ledger consumes once,
+  makes the seeds of distinct transfers distinct, and a duplicate commitment needs a
+  hash collision (≈ `2^128`). The ledger enforces it: Mantle's `assert_spendable`
+  requires `len(inputs) > 0` (logos-lips, `bedrock-mantle.md` § "Input Notes
+  Spendability Validation"), and a PQ ledger keeps that check. It also leaves at most 3
+  inactive slots per transfer.
 
 *Note (non-normative).* `build_transfer(rng, n_in, n_out)` builds an honest instance: a
 ledger with one note set holding the `n_in` input notes among decoys, inputs active in
@@ -884,8 +1219,9 @@ rejected (P0 below). The circom has no such check: its constants are field eleme
 the circuit field, which is the ring of its lottery. Here `VRF_order = p^k` is not the
 circuit field, so a circuit takes `t0` and `t1` as limbs and range-checks them (§2.5).
 `msg` is in no constraint: the circom binds it with the dummy `msg · msg`
-(`:263-266`); here the proof binds it through the Fiat–Shamir transcript, as in §6.1.
-The native checker does not use it.
+(`:263-266`); here the proof binds it through the Fiat–Shamir transcript, which absorbs
+the outputs `entropy_contribution` and `reward_commitment` too (§6.1, §2.6 O6). The
+native checker does not use it.
 
 ### 7.2 Witness
 
@@ -963,7 +1299,10 @@ returns the first violated one: P0 first, then the order of the circom source.
   product, `aged_ok · winning = 1` (`:119`, `:176`); the aged check comes first in its
   source. `wins` is `ticket_int(ticket) < v · (t0 + t1 · v) mod VRF_order` (§4.2),
   where the circom computes the threshold in its field and compares with
-  `SafeFullLessThan` (`:106-116`).
+  `SafeFullLessThan` (`:106-116`). In a circuit the threshold is the integer identity
+  of §2.6 O3, with a residue proven `< VRF_order`, and the comparison is a borrow chain
+  after the radix conversion of the ticket; the roots of P1 and P3 are compared on all
+  `D` elements (§2.6 O5).
 - **P3–P5** are the non-membership of `nf` in the latest nullifier IMT of the set
   (§3.3): the low leaf is a leaf of that IMT, under the same set selectors as the aged
   path, and `nf` falls strictly between `low_nf` and `next_nf` (or above `low_nf` when
@@ -971,13 +1310,16 @@ returns the first violated one: P0 first, then the order of the circom source.
   is in the IMT, the leaf `(nf, ·)` fails P4 and the leaf `(·, nf)` fails P5, and a
   witness from before the spend fails P3. The note commitment is not proven under
   `cm_root_latest`: that root only completes the set leaf of the latest state, as in
-  the circom (the note is proven aged, P1).
+  the circom (the note is proven aged, P1). P4 and P5 compare canonical elements
+  (§2.6 O1), and P5's `next_nf = 0^D` tests all `D` elements (§2.6 O5). They rest on
+  the ledger invariants of §5.3.
 - **Selectors.** The circom checks every selector to be a bit (`:50-54`, `:185-188`);
   here a selector is a boolean, and a circuit checks it to be a bit.
 - **Range.** `slot`, `value` and `reward_value` are 64-bit integers by type; the
   circom, where each is a field element, range-checks none of them. In a circuit,
   where each is its limbs (§2.1), every limb is range-checked to its limb width (for
-  `value`, as for the input values of §6.5).
+  `value`, as for the input values of §6.5), and `value` is re-decomposed into
+  multiplication limbs for P2 (§2.6 O3).
 
 *Note (non-normative).* `build_pol(rng)` builds an honest instance and returns it with
 the latest ledger. The note has a uniform value in `[2^20, 2^40)` and the inferred total
@@ -1021,14 +1363,14 @@ In this order, as the circom `public` list (`:212`):
 `pol_t0`, `pol_t1` and `pow_blend_difficulty` are in `[0, VRF_order)`; a statement with
 any of them `≥ VRF_order` is rejected (Q0 below), whatever the role. As in §7.1, the
 circom has no such check, since its values are elements of the circuit field; here a
-circuit takes them as limbs and range-checks them (§2.5). `k_part_one` and
-`k_part_two` are in no constraint: the circom binds them with the dummies
-`K_part_one²`, `K_part_two²` (`:35-39`); here the proof binds them through the
-Fiat–Shamir transcript, as `msg` in §6.1. The native checker does not use them. Each
-quota is one element (§2.5). The quotas are range-checked to 20 bits only through the
-comparison of the selected role (Q2), as in the circom; a quota of another role is only
-required to be an element, `< p` (Q0; it matters on KoalaBear only, where a `u32` can
-exceed `p`).
+circuit takes them as limbs and range-checks them (§2.5). `k_part_one` and `k_part_two`
+are in no constraint: the circom binds them with the dummies `K_part_one²`,
+`K_part_two²` (`:35-39`); here the proof binds them through the Fiat–Shamir transcript
+at their fixed length, with the output `key_nullifier`, as `msg` in §6.1 (§2.6 O6). The
+native checker does not use them. Each quota is one element (§2.5). The quotas are
+range-checked to 20 bits only through the comparison of the selected role (Q2), as in
+the circom; a quota of another role is only required to be an element, `< p` (Q0; it
+matters on KoalaBear only, where a `u32` can exceed `p`).
 
 *Difficulty against `VRF_order` (normative).* Upstream states the Blend difficulty as a
 target against the BN254 scalar field order `r`, the range of its ticket: logos-lips
@@ -1047,15 +1389,15 @@ with `PublicOutOfRange`, as for every value `≥ VRF_order`
 (`crates/statements/tests/poq.rs`, `upstream_difficulty_must_be_rebased`).
 
 *Note (non-normative).* The difficulty constants and clamps belong to the ledger. For
-example, upstream's base re-based is exactly `VRF_order // 2^19`
-(`⌊(r // 2^19) · VRF_order / r⌋ = ⌊VRF_order / 2^19⌋` in both fields, equal, not
-approximately; the test pins it), and its upper clamp `p − 1` becomes `VRF_order − 1`.
-The base is a work calibration that the ledger owns, not only a probability: upstream
-calibrates `BLEND_DIFFICULTY_BASE` to about 38 seconds per solution of the BN254 Poseidon2
-ticket hash on one core of a Raspberry Pi 5 (`proof-of-work.md`, "Blend Difficulty").
-The PQ hashes cost differently, so a PQ ledger recalibrates its base against the PQ
-ticket hash rather than only re-scaling upstream's, and states it against `VRF_order`
-(re-stated if `k` changes).
+example, upstream's base re-based is exactly `VRF_order // 2^19` (`⌊(r // 2^19) ·
+VRF_order / r⌋ = ⌊VRF_order / 2^19⌋` in both fields, equal, not approximately; the test
+pins it), and its upper clamp `r − 1` (upstream's `p − 1`) becomes `VRF_order − 1`. The
+base is a work calibration that the ledger owns, not only a probability: upstream
+calibrates `BLEND_DIFFICULTY_BASE` to about 38 seconds per solution of the BN254
+Poseidon2 ticket hash on one core of a Raspberry Pi 5 (`proof-of-work.md`, "Blend
+Difficulty"). The PQ hashes cost differently, so a PQ ledger recalibrates its base
+against the PQ ticket hash rather than only re-scaling upstream's, and states it against
+`VRF_order` (re-stated if `k` changes).
 
 ### 8.2 Witness
 
@@ -1132,8 +1474,18 @@ code with `check_pol`. Then, for the selected role, with `L` the number of limbs
 - **Lengths.** The selection randomness has an input of `SE + 1 + D` elements for every
   role: a key of `SE` elements (§8.2), the index as one element, and `x` of `D`
   elements, the slot's limbs padded with zeros. The index is below `2^20 < p` (Q2), so
-  distinct indices are distinct elements. As in the circom, the role is not hashed:
-  the keys of distinct roles are distinct secrets.
+  distinct indices are distinct elements. In a circuit the zero padding of `x` is
+  constant (§2.6 O4).
+- **Role separation.** As in the circom, the role is not hashed. The key nullifiers of
+  distinct roles are separated by `x`, not by their keys: Leader hashes the slot's limbs
+  padded with zeros, Core and Pow the epoch nonce. Up to a hash collision, a Leader key
+  nullifier equals a Core or Pow one only if the keys and the indices are equal and
+  `pol_epoch_nonce = limbs(pol_sl) ‖ 0^{D−L}`, which an epoch nonce that is a hash
+  output meets with probability `≈ p^{−(D−L)}` (`2^-128` on Goldilocks, `2^-154.9` on
+  KoalaBear). Core and Pow share `x = pol_epoch_nonce`: a node with `pow_nonce =
+  core_sk` gets the same key nullifier from both roles at one index, so it has
+  `max(core_quota, pow_quota)` messages, not their sum. Reusing a secret across roles
+  merges quotas and never amplifies them.
 - **Tagged hashes.** The circom derives the key nullifier as `Compression(dst, sr)`;
   here the tag is in the sponge capacity and `sr` is the input, as for the keys of
   §5.2. The PoW ticket is the circom `Poseidon2_hash(2)` of the nonce and the epoch
@@ -1158,7 +1510,9 @@ quota, role). Of Q3–Q5 only the one of the selected role is checked.
   `last − pol_sl` to 64 bits (`Num2Bits(64)`) unconditionally. For 64-bit integers a
   difference is below `2^64` in the circom field iff it is not negative, so this is the
   comparison of 64-bit integers; here the slots are 64-bit integers by type. In a
-  circuit the limbs of both differences are range-checked (with the AIR).
+  circuit each comparison is a borrow chain on the slot limbs: borrow bits, difference
+  limbs range-checked to `b` bits, the last borrow 0 (§2.6 O1). Without the final
+  borrow, or with unchecked borrows, a slot outside the window passes.
 - **Q2** is the circom `SafeLessThan(20)` (`misc/comparator.circom:64-80`) on `index`
   and `quota(role)`, the quota of the selected role (`:92-96`): it range-checks both
   operands to 20 bits (`Num2Bits(20)`) and compares them. A failure of either range
@@ -1176,17 +1530,29 @@ quota, role). Of Q3–Q5 only the one of the selected role is checked.
   set leaf. It is not checked against the latest state (`:135`): a note spent after
   the freeze still counts. A note spent before the freeze fails: the leaf `(nf, ·)` has
   `low_nf = nf`, the leaf `(·, nf)` has `next_nf = nf`, and a low leaf from before the
-  spend is not under `pol_eligible_aged`.
+  spend is not under `pol_eligible_aged`. In a circuit the lottery part is §2.6 O3, the
+  unspent part compares canonical elements (§2.6 O1), and the aged root is compared on
+  all `D` elements (§2.6 O5); Q4 rests on the ledger invariants of §5.3.
 - **Q5** is strict. The circom compares the Poseidon2 output with
   `pow_blend_difficulty` with `SafeFullLessThan` (`:180-182`); here the ticket integer
-  of §2.4, uniform in `[0, VRF_order)`, as the lottery ticket.
+  of §2.4, uniform in `[0, VRF_order)`, as the lottery ticket. In a circuit it is the
+  radix conversion of the PoW ticket and a borrow chain against the limbs of
+  `pow_blend_difficulty`, with no reduction (§2.6 O3).
 - **Selectors.** The circom checks every selector to be a bit (`:109`, `:119-121`,
   `pol_lib.circom:50-54`); here a selector is a boolean, and a circuit checks it to be
   a bit.
 - **Range.** `pol_sl` and `value` are 64-bit integers by type; the circom range-checks
   `pol_sl` only through Q1 and `value` not at all. In a circuit every limb is
   range-checked to its limb width (as in §7.5); `index` and the selected quota through
-  Q2.
+  Q2. For `pol_sl` this is a soundness condition (L5): `pol_sl` is private and is
+  hashed as its limbs into the lottery ticket and, for the Leader role, into `x`.
+  Without the range checks, the limbs of `pol_sl` are bound only by the borrow chains of
+  Q1, and many limb vectors pass: e.g. `(v_0 + 2^b, v_1 − 1, …)` for the slot
+  `(v_0, v_1, …)`, the same integer, passes both chains when `v_1 ≥ 1`,
+  `v_0 < first_0` and `v_0 ≤ last_0` (the limbs of the window). Each such vector has its
+  own ticket, which a prover grinds to win, and its own key nullifiers, which give an
+  unbounded Leader quota. Negative test (plan 2): that limb vector, with such a window,
+  is rejected.
 
 *Note (non-normative).* `build_poq(rng, role)` builds an honest instance of `role`:
 quotas uniform in `[1, 2^20)`, a core tree of four registered keys, the PoL inputs of
@@ -1255,21 +1621,24 @@ Every constraint of the three circom statements, at the commit of §5, and where
 specification states its counterpart. "Constraint" covers every `===` and every
 `<==` that defines a signal reaching a check or an output; signal declarations map to
 the public inputs, witness and outputs of each section. Shared gadgets come first.
+Where a circom form is sound only in its own field (the 254-bit BN254 scalar field holds
+a 64-bit value and a sum without wrapping, and is the ring of its lottery), the row
+cites the obligation of §2.6 that replaces it.
 
 ### 10.1 Gadgets
 
 | Circom | Constraint | Here |
 |---|---|---|
-| `hash_bn/poseidon2_hash.circom` `Poseidon2_hash` | sponge hash, DST as first input | §1.2 tagged sponge, DST in the capacity (§1.3) |
-| `hash_bn/poseidon2_perm.circom:204` `Compression` | 2-to-1 compression | §1.4 Jive; key derivations as tagged hashes (§5.2) |
+| `hash_bn/poseidon2_hash.circom` `Poseidon2_hash` | sponge hash, DST as first input | §1.2 tagged sponge, DST in the capacity (§1.3); the length, tag, initial-rate and padding lanes are constants (§2.6 O4) |
+| `hash_bn/poseidon2_perm.circom:204` `Compression` | 2-to-1 compression | §1.4 Jive, lanes `2D..W` constant zero (§2.6 O4); key derivations as tagged hashes (§5.2) |
 | `misc/constants.circom:13-88` | the DST constants | §1.3 `Dst` |
 | `misc/constants.circom:8-11` `INV_2` | `1/2` for the Lagrange selectors | §8.4 Mux |
 | `hash_bn/merkle.circom:9-29` `compute_merkle_root` | the root from a leaf, nodes and selectors | §3.1 `path_root` |
-| `hash_bn/merkle.circom:34-55` `proof_of_membership` | `out = [root computed = root]` | §3.1 (a path valid for a root) |
-| `misc/comparator.circom:10-60` `SafeFullLessThan` | strict order of two field elements, each decomposed canonically (`Num2Bits_strict`, `:15-16`) | §2.3 digest order; §2.4, §4.2 ticket integers; canonical decomposition (§2) |
-| `misc/comparator.circom:64-80` `SafeLessThan(n)` | both operands `< 2^n`, then `in[0] < in[1]` | §6.5 C5 and Range; §8.5 Q2; canonical decomposition (§2) |
-| `misc/comparator.circom:83-104` `DistinctWhenActive` | active entries pairwise distinct | §6.5 C2 |
-| `misc/arithmetic.circom:4-16` `Sum64` | sum of the values | §6.5 C5 (integer sums) |
+| `hash_bn/merkle.circom:34-55` `proof_of_membership` | `out = [root computed = root]` | §3.1 (a path valid for a root); the roots compared on all `D` elements (§2.6 O5) |
+| `misc/comparator.circom:10-60` `SafeFullLessThan` | strict order of two field elements, each decomposed canonically (`Num2Bits_strict`, `:15-16`) | §2.3 digest order; §2.4, §4.2 ticket integers: canonical decomposition (§2.6 O1); for the ticket against the threshold or the difficulty, radix conversion and a borrow chain, since neither is a field element here (§2.6 O3) |
+| `misc/comparator.circom:64-80` `SafeLessThan(n)` | both operands `< 2^n`, then `in[0] < in[1]` | §6.5 C5 and Range: limb columns with bounded carries, not one field element (§2.6 O2); §8.5 Q2: one element `< 2^20` (§2.6 O1) |
+| `misc/comparator.circom:83-104` `DistinctWhenActive` | active entries pairwise distinct | §6.5 C2, by an inverse (§2.6 O5) |
+| `misc/arithmetic.circom:4-16` `Sum64` | sum of the values | §6.5 C5 (integer sums): column sums of limbs, never one field element (§2.6 O2) |
 | `ledger/notes.circom:8-17` | nullifier key | §5.2 |
 | `ledger/notes.circom:19-28` | public key | §5.2 |
 | `ledger/notes.circom:30-45` | note commitment | §5.2 |
@@ -1280,27 +1649,27 @@ the public inputs, witness and outputs of each section. Shared gadgets come firs
 | Lines | Constraint | Here |
 |---|---|---|
 | `:12-34` | inputs and outputs of the template | §6.1, §6.2, §6.3 |
-| `:36-39` | `dummy = msg²` | §6.1 (`msg` bound by Fiat–Shamir) |
+| `:36-39` | `dummy = msg²` | §6.1 (`msg` bound by Fiat–Shamir, at its fixed length, §2.6 O6) |
 | `:41-49` | nullifier key and public key of each input | §6.4 |
 | `:55` | `a_i` is a bit | §6.1 (flags are booleans) |
 | `:56-61` | input commitment | §6.4 |
 | `:64-68` | input nullifier | §6.4 |
-| `:70` | `(1 − a_i) · value_i = 0` | §6.5 C1 |
+| `:70` | `(1 − a_i) · value_i = 0` | §6.5 C1, limb-wise: `(1 − a_i) · value_{i,k} = 0` for every limb (§2.6 O2); on a reconstructed value it admits `p` on Goldilocks |
 | `:72` | `N_i = nf_i · a_i` | §6.4 output nullifier |
 | `:75-80` | active nullifiers distinct | §6.5 C2 |
 | `:86-88` | input path selectors are bits | §6.5 C3 note; §3.1 |
 | `:90-95` | input root | §6.4 root |
-| `:97` | `a_i · (root_i − tx_cm_root) = 0` | §6.5 C3 |
+| `:97` | `a_i · (root_i − tx_cm_root) = 0` | §6.5 C3, for every one of the `D` elements (§2.6 O5) |
 | `:101-108` | nonce seed | §6.4; §5.2 |
-| `:110-116` | output nonces | §6.4; §5.2 |
+| `:110-116` | output nonces | §6.4; §5.2; the padding of `[i, 0, …, 0]` and the Jive lanes constant (§2.6 O4) |
 | `:123` | `b_j` is a bit | §6.1 |
 | `:124-128` | output commitment | §6.4 |
-| `:130` | `(1 − b_j) · value'_j = 0` | §6.5 C4 |
+| `:130` | `(1 − b_j) · value'_j = 0` | §6.5 C4, limb-wise (§2.6 O2) |
 | `:131` | `C_j = b_j · cm'_j` | §6.4 output commitment |
 | `:136-140` | each output value `< 2^64` | §6.5 Range |
-| `:142-149` | input and output sums | §6.5 C5 |
-| `:151-154` | `Σ value' < Σ value + 1`, both `< 2^74` | §6.5 C5 and Range |
-| `:155` | `excess_value = Σ value − Σ value'` | §6.3; §6.5 C5 |
+| `:142-149` | input and output sums | §6.5 C5: limb columns with carries (§2.6 O2) |
+| `:151-154` | `Σ value' < Σ value + 1`, both `< 2^74` | §6.5 C5 and Range: the carries range-checked, the last carry 0, the limbs of `excess_value` range-checked (§2.6 O2) |
+| `:155` | `excess_value = Σ value − Σ value'` | §6.3; §6.5 C5 (its limbs `e_k`, §2.6 O2) |
 | `:158` | public list and instance | §6, §6.1 |
 
 ### 10.3 `mantle/pol_lib.circom`, `mantle/pol.circom`
@@ -1314,10 +1683,10 @@ the public inputs, witness and outputs of each section. Shared gadgets come firs
 | `:66-71` | note commitment | §7.4; §8.4 note |
 | `:76-81` | aged commitment root | §7.4; §8.4 aged |
 | `:83-87` | aged set leaf | §7.4; §5.2 |
-| `:89-95` | `aged_ok`: the set leaf under `eligible_aged` | §7.5 P1; §8.4 aged |
+| `:89-95` | `aged_ok`: the set leaf under `eligible_aged` | §7.5 P1; §8.4 aged; all `D` elements (§2.6 O5) |
 | `:99-103` | ticket | §7.4; §8.4 lottery |
-| `:107-110` | threshold `v · (t0 + t1 · v)` | §4.2 (modulo `VRF_order`); §7.5 P2 |
-| `:114-116` | `ticket < threshold` | §7.5 P2; §8.4 lottery |
+| `:107-110` | threshold `v · (t0 + t1 · v)` | §4.2 (modulo `VRF_order`); §7.5 P2; the integer identity with a canonical residue and a bounded quotient, in multiplication limbs (§2.6 O3) |
+| `:114-116` | `ticket < threshold` | §7.5 P2; §8.4 lottery; radix conversion and a borrow chain (§2.6 O1, O3) |
 | `:119` | `out = aged_ok · winning` | §7.5 P1–P2; §8.4 leader |
 | `:125-155` | inputs and outputs of `proof_of_leadership` | §7.1, §7.2, §7.3 |
 | `:159-176` | `would_win_leadership(…).out = 1` | §7.5 P1, P2 |
@@ -1326,13 +1695,13 @@ the public inputs, witness and outputs of each section. Shared gadgets come firs
 | `:193-197` | IMT leaf | §3.3; §7.4 |
 | `:199-204` | latest nullifier root | §7.4 |
 | `:206-210` | latest set leaf | §7.4 |
-| `:212-219` | latest set leaf under `eligible_latest` | §7.5 P3 |
-| `:224-227` | `low_nf < nf` | §7.5 P4 |
-| `:229-234` | `next_nf = 0` or `nf < next_nf` | §7.5 P5 |
+| `:212-219` | latest set leaf under `eligible_latest` | §7.5 P3; all `D` elements (§2.6 O5) |
+| `:224-227` | `low_nf < nf` | §7.5 P4; canonical elements (§2.6 O1) |
+| `:229-234` | `next_nf = 0` or `nf < next_nf` | §7.5 P5; canonical elements, the zero test on all `D` elements (§2.6 O1, O5) |
 | `:237-244` | entropy contribution | §7.3; §7.4; §5.2 |
 | `:246-251` | reward nonce | §7.4; §5.2 |
 | `:254-260` | reward commitment | §7.3; §7.4 |
-| `:263-266` | `dummy = msg²` | §7.1 (`msg` bound by Fiat–Shamir) |
+| `:263-266` | `dummy = msg²` | §7.1 (`msg` bound by Fiat–Shamir, §2.6 O6) |
 | `pol.circom:6` | public list and instance `proof_of_leadership(40)` | §7, §7.1 |
 
 ### 10.4 `blend/poq.circom`, `ProofOfQuota(20, 20, 40)`
@@ -1340,31 +1709,35 @@ the public inputs, witness and outputs of each section. Shared gadgets come firs
 | Lines | Constraint | Here |
 |---|---|---|
 | `:20-32`, `:212-213` | public inputs, public list and instance | §8, §8.1 |
-| `:35-39` | `dummy_one = K_part_one²`, `dummy_two = K_part_two²` | §8.1 (bound by Fiat–Shamir) |
+| `:35-39` | `dummy_one = K_part_one²`, `dummy_two = K_part_two²` | §8.1 (bound by Fiat–Shamir, at their fixed length, §2.6 O6) |
 | `:41` | output `key_nullifier` | §8.3 |
 | `:44-69` | private inputs | §8.2 |
 | `:72-75` | `selector ∈ {0, 1, 2}` | §8.2 (`role` by type) |
 | `:77-82` | Lagrange selectors `L1`, `L2` | §8.4 Mux |
-| `:84-88` | `pol_sl − first`, `last − pol_sl` `< 2^64` | §8.5 Q1 |
-| `:91-97` | `index < quota(role)`, both `< 2^20` | §8.5 Q2 |
+| `:84-88` | `pol_sl − first`, `last − pol_sl` `< 2^64` | §8.5 Q1: borrow chains on range-checked limbs (§2.6 O1) |
+| `:91-97` | `index < quota(role)`, both `< 2^20` | §8.5 Q2 (§2.6 O1) |
 | `:100-102` | `zk_id` | §8.4 core key |
-| `:105-115` | `zk_id` under `core_root` (with `:109` selectors are bits) | §8.4 registered; §8.5 Q3, Selectors |
+| `:105-115` | `zk_id` under `core_root` (with `:109` selectors are bits) | §8.4 registered; §8.5 Q3, Selectors; all `D` elements (§2.6 O5) |
 | `:118-121` | low leaf selectors are bits | §8.5 Selectors |
 | `:122-132` | aged nullifier root from the low leaf | §8.4 aged nullifier root |
 | `:137-153` | `would_win_leadership` against `pol_eligible_aged` | §8.4 note, aged, lottery; §10.3 |
 | `:156-159` | note nullifier | §8.4 nullifier |
-| `:160-171` | `low_nf < nf`, `next_nf = 0` or `nf < next_nf` | §8.4 unspent at the freeze |
+| `:160-171` | `low_nf < nf`, `next_nf = 0` or `nf < next_nf` | §8.4 unspent at the freeze (§2.6 O1, O5) |
 | `:172-173` | `is_leader = would_win · unspent_at_freeze` | §8.4 leader; §8.5 Q4 |
 | `:176-179` | PoW ticket | §8.4 PoW ticket |
-| `:180-182` | `pow_ticket < pow_blend_difficulty` | §8.4 PoW win; §8.5 Q5 |
+| `:180-182` | `pow_ticket < pow_blend_difficulty` | §8.4 PoW win; §8.5 Q5; radix conversion and a borrow chain (§2.6 O3) |
 | `:185-188` | the selected role's bit is 1 | §8.5 Q3–Q5 |
-| `:191-200` | selection randomness | §8.4 |
-| `:203-208` | key nullifier | §8.3; §8.4 |
+| `:191-200` | selection randomness | §8.4; the zero padding of the Leader `x` constant (§2.6 O4) |
+| `:203-208` | key nullifier | §8.3; §8.4; its padding lanes constant (§2.6 O4) |
 
 Checks that have no circom counterpart: the range checks of `t0`, `t1` and
 `pow_blend_difficulty` below `VRF_order` (§7.5 P0, §8.5 Q0), since `VRF_order` is not
 the circuit field here; the range check of the quotas of the other roles below `p`
 (§8.5 Q0), since a quota is a `u32` natively; and, in a circuit, the range checks of the
 limbs of every 64-bit integer and of every public value (§2.1, §2.5, §6.5, §7.5, §8.5),
-since a value is its limbs here. The canonical decompositions (§2) are the counterpart
-of the circom `Num2Bits_strict` of `SafeFullLessThan`.
+since a value is its limbs here. The canonical decompositions (§2.6 O1) are the
+counterpart of the circom `Num2Bits_strict` of `SafeFullLessThan`. The other obligations
+of §2.6 (O2–O6) have no circom counterpart either: in the circom the BN254 scalar field
+holds every value and sum without wrapping and is the ring of the lottery, a digest is
+one element, `Poseidon2_hash` and `Compression` fix their own lanes, and the verifier
+takes every public signal, outputs included.
