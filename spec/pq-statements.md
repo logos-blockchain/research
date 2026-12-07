@@ -320,10 +320,10 @@ note value `v`:
 
 with `ticket_int` of §2.4 and the comparison of integers in `[0, VRF_order)`. `v = 0`
 gives `threshold = 0`, which no ticket is below. The threshold is an element of
-`Z/VRF_order`, the ring the ticket integer lives in (§2.4), and is not clamped:
-outside the domain of the approximation (`α ≳ 59`, where the integer
-`v · t0 − v² · ⌊t1_constant / S²⌋` is negative) it wraps (§4.4). `VRF_order = p^k` is
-not the order of the circuit field, so a circuit computes it with multi-limb arithmetic
+`Z/VRF_order`, the ring the ticket integer lives in (§2.4), and is not clamped: it
+wraps once the integer `v · t0 − v² · ⌊t1_constant / S²⌋` becomes negative (`α ≳ 59`,
+far outside the approximation's domain `α ≪ 1`; §4.4). `VRF_order = p^k` is not the
+order of the circuit field, so a circuit computes it with multi-limb arithmetic
 (specified with the AIR).
 
 ### 4.3 Error
@@ -356,8 +356,8 @@ order-2 (`α · (−ln(1−f) − ½ ln²(1−f) α)`) approximations of `φ_f(�
 | 100% | 1.70% | -0.01932% |
 
 The integer floors of §4.1–§4.2 add, for `S = 23.5 · 10^9`, a relative error below
-`2^-84` on `t0` and below `2^-44` on the `t1` term (`S / t0_constant`, `S² / t1_constant`), far below
-the approximation error. At `v = S/20` the integer threshold over `VRF_order` is
+`2^-84` on `t0` and below `2^-44` on the `t1` term (`S / t0_constant`,
+`S² / t1_constant`), far below the approximation error. At `v = S/20` the integer threshold over `VRF_order` is
 within a relative `10^-6` of `φ_f(1/20)` in every suite (test).
 
 ### 4.4 Corner case: value above the inferred total stake
@@ -388,12 +388,11 @@ as `file:line`.
 ### 5.1 Types
 
 A digest is `F_p^D` (§1.1). A secret, and the randomness of a nonce, is `F_p^{SE}` with
-`SE = SECRET_LEN` (2 on Goldilocks, 5 on KoalaBear: at least 128 bits), where the
-circom uses one field element. A value or slot is a 64-bit integer, hashed as its limbs
-`limbs(x)` (§2.1), where the circom uses one field element. Every derivation is one
-tagged hash (§1.2) or one compression (§1.4) whose inputs are concatenated in the order
-of the circom inputs; the length of each input is fixed by its type, and the sponge
-binds the total length. A derivation given an input of another length is not defined
+`SE = SECRET_LEN` (2 on Goldilocks, 5 on KoalaBear: at least 128 bits), and a value or
+slot is a 64-bit integer, hashed as its limbs `limbs(x)` (§2.1), where the circom uses
+one field element for each. Every derivation is one tagged hash (§1.2) or one
+compression (§1.4) whose inputs are concatenated in the order of the circom inputs; the
+length of each input is fixed by its type, and the sponge binds the total length. A derivation given an input of another length is not defined
 (the reference implementation panics).
 
 ### 5.2 Derivations
@@ -549,12 +548,13 @@ least pair `(i, j)` in lexicographic order) is reported.
   outputs the difference (`:155`).
 - **Range.** Every value is a 64-bit integer by type, which makes the circom range
   checks implicit. The circom range-checks each output value to 64 bits (`Num2Bits(64)`,
-  `:136-140`) and the input sum (plus 1) to 74 bits (`Num2Bits(74)` inside
-  `SafeLessThan(74)`, `misc/comparator.circom:69-72`), not each input value: it relies
+  `:136-140`), and `SafeLessThan(74)` range-checks both of its operands, the input sum
+  plus 1 and the output sum, to 74 bits (`Num2Bits(74)`,
+  `misc/comparator.circom:69-72`); it does not range-check each input value: it relies
   on the invariant that every commitment under `tx_cm_root` commits to a 64-bit value
-  (here: a value with canonical limbs, §2.1). In a circuit, where a value is its limbs (§2.1), every limb of
-  every output value and of every input value is range-checked to its limb width, so
-  soundness does not depend on that invariant.
+  (here: a value with canonical limbs, §2.1). In a circuit, where a value is its limbs
+  (§2.1), every limb of every output value and of every input value is range-checked to
+  its limb width, so soundness does not depend on that invariant.
 
 *Note (non-normative).* `build_transfer(rng, n_in, n_out)` builds an honest instance: a
 ledger with one note set holding the `n_in` input notes among decoys, inputs active in

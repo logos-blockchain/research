@@ -70,8 +70,9 @@ pub fn lottery_constants<S: Suite>(inferred_total_stake: u64) -> (BigUint, BigUi
 
 /// The threshold `v · (t0 + t1_pub · v) mod VRF_order`. For `t1_pub` from
 /// [`lottery_constants`] this is `(v·t0 − v²·⌊t1_constant/S²⌋) mod VRF_order`:
-/// arithmetic modulo `VRF_order`, so a `v` past the approximation's domain
-/// (where the integer is negative) wraps rather than saturating (spec §4.4).
+/// arithmetic modulo `VRF_order`, so it wraps rather than saturating once the
+/// integer `v·t0 − v²·⌊t1_constant/S²⌋` becomes negative (`α ≳ 59`, far outside
+/// the approximation's domain `α ≪ 1`; spec §4.4).
 pub fn threshold<S: Suite>(value: u64, t0: &BigUint, t1_pub: &BigUint) -> BigUint {
     let v = BigUint::from(value);
     (&v * (t0 + t1_pub * &v)) % vrf_order::<S>()
