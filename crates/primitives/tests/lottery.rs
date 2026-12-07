@@ -8,7 +8,7 @@ use pq_primitives::{
     threshold, vrf_order, wins,
 };
 
-/// `inferred_total_stake` of the logos-lips error analysis (23.5e9, as Cardano).
+/// `inferred_total_stake` of the spec §4.3 error table (23.5e9).
 const STAKE: u64 = 23_500_000_000;
 
 fn hex(s: &str) -> BigUint {
@@ -88,8 +88,8 @@ fn lottery_constants_formula_all_suites() {
     lottery_constants_formula::<KbRpo>();
 }
 
-/// When `⌊t1_constant / S²⌋ = 0`, `t1_pub = VRF_order − 0` is reduced to 0 (the
-/// field element `p − 0 = 0` of the circom circuit).
+/// When `⌊t1_constant / S²⌋ = 0`, `t1_pub = VRF_order − 0` is reduced to 0, its
+/// value in `Z/VRF_order` (`t1_pub = −⌊t1_constant / S²⌋ mod VRF_order`).
 fn t1_pub_reduced<S: Suite>() {
     let (_, t1_pub) = lottery_constants::<S>(u64::MAX);
     assert!(t1_constant::<S>() < BigUint::from(u64::MAX).pow(2));

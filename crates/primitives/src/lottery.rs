@@ -1,6 +1,9 @@
-//! The leadership lottery (spec §4): the order-2 Taylor approximation of
-//! `φ_f(α) = 1 − (1−f)^α`, `f = 1/30`, modulo `VRF_order = p^TICKET_LIMBS`, as
-//! in logos-lips `cryptarchia-proof-of-leadership.md` § "Lottery Approximation".
+//! The leadership lottery (spec §4). A note of value `v` wins a slot with
+//! probability `φ_f(α) = 1 − (1−f)^α`, `α = v / S`, `f = 1/30`. The threshold is
+//! the order-2 Taylor expansion of `φ_f` at 0, scaled by
+//! `VRF_order = p^TICKET_LIMBS` and computed in `Z/VRF_order`, the ring of the
+//! ticket integer. The approximation originates in the logos-lips PoL
+//! specification (`cryptarchia-proof-of-leadership.md`, "Lottery Approximation").
 
 use num_bigint::BigUint;
 use p3_field::PrimeField64;
@@ -67,8 +70,8 @@ pub fn lottery_constants<S: Suite>(inferred_total_stake: u64) -> (BigUint, BigUi
 
 /// The threshold `v · (t0 + t1_pub · v) mod VRF_order`. For `t1_pub` from
 /// [`lottery_constants`] this is `(v·t0 − v²·⌊t1_constant/S²⌋) mod VRF_order`:
-/// a large `v` wraps modulo `VRF_order`, as the circom threshold wraps modulo
-/// `p` (spec §4, corner case).
+/// arithmetic modulo `VRF_order`, so a `v` past the approximation's domain
+/// (where the integer is negative) wraps rather than saturating (spec §4.4).
 pub fn threshold<S: Suite>(value: u64, t0: &BigUint, t1_pub: &BigUint) -> BigUint {
     let v = BigUint::from(value);
     (&v * (t0 + t1_pub * &v)) % vrf_order::<S>()
