@@ -14,7 +14,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use p3_air::symbolic::AirLayout;
 use p3_air::symbolic::get_max_constraint_degree;
 use p3_air::{BaseAir, check_all_constraints};
-use p3_field::{PrimeCharacteristicRing, PrimeField64};
+use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use p3_matrix::Matrix;
 use p3_matrix::dense::RowMajorMatrix;
 use p3_uni_stark::{prove_with_preprocessed, setup_preprocessed, verify_with_preprocessed};
@@ -116,11 +116,12 @@ fn rows_per_permutation() {
 
 /// Changing any single cell of a middle-permutation row makes the constraints
 /// fail: the first row of each round kind after row 0, the last round row,
-/// kb-rpo's concluding row and the output row. Poseidon2 catches every such
-/// cell with its own row's S-box constraints; RPO with its own row's S-box
-/// relation or zero constraints, or (the state of a row after an inverse or
-/// a concluding step) with the transition into the row. `row_swap_fails`
-/// and `tail_swap_fails` exercise the transitions alone.
+/// kb-rpo's concluding row and the output row. A flipped auxiliary (chain)
+/// cell breaks its defining step and the next step that reads it, so this
+/// test does not show that each chain step is constrained: a single dropped
+/// step would still be caught by the next one. `adversarial_chain` checks
+/// every chain step alone, `row_swap_fails` and `tail_swap_fails` the
+/// transitions alone.
 fn single_cell_flip_fails<S: AirSuite>() {
     let n = 3;
     let air = PermutationAir::<S>::new(n);
@@ -458,6 +459,11 @@ macro_rules! suite_tests {
             }
 
             #[test]
+            fn adversarial_chain() {
+                super::adversarial_chain::<S>();
+            }
+
+            #[test]
             fn initial_layer() {
                 super::initial_layer::<S>();
             }
@@ -580,6 +586,206 @@ fn inverse_sbox_root_unique_kb_rpo() {
     inverse_sbox_root_unique::<KbRpo>();
 }
 
+/// The checks of the S-box steps of lane 0 of a row whose state is `state`
+/// and whose next state is `next`, given that lane's auxiliary cells, in the
+/// order of the AIR's constraints (module documentation of `permutation.rs`):
+/// - Poseidon2, `u = s + c`: `α = 3`: `[y = u³]`; `α = 7`: `[x3 = u³, y = x3²·u]`.
+/// - RPO, `u = M·s + c`, `(v, w) = (u, next)` forward, `(next, u)` inverse:
+///   `α = 3`: `[p₂ = v², w = p₂·v]`; `α = 7`:
+///   `[p₂ = v², p₃ = p₂·v, p₆ = p₃², w = p₆·v]`.
+fn chain_steps<S: AirSuite>(
+    round: usize,
+    state: &[S::F],
+    next: &[S::F],
+    cells: &[S::F],
+) -> Vec<bool> {
+    let c = S::round_constants(round);
+    if !is_rpo::<S>() {
+        let u = state[0] + c[0];
+        return match S::ALPHA {
+            3 => vec![cells[0] == u.cube()],
+            _ => vec![cells[0] == u.cube(), cells[1] == cells[0].square() * u],
+        };
+    }
+    let u = rpo_u::<S>(round, state);
+    let (v, w) = match S::ROUND_KINDS[round] {
+        RoundKind::RpoForward => (u, next[0]),
+        _ => (next[0], u),
+    };
+    match S::ALPHA {
+        3 => vec![cells[0] == v.square(), w == cells[0] * v],
+        _ => vec![
+            cells[0] == v.square(),
+            cells[1] == cells[0] * v,
+            cells[2] == cells[1].square(),
+            w == cells[2] * v,
+        ],
+    }
+}
+
+/// Lane 0 of RPO's `u = M·s + c` for round `round`.
+fn rpo_u<S: AirSuite>(round: usize, state: &[S::F]) -> S::F {
+    let mut u = state.to_vec();
+    S::linear_layer(RoundKind::RpoForward, &mut u);
+    u[0] + S::round_constants(round)[0]
+}
+
+/// A malicious prover's lane 0 of round `round`, which breaks S-box step `j`
+/// only: the lane's auxiliary cells and the next state, chosen so that every
+/// other step and the round's linear part hold. Cells before the broken step
+/// are honest; a free cell (the honest value + 1) is picked and the rest,
+/// including the next state, solved from it.
+fn forged_round<S: AirSuite>(round: usize, j: usize, state: &[S::F]) -> (Vec<S::F>, Vec<S::F>) {
+    let one = S::F::ONE;
+    let mut next = state.to_vec();
+    PermutationAir::<S>::next_state(round, &mut next);
+    let y = next[0];
+    if !is_rpo::<S>() {
+        // Poseidon2: y₀ is forged, then the next state is the round's linear
+        // layer of (y₀, …) exactly as the AIR's transition reads it.
+        let c = S::round_constants(round);
+        let u: Vec<S::F> = state.iter().zip(c).map(|(&s, &c)| s + c).collect();
+        let cells = match (S::ALPHA, j) {
+            (3, _) => vec![u[0].cube() + one],
+            (_, 0) => {
+                let x3 = u[0].cube() + one;
+                vec![x3, x3.square() * u[0]]
+            }
+            _ => {
+                let x3 = u[0].cube();
+                vec![x3, x3.square() * u[0] + one]
+            }
+        };
+        let kind = S::ROUND_KINDS[round];
+        let mut image: Vec<S::F> = match kind {
+            RoundKind::Full => u.iter().map(|&u| u.exp_u64(S::ALPHA)).collect(),
+            _ => u.clone(),
+        };
+        image[0] = *cells.last().expect("a y cell");
+        S::linear_layer(kind, &mut image);
+        return (cells, image);
+    }
+    let u = rpo_u::<S>(round, state);
+    let chain = |v: S::F| match S::ALPHA {
+        3 => vec![v.square()],
+        _ => vec![v.square(), v.cube(), v.cube().square()],
+    };
+    let last = chain(one).len();
+    let (cells, forged) = match S::ROUND_KINDS[round] {
+        // v = u is fixed; the next state w is free: the cells from step j on
+        // follow from the free cell j, and w = last·u.
+        RoundKind::RpoForward => {
+            if j == last {
+                (chain(u), y + one)
+            } else {
+                let mut cells = chain(u);
+                cells[j] += one;
+                for i in j + 1..last {
+                    cells[i] = if i == 1 {
+                        cells[0] * u
+                    } else {
+                        cells[1].square()
+                    };
+                }
+                let w = cells[last - 1] * u;
+                (cells, w)
+            }
+        }
+        // w = u is fixed; the next state v is free and solved from the last
+        // cell, v = u / last; the cells after the free one follow from it
+        // without v (p₆ = p₃²), those before it from v.
+        _ => match (S::ALPHA, j) {
+            (3, 0) => {
+                let p2 = y.square() + one;
+                (vec![p2], u * p2.inverse())
+            }
+            (3, _) => {
+                let v = y + one;
+                (chain(v), v)
+            }
+            (_, 0 | 1) => {
+                let p3 = y.cube() + one;
+                let p6 = p3.square();
+                let v = u * p6.inverse();
+                let p2 = if j == 0 { p3 * v.inverse() } else { v.square() };
+                (vec![p2, p3, p6], v)
+            }
+            (_, 2) => {
+                let p6 = y.cube().square() + one;
+                let v = u * p6.inverse();
+                (vec![v.square(), v.cube(), p6], v)
+            }
+            _ => {
+                let v = y + one;
+                (chain(v), v)
+            }
+        },
+    };
+    next[0] = forged;
+    (cells, next)
+}
+
+/// Every S-box step of every round kind is constrained on its own (review
+/// focus 3, and Task 2's decomposition): for every round of the middle
+/// permutation and every step `j`, lane 0 is forged by [`forged_round`] so
+/// that step `j` alone fails — the rest of the permutation recomputed
+/// honestly from the forged next state — and the AIR rejects at that row and
+/// nowhere else. A dropped step would accept a forged round output.
+fn adversarial_chain<S: AirSuite>() {
+    let n = 3;
+    let air = PermutationAir::<S>::new(n);
+    let inputs = random_inputs::<S>(n, 51);
+    let rpp = PermutationAir::<S>::rows_per_permutation();
+    let (w, lanes) = (PermutationAir::<S>::main_width(), S::WIDTH);
+    let states = PermutationAir::<S>::row_states(&inputs[1]);
+    let aux = PermutationAir::<S>::sbox_columns_per_lane();
+    let steps = aux + usize::from(is_rpo::<S>());
+    for round in 0..S::ROUND_KINDS.len() {
+        for j in 0..steps {
+            let (cells, next) = forged_round::<S>(round, j, &states[round]);
+            assert_eq!(cells.len(), aux);
+            let holds = chain_steps::<S>(round, &states[round], &next, &cells);
+            let expected: Vec<bool> = (0..steps).map(|i| i != j).collect();
+            assert_eq!(
+                holds,
+                expected,
+                "{} round {round}: forgery breaks step {j} only",
+                S::NAME
+            );
+            assert_ne!(
+                next,
+                states[round + 1],
+                "{} round {round}: a forged output",
+                S::NAME
+            );
+
+            let mut st = states.clone();
+            st[round + 1] = next;
+            for k in round + 1..rpp - 1 {
+                let mut next = st[k].clone();
+                PermutationAir::<S>::next_state(k, &mut next);
+                st[k + 1] = next;
+            }
+            let mut trace = air.generate_trace(&inputs);
+            PermutationAir::<S>::fill_rows_from_states(
+                &mut trace.values[rpp * w..2 * rpp * w],
+                &st,
+            );
+            let row = rpp + round;
+            for (k, &cell) in cells.iter().enumerate() {
+                trace.values[row * w + lanes + k * lanes] = cell;
+            }
+            assert_eq!(
+                failing_rows(&air, &trace),
+                BTreeSet::from([row]),
+                "{}: round {round} ({:?}), S-box step {j} broken alone",
+                S::NAME,
+                S::ROUND_KINDS[round]
+            );
+        }
+    }
+}
+
 #[test]
 #[should_panic(expected = "at least one permutation")]
 fn no_permutation_rejected() {
@@ -624,9 +830,18 @@ fn cross_suite_trace_rejected<A: AirSuite, B: AirSuite>() {
         );
     } else {
         let check = catch_unwind(AssertUnwindSafe(|| satisfied(&air_b, &trace)));
+        let message = match &check {
+            Ok(accepted) => format!("no panic (accepted: {accepted})"),
+            Err(payload) => payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default(),
+        };
         assert!(
-            !matches!(check, Ok(true)),
-            "{} trace (width {}) accepted by a {} instance (width {})",
+            message.contains("permutation columns"),
+            "{} trace (width {}) on a {} instance (width {}): expected the width \
+             assertion of eval_rows, got: {message}",
             A::NAME,
             trace.width(),
             B::NAME,
