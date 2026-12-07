@@ -203,3 +203,58 @@ With `k = TICKET_LIMBS` (2 for Goldilocks, 4 for KoalaBear, §1.1):
 It is a bijection from `F_p^k` onto `[0, VRF_order)`, so a uniform digest gives a
 uniform ticket in `[0, VRF_order)`. The lottery threshold modulo `VRF_order` is defined
 with the lottery.
+
+## 3. Trees
+
+Reference implementation: `crates/primitives/src/merkle.rs`. Every tree is a binary
+Merkle tree of `2^depth` leaves; leaves and nodes are digests (`F_p^D`), and a node is
+`compress(left, right)` (§1.4). The depth is fixed per tree by the statements: 40,
+except the PoQ core-key tree (20).
+
+### 3.1 Paths
+
+A Merkle path of a leaf is `(nodes, selectors)`, both of length `depth`. As in the
+circom `compute_merkle_root`: `nodes` is "the Merkle path, from the leaf level up to the
+root", and `selectors` is "the leaf's indice in little endian bits, from the leaf level
+up: 1 when the complementary node is on the left". So `nodes[i]` is the sibling at
+level `i` (level 0 = leaves) and `selectors[i]` is bit `i` of the leaf index.
+
+`path_root(leaf, path)`: `acc_0 = leaf`; for `i = 0, …, depth − 1`,
+`acc_{i+1} = compress(nodes[i], acc_i)` if `selectors[i] = 1`, else
+`compress(acc_i, nodes[i])`. The root is `acc_depth`. A path is valid for root `r` if
+`path_root(leaf, path) = r`. In a circuit every selector is checked to be a bit.
+
+### 3.2 Empty leaves
+
+A leaf that was never set is the zero digest `0^D`. The root of an empty subtree of
+height `h` is `E_h`: `E_0 = 0^D`, `E_{h+1} = compress(E_h, E_h)`; the empty tree of
+depth `d` has root `E_d`. An implementation stores only the set leaves and their
+ancestors (`SparseTree`).
+
+### 3.3 Nullifier indexed Merkle tree
+
+The nullifier set is an indexed Merkle tree, as the Mantle "Nullifier Indexed Merkle
+Tree" (logos-lips, bedrock-mantle). Each used leaf position holds a pair
+`(nf, next)` of digests, and the tree leaf is
+
+    imt_leaf(nf, next) = hash(NULLIFIER_IMT_LEAF_V1, nf ‖ next)
+
+(§1.2, input length `2D`). Unused positions hold the zero digest (§3.2), not
+`imt_leaf(0, 0)`. Nullifiers are ordered by the digest order (§2.3).
+
+- **Sentinel.** Leaf 0 is `(0^D, next)`, with `next = 0^D` while the tree is empty.
+  The zero digest is the least digest and counts as present, so it cannot be inserted.
+- **`next`.** `next` is the least inserted nullifier greater than `nf`, or `0^D` if
+  there is none: `next = 0^D` means "none greater".
+- **Order of the leaves.** Leaves are in insertion order: the `j`-th inserted nullifier
+  is at index `j` (the sentinel is index 0). The sorted order is the linked list
+  sentinel → `next` → … → `0^D`.
+- **Low leaf.** For `nf` not in the tree, the low leaf is the leaf `(low_nf, next)`
+  with the greatest `low_nf < nf`; then `next = 0^D` or `nf < next`. The sentinel is the
+  low leaf of every `nf` smaller than all inserted nullifiers. Non-membership of `nf`
+  is proven by a valid path of `imt_leaf(low_nf, next)` with `low_nf < nf` and
+  (`next = 0^D` or `nf < next`), as in the circom `pol_lib` check.
+- **Insertion** of `nf`: fails with `AlreadyPresent` if `nf` is in the tree (`0^D`
+  included); fails with `Full` if all `2^depth` positions are used. Otherwise, with
+  `(low_nf, old_next)` the low leaf of `nf`: the low leaf becomes `(low_nf, nf)` and
+  `(nf, old_next)` is appended at the next free index.
