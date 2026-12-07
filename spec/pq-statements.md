@@ -357,8 +357,9 @@ order-2 (`α · (−ln(1−f) − ½ ln²(1−f) α)`) approximations of `φ_f(�
 
 The integer floors of §4.1–§4.2 add, for `S = 23.5 · 10^9`, a relative error below
 `2^-84` on `t0` and below `2^-44` on the `t1` term (`S / t0_constant`,
-`S² / t1_constant`), far below the approximation error. At `v = S/20` the integer threshold over `VRF_order` is
-within a relative `10^-6` of `φ_f(1/20)` in every suite (test).
+`S² / t1_constant`), far below the approximation error. At `v = S/20` the integer
+threshold over `VRF_order` is within a relative `10^-6` of `φ_f(1/20)` in every suite
+(test).
 
 ### 4.4 Corner case: value above the inferred total stake
 
@@ -392,8 +393,9 @@ A digest is `F_p^D` (§1.1). A secret, and the randomness of a nonce, is `F_p^{S
 slot is a 64-bit integer, hashed as its limbs `limbs(x)` (§2.1), where the circom uses
 one field element for each. Every derivation is one tagged hash (§1.2) or one
 compression (§1.4) whose inputs are concatenated in the order of the circom inputs; the
-length of each input is fixed by its type, and the sponge binds the total length. A derivation given an input of another length is not defined
-(the reference implementation panics).
+length of each input is fixed by its type, and the sponge binds the total length. A
+derivation given an input of another length is not defined (the reference implementation
+panics).
 
 ### 5.2 Derivations
 
