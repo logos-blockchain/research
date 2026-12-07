@@ -270,36 +270,35 @@ Tree" (logos-lips, bedrock-mantle). Each used leaf position holds a pair
 ## 4. Lottery
 
 Reference implementation: `crates/primitives/src/lottery.rs`; constants:
-`scripts/lottery_constants.py`. Source: logos-lips `master`,
-`docs/blockchain/raw/cryptarchia-proof-of-leadership.md`, § "Lottery Approximation"
-and its "Error Analysis" and "Corner Case" subsections. Only `VRF_order` changes: BN254
-`p` there, `p^k` here (§2.4).
+`scripts/lottery_constants.py`.
 
 A note of value `v` (a 64-bit integer) wins a slot with probability
 `φ_f(α) = 1 − (1−f)^α`, `α = v / S`, where `f = 1/30` and `S = inferred_total_stake`
-(a positive 64-bit integer). The circuit uses the order-2 Taylor expansion at 0:
+(a positive 64-bit integer). Since `φ_f(α) = 1 − e^{α·ln(1−f)}`, its order-2 Taylor
+expansion at `α = 0` is
 
     φ_f(α) ≈ α · (−ln(1−f) − ½ · ln²(1−f) · α)
 
-scaled by `VRF_order` and compared with the ticket integer.
+The statement scales it by `VRF_order = p^k` of the suite's field (§2.4) and compares it
+with the ticket integer, which is uniform in `[0, VRF_order)`: a ticket below
+`VRF_order · φ_f(α)` wins with probability `≈ φ_f(α)`.
 
 ### 4.1 Constants
 
     t0_constant = ⌊−VRF_order · ln(1−f)⌋
     t1_constant = ⌊VRF_order · ln²(1−f) / 2⌋
 
-computed with 512-bit reals (mpmath, as the sage code of the source), `f = 1/30`.
-Output of `python3 scripts/lottery_constants.py`:
+computed with 512-bit reals (mpmath), `f = 1/30`. Output of
+`python3 scripts/lottery_constants.py`:
 
 | Field | `VRF_order` | `t0_constant` | `t1_constant` |
 |---|---|---|---|
 | Goldilocks | `p^2 = 0xfffffffe00000002fffffffe00000001` | `0x8adc5a7a9b3f6d61d4b54a3f6fec7b5` | `0x25a9279c345d22a12c3cc8bce04928` |
 | KoalaBear | `p^4 = 0xf817e017d05fc017a060001fc000001` | `0x86926b01ae8c9d021bed293c776e28` | `0x247f6189ae44740e560e6bd398c8d` |
-| BN254 (check) | `p = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001` | `0x1a3fb997fd5838f2a1585ee090a95c88129ab25cc4d2e2d28f1a95f81d85465` | `0x71e790b4199113a9a00298d823c5716ddac764a110a45fe3b770bbb3e8a57` |
 
-The BN254 row equals the constants of the source, and the Goldilocks and KoalaBear rows
-equal the constants pinned in `crates/primitives/src/lottery.rs`; the script asserts
-both. The constants depend on the field only, so both suites of a field share them.
+The script asserts that both rows equal the constants pinned in
+`crates/primitives/src/lottery.rs`. The constants depend on the field only, so both
+suites of a field share them.
 
 ### 4.2 Public constants, threshold, win
 
@@ -308,20 +307,22 @@ For a given `S > 0`, computed outside the circuit with exact integers:
     t0     = ⌊t0_constant / S⌋
     t1_pub = (VRF_order − ⌊t1_constant / S²⌋) mod VRF_order
 
-`t1_pub` is `−⌊t1_constant / S²⌋` modulo `VRF_order`, as `t1 = p − ⌊t1_constant / S²⌋`
-in the source. The reduction matters only when `⌊t1_constant / S²⌋ = 0`, i.e.
-`S² > t1_constant` (`S > 2^58.6` on Goldilocks, `S > 2^56.6` on KoalaBear); then
-`t1_pub = 0`, as the field element `p − 0 = 0` of the circom circuit. Both constants
-are in `[0, VRF_order)`. `t0` and `t1_pub` are public inputs of the PoL statement. For
-the note value `v`:
+`t1_pub` is `−⌊t1_constant / S²⌋` in `Z/VRF_order`, so that the threshold below needs
+only additions and multiplications. The reduction matters only when
+`⌊t1_constant / S²⌋ = 0`, i.e. `S² > t1_constant` (`S > 2^58.6` on Goldilocks,
+`S > 2^56.6` on KoalaBear); then `t1_pub = 0`. Both constants are in
+`[0, VRF_order)`. `t0` and `t1_pub` are public inputs of the PoL statement. For the
+note value `v`:
 
     threshold = v · (t0 + t1_pub · v) mod VRF_order
               = (v · t0 − v² · ⌊t1_constant / S²⌋) mod VRF_order
     wins      ⇔ ticket_int(ticket) < threshold
 
 with `ticket_int` of §2.4 and the comparison of integers in `[0, VRF_order)`. `v = 0`
-gives `threshold = 0`, which no ticket is below. The threshold is computed modulo
-`VRF_order`, exactly as the circom circuit computes it modulo `p`. `VRF_order = p^k` is
+gives `threshold = 0`, which no ticket is below. The threshold is an element of
+`Z/VRF_order`, the ring the ticket integer lives in (§2.4), and is not clamped:
+outside the domain of the approximation (`α ≳ 59`, where the integer
+`v · t0 − v² · ⌊t1_constant / S²⌋` is negative) it wraps (§4.4). `VRF_order = p^k` is
 not the order of the circuit field, so a circuit computes it with multi-limb arithmetic
 (specified with the AIR).
 
@@ -354,10 +355,8 @@ order-2 (`α · (−ln(1−f) − ½ ln²(1−f) α)`) approximations of `φ_f(�
 | 95% | 1.62% | -0.01743% |
 | 100% | 1.70% | -0.01932% |
 
-The table of the source is this table for `f = 1/20`, not `1/30` (its 95 % order-2 entry
-reads −0.0406 % where `f = 1/20` gives −0.0401 %); the script prints both. The integer
-floors of §4.1–§4.2 add, for `S = 23.5 · 10^9`, a relative error below `2^-84` on `t0`
-and below `2^-44` on the `t1` term (`S / t0_constant`, `S² / t1_constant`), far below
+The integer floors of §4.1–§4.2 add, for `S = 23.5 · 10^9`, a relative error below
+`2^-84` on `t0` and below `2^-44` on the `t1` term (`S / t0_constant`, `S² / t1_constant`), far below
 the approximation error. At `v = S/20` the integer threshold over `VRF_order` is
 within a relative `10^-6` of `φ_f(1/20)` in every suite (test).
 
@@ -371,12 +370,13 @@ deficit. Only just past the zero is the wrapped threshold close to `VRF_order`, 
 the note wins nearly every slot: the win probability (threshold over `VRF_order`) is
 ≈ 0.965 at `v = 60 · S`, 0.78 at `65 · S` and 0.56 at `70 · S`. Further out the deficit
 keeps growing and the threshold keeps wrapping, so the win probability oscillates
-between 0 and 1 with `v/S`. This is the circom behaviour with `p` replaced by
-`VRF_order`, kept deliberately: the source (`master`) analyses the regime (chain halt
-and partial restart, mass unstaking, early bootstrap, estimation failure), finds that
-large notes winning aggressively helps liveness until `S` catches up, and concludes
-that no circuit-level mitigation is needed. The reference implementation computes the
-wrap exactly (no panic, no saturation), for every `v < 2^64`.
+between 0 and 1 with `v/S`. No mitigation is applied: the PoL specification
+(logos-lips `master`, `docs/blockchain/raw/cryptarchia-proof-of-leadership.md`,
+§ "Lottery Approximation", "Corner Case") analyses this regime (chain halt and partial
+restart, mass unstaking, early bootstrap, estimation failure), finds that large notes
+winning aggressively helps liveness until `S` catches up, and concludes that no
+circuit-level mitigation is needed. The reference implementation computes the wrap
+exactly (no panic, no saturation), for every `v < 2^64`.
 
 ## 5. Notes
 
@@ -389,7 +389,7 @@ as `file:line`.
 
 A digest is `F_p^D` (§1.1). A secret, and the randomness of a nonce, is `F_p^{SE}` with
 `SE = SECRET_LEN` (2 on Goldilocks, 5 on KoalaBear: at least 128 bits), where the
-circom uses one BN254 element. A value or slot is a 64-bit integer, hashed as its limbs
+circom uses one field element. A value or slot is a 64-bit integer, hashed as its limbs
 `limbs(x)` (§2.1), where the circom uses one field element. Every derivation is one
 tagged hash (§1.2) or one compression (§1.4) whose inputs are concatenated in the order
 of the circom inputs; the length of each input is fixed by its type, and the sponge
