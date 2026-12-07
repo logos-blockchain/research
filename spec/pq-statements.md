@@ -1982,7 +1982,11 @@ secure source (the OS entropy, or a CSPRNG seeded from it).
   wallet (for example 4), or the root of the latest immutable block if that is
   shallower, and should not spend a note younger than that root: a younger root would
   reveal when the note was created (logos-lips `wallet-technical-standard.md` § "Note
-  Tracking").
+  Tracking"). The exception is a note created earlier in the same Mantle Transaction
+  (e.g. by a proof-of-work claim followed by the transfer that spends its note): it is
+  spent at once, since the proof is against that same root extended with the
+  commitment buffer of the note set (`bedrock-mantle.md` § "Validation"), which names
+  no younger root.
 - **Ledger-created notes** (a reward or a service note: logos-lips `bedrock-mantle.md`
   § "Note Commitment and Nullifier") take a nonce derived from the public identifier of
   the Operation that creates them and their output number, so their commitments hide
