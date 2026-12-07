@@ -134,7 +134,7 @@ pub fn check_transfer<S: Suite>(
     let derived: [_; MAX_INPUTS] = std::array::from_fn(|i| {
         let input = &w.inputs[i];
         let nf_key = nullifier_key::<S>(&input.spending_sk);
-        let pk = public_key::<S>(&nf_key.0);
+        let pk = public_key::<S>(&nf_key);
         let cm = note_commitment::<S>(input.value, &input.nonce, &pk, &input.stake_pk);
         let nf = note_nullifier::<S>(&cm, &nf_key);
         let root = path_root::<S>(&cm, &input.path);
@@ -227,7 +227,7 @@ pub fn build_transfer<S: Suite>(
     let mut indices = Vec::with_capacity(n_in);
     for input in &inputs[..n_in] {
         ledger.append_note(set, random_digest::<S>(rng));
-        let pk = public_key::<S>(&nullifier_key::<S>(&input.spending_sk).0);
+        let pk = public_key::<S>(&nullifier_key::<S>(&input.spending_sk));
         let cm = note_commitment::<S>(input.value, &input.nonce, &pk, &input.stake_pk);
         indices.push(ledger.append_note(set, cm));
     }

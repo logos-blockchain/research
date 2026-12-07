@@ -42,10 +42,10 @@ fn set_index<S: Suite>(w: &Witness<S>) -> usize {
 
 /// Commitment and nullifier of the note of `w`.
 fn note<S: Suite>(w: &Witness<S>) -> (Digest<S::F>, Digest<S::F>) {
-    let pk = public_key::<S>(&w.nf_sk);
+    let pk = public_key::<S>(&w.nf_key);
     let stake_pk = public_key::<S>(&w.staking_sk);
     let cm = note_commitment::<S>(w.value, &w.nonce, &pk, &stake_pk);
-    let nf = note_nullifier::<S>(&cm, &Digest::new::<S>(w.nf_sk.clone()));
+    let nf = note_nullifier::<S>(&cm, &w.nf_key);
     (cm, nf)
 }
 
@@ -139,7 +139,7 @@ fn honest_pol_passes<S: Suite>() {
         assert_eq!(w.set_selectors.len(), DEPTH);
         assert_eq!(w.set_aged_path.len(), DEPTH);
         assert_eq!(w.set_latest_path.len(), DEPTH);
-        assert_eq!(w.nf_sk.len(), S::DIGEST_LEN);
+        assert_eq!(w.nf_key.len(), S::SECRET_LEN);
 
         // The latest state is the returned ledger, with several sets.
         let set = set_index::<S>(&w);
@@ -481,10 +481,10 @@ fn short_set_latest_path_panics() {
 }
 
 #[test]
-#[should_panic(expected = "check_pol: nf_sk must have DIGEST_LEN elements")]
-fn secret_length_nf_sk_panics() {
+#[should_panic(expected = "public_key: sk must have SECRET_LEN elements")]
+fn digest_length_nf_key_panics() {
     let (_, p, mut w) = build::<GlP2>();
-    w.nf_sk.truncate(GlP2::SECRET_LEN);
+    w.nf_key = vec![p3_goldilocks::Goldilocks::ONE; GlP2::DIGEST_LEN];
     let _ = check_pol::<GlP2>(&p, &w);
 }
 
@@ -505,13 +505,5 @@ fn short_reward_randomness_panics_before_violations() {
     let (_, mut p, mut w) = build::<GlP2>();
     p.t1 = vrf_order::<GlP2>();
     w.reward_randomness.pop();
-    let _ = check_pol::<GlP2>(&p, &w);
-}
-
-#[test]
-#[should_panic(expected = "lottery_ticket: staking_sk must have SECRET_LEN elements")]
-fn digest_length_staking_sk_panics() {
-    let (_, p, mut w) = build::<GlP2>();
-    w.staking_sk = vec![p3_goldilocks::Goldilocks::ONE; GlP2::DIGEST_LEN];
     let _ = check_pol::<GlP2>(&p, &w);
 }

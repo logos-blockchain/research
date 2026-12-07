@@ -54,7 +54,7 @@ fn recompute<S: Suite>(p: &Public<S>, w: &Witness<S>) -> TransferOutputs<S::F> {
     let nullifiers: [Digest<S::F>; MAX_INPUTS] = std::array::from_fn(|i| {
         let input = &w.inputs[i];
         let nf_key = nullifier_key::<S>(&input.spending_sk);
-        let pk = public_key::<S>(&nf_key.0);
+        let pk = public_key::<S>(&nf_key);
         let cm = note_commitment::<S>(input.value, &input.nonce, &pk, &input.stake_pk);
         if p.inputs_active[i] {
             assert_eq!(path_root::<S>(&cm, &input.path), p.tx_cm_root);

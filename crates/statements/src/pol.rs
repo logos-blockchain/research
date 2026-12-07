@@ -50,10 +50,11 @@ pub struct PolPublic<F> {
 /// Private witness.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PolWitness<F> {
-    /// The nullifier key of the note (`DIGEST_LEN` elements), from which its
-    /// public key derives.
-    pub nf_sk: Vec<F>,
-    /// The staking secret key of the note (`SECRET_LEN` elements).
+    /// The nullifier key of the note (`SECRET_LEN` elements; circom
+    /// `nf_sk`), from which its public key and its nullifier derive.
+    pub nf_key: Vec<F>,
+    /// The staking secret key of the note (`SECRET_LEN` elements); the wallet
+    /// default is `staking_sk = nf_key` (cold staking, `stake_pk = pk`).
     pub staking_sk: Vec<F>,
     pub value: u64,
     pub nonce: Digest<F>,
@@ -76,7 +77,8 @@ pub struct PolWitness<F> {
     pub cm_root_latest: Digest<F>,
     /// Nodes of the path of the set leaf to `eligible_latest`.
     pub set_latest_path: Vec<Digest<F>>,
-    /// Public key of the leader reward note, unrelated to the winning note.
+    /// Public key and staking key of the leader reward note, free of the
+    /// winning note.
     pub reward_public_key: Digest<F>,
     /// Randomness of the reward nonce (`SECRET_LEN` elements).
     pub reward_randomness: Vec<F>,
@@ -127,7 +129,7 @@ impl std::error::Error for PolViolation {}
 /// witness: the nullifier root of its set in the aged state, and the path of
 /// the set leaf (with the set selectors) to `eligible_aged`.
 pub(crate) struct AgedNote<'a, F> {
-    pub nf_key: &'a Digest<F>,
+    pub nf_key: &'a [F],
     pub staking_sk: &'a [F],
     pub value: u64,
     pub nonce: &'a Digest<F>,
@@ -158,7 +160,7 @@ pub(crate) fn would_win_leadership<S: Suite>(
     note: &AgedNote<'_, S::F>,
 ) -> WouldWin<S::F> {
     // The note (:56-71): its public key from the nullifier key.
-    let pk = public_key::<S>(&note.nf_key.0);
+    let pk = public_key::<S>(note.nf_key);
     let stake_pk = public_key::<S>(note.staking_sk);
     let cm = note_commitment::<S>(note.value, note.nonce, &pk, &stake_pk);
     // Aged membership (:76-95).
@@ -199,11 +201,6 @@ pub fn check_pol<S: Suite>(
             && w.set_latest_path.len() == DEPTH,
         "check_pol: paths must have DEPTH levels"
     );
-    assert_eq!(
-        w.nf_sk.len(),
-        S::DIGEST_LEN,
-        "check_pol: nf_sk must have DIGEST_LEN elements"
-    );
     let set_path = |nodes: &[Digest<S::F>]| MerklePath {
         nodes: nodes.to_vec(),
         selectors: w.set_selectors.clone(),
@@ -212,7 +209,6 @@ pub fn check_pol<S: Suite>(
     // Every derivation first, as in the circuit, so that a witness of another
     // shape panics whatever the violation.
     // The note, its aged membership and its ticket (:56-119).
-    let nf_key = Digest(w.nf_sk.clone());
     let set_aged_path = set_path(&w.set_aged_path);
     let would_win = would_win_leadership::<S>(
         p.slot,
@@ -221,7 +217,7 @@ pub fn check_pol<S: Suite>(
         &p.t1,
         &p.eligible_aged,
         &AgedNote {
-            nf_key: &nf_key,
+            nf_key: &w.nf_key,
             staking_sk: &w.staking_sk,
             value: w.value,
             nonce: &w.nonce,
@@ -233,7 +229,7 @@ pub fn check_pol<S: Suite>(
     let cm = would_win.cm;
     // Nullifier (:180-182) and latest membership of the low leaf (:193-218),
     // with the same set selectors as the aged path.
-    let nf = note_nullifier::<S>(&cm, &nf_key);
+    let nf = note_nullifier::<S>(&cm, &w.nf_key);
     let low_leaf = imt_leaf::<S>(&w.low_leaf_nf, &w.low_leaf_next_nf);
     let nf_root_latest = path_root::<S>(&low_leaf, &w.low_leaf_path);
     let latest_leaf = eligible_leaf::<S>(&w.cm_root_latest, &nf_root_latest);
@@ -286,7 +282,7 @@ const NUM_SETS: usize = 3;
 
 /// A note that wins its lottery, with the lottery: see [`build_pol`].
 pub(crate) struct WinningNote<F> {
-    pub nf_key: Digest<F>,
+    pub nf_key: Vec<F>,
     pub staking_sk: Vec<F>,
     pub value: u64,
     pub nonce: Digest<F>,
@@ -307,7 +303,7 @@ pub(crate) fn winning_note<S: Suite>(rng: &mut impl Rng) -> WinningNote<S::F> {
     let (t0, t1) = lottery_constants::<S>(value / 4);
     let epoch_nonce = random_digest::<S>(rng);
     let slot: u64 = rng.random();
-    let pk = public_key::<S>(&nf_key.0);
+    let pk = public_key::<S>(&nf_key);
     let stake_pk = public_key::<S>(&staking_sk);
     loop {
         let nonce = random_digest::<S>(rng);
@@ -365,7 +361,7 @@ pub(crate) fn aged_ledger<S: Suite>(
 /// nullifiers are random digests.
 pub fn build_pol<S: Suite>(rng: &mut impl Rng) -> (Ledger<S>, PolPublic<S::F>, PolWitness<S::F>) {
     let WinningNote {
-        nf_key: nf_sk,
+        nf_key,
         staking_sk,
         value,
         nonce,
@@ -385,7 +381,7 @@ pub fn build_pol<S: Suite>(rng: &mut impl Rng) -> (Ledger<S>, PolPublic<S::F>, P
             .expect("a random nullifier is fresh");
     }
 
-    let nf = note_nullifier::<S>(&cm, &nf_sk);
+    let nf = note_nullifier::<S>(&cm, &nf_key);
     let low = ledger.low_leaf(set, &nf).expect("the note is unspent");
     let aged_set_path = aged.set_path(set);
     let latest_set_path = ledger.set_path(set);
@@ -404,7 +400,7 @@ pub fn build_pol<S: Suite>(rng: &mut impl Rng) -> (Ledger<S>, PolPublic<S::F>, P
         reward_value: rng.random(),
     };
     let witness = PolWitness {
-        nf_sk: nf_sk.0,
+        nf_key,
         staking_sk,
         value,
         nonce,

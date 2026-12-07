@@ -35,21 +35,21 @@ fn limbs<S: Suite>(x: u64) -> Vec<S::F> {
     Limbs::<S::F>::from_u64(x).0
 }
 
-/// Nullifier key of a spending secret key: `hash(NF_KDF_V1, spending_sk)`.
-pub fn nullifier_key<S: Suite>(spending_sk: &[S::F]) -> D<S> {
+/// Nullifier key of a spending secret key: the first `SECRET_LEN` elements of
+/// `hash(NF_KDF_V1, spending_sk)`. A key, as `spending_sk` and `staking_sk`,
+/// so that `staking_sk = nf_key` (and `stake_pk = pk`) is possible.
+pub fn nullifier_key<S: Suite>(spending_sk: &[S::F]) -> Vec<S::F> {
     let sk = secret::<S>("nullifier_key", "spending_sk", spending_sk);
-    S::hash(Dst::NfKdfV1, sk)
+    let mut nf_key = S::hash(Dst::NfKdfV1, sk).0;
+    nf_key.truncate(S::SECRET_LEN);
+    nf_key
 }
 
-/// Public key: `hash(KDF, sk)`. `sk` is a secret (`SECRET_LEN`: staking and
-/// core keys) or a nullifier key (`DIGEST_LEN`: the note public key, derived
-/// from the nullifier key as in the circom); the sponge binds the length.
+/// Public key: `hash(KDF, sk)` of a secret key (`SECRET_LEN`): the nullifier
+/// key for the note public key, the staking secret key for the staking key,
+/// the core secret key for the PoQ `zk_id`.
 pub fn public_key<S: Suite>(sk: &[S::F]) -> D<S> {
-    assert!(
-        sk.len() == S::SECRET_LEN || sk.len() == S::DIGEST_LEN,
-        "public_key: sk must have SECRET_LEN or DIGEST_LEN elements"
-    );
-    S::hash(Dst::Kdf, sk)
+    S::hash(Dst::Kdf, secret::<S>("public_key", "sk", sk))
 }
 
 /// Note commitment: `hash(NOTE_CM_V1, limbs(value) ‖ nonce ‖ pk ‖ stake_pk)`.
@@ -65,10 +65,11 @@ pub fn note_commitment<S: Suite>(value: u64, nonce: &D<S>, pk: &D<S>, stake_pk: 
     S::hash(Dst::NoteCmV1, &input)
 }
 
-/// Note nullifier: `hash(NOTE_NF_V1, cm ‖ nf_key)`.
-pub fn note_nullifier<S: Suite>(cm: &D<S>, nf_key: &D<S>) -> D<S> {
+/// Note nullifier: `hash(NOTE_NF_V1, cm ‖ nf_key)`, `nf_key` of
+/// `SECRET_LEN` elements.
+pub fn note_nullifier<S: Suite>(cm: &D<S>, nf_key: &[S::F]) -> D<S> {
     const F: &str = "note_nullifier";
-    let input = [digest::<S>(F, "cm", cm), digest::<S>(F, "nf_key", nf_key)].concat();
+    let input = [digest::<S>(F, "cm", cm), secret::<S>(F, "nf_key", nf_key)].concat();
     S::hash(Dst::NoteNfV1, &input)
 }
 

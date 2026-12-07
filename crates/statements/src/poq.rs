@@ -15,7 +15,7 @@
 use std::fmt;
 
 use num_bigint::BigUint;
-use p3_field::PrimeCharacteristicRing;
+use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use pq_primitives::{
     Digest, Dst, Limbs, MerklePath, SparseTree, Suite, digest_lt, imt_leaf, path_root, ticket_int,
     vrf_order,
@@ -49,8 +49,7 @@ pub enum QuotaRole {
     Pow,
 }
 
-/// Public inputs: the circom `public` list (`poq.circom:212`), in its order
-/// except `pow_blend_difficulty`, which the list has last.
+/// Public inputs, in the circom order (`poq.circom:212`).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PoqPublic<F> {
     pub core_quota: u32,
@@ -62,8 +61,6 @@ pub struct PoqPublic<F> {
     pub k_part_one: [u8; 16],
     /// Second half of the Blend one-time signature key; no constraint uses it.
     pub k_part_two: [u8; 16],
-    /// PoW threshold, in `[0, VRF_order)`.
-    pub pow_blend_difficulty: BigUint,
     pub pol_epoch_nonce: Digest<F>,
     /// Lottery constant `t0` (spec §4.2), in `[0, VRF_order)`.
     pub pol_t0: BigUint,
@@ -75,6 +72,8 @@ pub struct PoqPublic<F> {
     pub pol_window_last_slot: u64,
     /// Eligible root when the stake distribution was frozen.
     pub pol_eligible_aged: Digest<F>,
+    /// PoW threshold, in `[0, VRF_order)`.
+    pub pow_blend_difficulty: BigUint,
 }
 
 /// The PoL branch of the witness: the aged side of a PoL witness (spec §7.2)
@@ -84,8 +83,10 @@ pub struct PoqPublic<F> {
 pub struct PoqPolBranch<F> {
     /// The slot the note would win; it must lie in the public window.
     pub pol_sl: u64,
-    /// The nullifier key of the note, from which its public key derives.
-    pub nf_key: Digest<F>,
+    /// The nullifier key of the note (`SECRET_LEN` elements; circom
+    /// `pol_nullifier_key`), from which its public key and its nullifier
+    /// derive.
+    pub nf_key: Vec<F>,
     /// The staking secret key of the note (`SECRET_LEN` elements).
     pub staking_sk: Vec<F>,
     pub value: u64,
@@ -137,7 +138,10 @@ pub enum PoqViolation {
     NotLeader,
     /// PoW: the PoW ticket is not below `pow_blend_difficulty`.
     PowNotWinning,
-    /// `pol_t0`, `pol_t1` or `pow_blend_difficulty` is not below `VRF_order`.
+    /// `pol_t0`, `pol_t1` or `pow_blend_difficulty` is not below `VRF_order`,
+    /// or the quota of a role other than the selected one is not below `p`
+    /// (it has no encoding as one element; the selected quota is
+    /// range-checked by `IndexOverQuota`).
     PublicOutOfRange,
 }
 
@@ -149,7 +153,9 @@ impl fmt::Display for PoqViolation {
             Self::NotRegistered => "zk_id not under core_root",
             Self::NotLeader => "note not a leader at the freeze",
             Self::PowNotWinning => "PoW ticket not below the difficulty",
-            Self::PublicOutOfRange => "pol_t0, pol_t1 or pow_blend_difficulty not below VRF_order",
+            Self::PublicOutOfRange => {
+                "pol_t0, pol_t1 or pow_blend_difficulty not below VRF_order, or a quota not below p"
+            }
         })
     }
 }
@@ -172,7 +178,8 @@ fn pow_ticket<S: Suite>(pow_nonce: &[S::F], epoch_nonce: &Digest<S::F>) -> Diges
 
 /// Checks the PoQ statement (spec §8.5) and returns the key nullifier, or the
 /// first violation in this order: `pol_t0`, `pol_t1` or
-/// `pow_blend_difficulty` out of range; `pol_sl` outside the window;
+/// `pow_blend_difficulty` out of range, or the quota of another role than the
+/// selected one not below `p`; `pol_sl` outside the window;
 /// `index` not below the role's quota (or either not below `2^20`); the role
 /// check — `NotRegistered`, `NotLeader` or `PowNotWinning` for the selected
 /// role only. After the range check this is the order of the circom source.
@@ -205,15 +212,12 @@ pub fn check_poq<S: Suite>(
             && pol.set_aged_path.len() == DEPTH,
         "check_poq: PoL paths must have DEPTH levels"
     );
-    // public_key accepts a digest too: the key lengths are checked here.
+    // The PoW ticket hashes pow_nonce whatever its length, and the three
+    // keys share one input of the selection randomness: their lengths are
+    // checked here.
     assert!(
         w.core_sk.len() == S::SECRET_LEN && w.pow_nonce.len() == S::SECRET_LEN,
         "check_poq: core_sk and pow_nonce must have SECRET_LEN elements"
-    );
-    assert_eq!(
-        pol.nf_key.0.len(),
-        S::DIGEST_LEN,
-        "check_poq: nf_key must have DIGEST_LEN elements"
     );
 
     // Every branch is derived, whatever the role (poq.circom:100-182).
@@ -256,9 +260,17 @@ pub fn check_poq<S: Suite>(
     let pow_wins = ticket_int::<S>(&pow_ticket::<S>(&w.pow_nonce, &p.pol_epoch_nonce))
         < p.pow_blend_difficulty;
 
-    // 0. The lottery constants and the difficulty are below VRF_order.
+    // 0. The lottery constants and the difficulty are below VRF_order, and
+    // the quotas of the other roles below p (the selected one: step 2).
     let order = vrf_order::<S>();
-    if p.pol_t0 >= order || p.pol_t1 >= order || p.pow_blend_difficulty >= order {
+    let other_quota_over_p = [Core, Leader, Pow]
+        .into_iter()
+        .any(|r| r != w.role && u64::from(quota_of(p, r)) >= S::F::ORDER_U64);
+    if p.pol_t0 >= order
+        || p.pol_t1 >= order
+        || p.pow_blend_difficulty >= order
+        || other_quota_over_p
+    {
         return Err(PublicOutOfRange);
     }
     // 1. first ≤ pol_sl ≤ last, as 64-bit integers (:84-88).
@@ -387,7 +399,7 @@ pub fn build_poq<S: Suite>(
         let set_aged_path = random_path::<S>(rng, DEPTH);
         pol = PoqPolBranch {
             pol_sl: slot,
-            nf_key: random_digest::<S>(rng),
+            nf_key: random_elems::<S>(rng, S::SECRET_LEN),
             staking_sk: random_elems::<S>(rng, S::SECRET_LEN),
             value: rng.random(),
             nonce: random_digest::<S>(rng),
@@ -411,13 +423,13 @@ pub fn build_poq<S: Suite>(
         core_root: core_tree.root(),
         k_part_one,
         k_part_two,
-        pow_blend_difficulty,
         pol_epoch_nonce: epoch_nonce,
         pol_t0: t0,
         pol_t1: t1,
         pol_window_first_slot: window_first,
         pol_window_last_slot: window_last,
         pol_eligible_aged: ledger.eligible_root(),
+        pow_blend_difficulty,
     };
     let quota = quota_of(&public, role);
     let witness = PoqWitness {

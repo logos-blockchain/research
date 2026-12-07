@@ -36,18 +36,18 @@ fn cat<F: Copy>(parts: &[&[F]]) -> Vec<F> {
 fn key_derivations<S: Suite>() {
     let mut rng = rng();
     let sk = random_secret::<S>(&mut rng);
+    // The nullifier key is a key: the first SECRET_LEN elements of the hash.
     let nf_key = nullifier_key::<S>(&sk);
-    assert_eq!(nf_key, S::hash(Dst::NfKdfV1, &sk));
+    assert_eq!(nf_key, S::hash(Dst::NfKdfV1, &sk).0[..S::SECRET_LEN]);
     assert_eq!(public_key::<S>(&sk), S::hash(Dst::Kdf, &sk));
     // As in the circom (`transfer.circom` inputs_pk): the note public key is
-    // derived from the nullifier key, a digest.
-    assert_eq!(public_key::<S>(&nf_key.0), S::hash(Dst::Kdf, &nf_key.0));
-    // The two input lengths of KDF are separated: a secret padded with zeros
-    // to DIGEST_LEN elements has another public key.
-    let mut padded = sk.clone();
-    padded.resize(S::DIGEST_LEN, S::F::ZERO);
-    assert_ne!(public_key::<S>(&padded), public_key::<S>(&sk));
-    assert_ne!(public_key::<S>(&nf_key.0), public_key::<S>(&sk));
+    // derived from the nullifier key.
+    let pk = public_key::<S>(&nf_key);
+    assert_eq!(pk, S::hash(Dst::Kdf, &nf_key));
+    assert_ne!(pk, public_key::<S>(&sk));
+    // With the wallet default staking_sk = nf_key, stake_pk = pk.
+    let staking_sk = nf_key.clone();
+    assert_eq!(public_key::<S>(&staking_sk), pk);
 }
 
 /// `NOTE_CM_V1: value, nonce, pk, stake_pk`.
@@ -73,10 +73,10 @@ fn note_commitment_order<S: Suite>() {
 /// `NOTE_NF_V1: cm, nf_key`.
 fn note_nullifier_order<S: Suite>() {
     let mut rng = rng();
-    let (cm, nf_key) = (random_digest::<S>(&mut rng), random_digest::<S>(&mut rng));
+    let (cm, nf_key) = (random_digest::<S>(&mut rng), random_secret::<S>(&mut rng));
     assert_eq!(
         note_nullifier::<S>(&cm, &nf_key),
-        S::hash(Dst::NoteNfV1, &cat(&[&cm.0, &nf_key.0]))
+        S::hash(Dst::NoteNfV1, &cat(&[&cm.0, &nf_key]))
     );
 }
 
@@ -357,9 +357,22 @@ fn nullifier_key_rejects_wrong_secret_length() {
 }
 
 #[test]
-#[should_panic(expected = "public_key: sk must have SECRET_LEN or DIGEST_LEN elements")]
+#[should_panic(expected = "public_key: sk must have SECRET_LEN elements")]
 fn public_key_rejects_wrong_length() {
     let _ = public_key::<GlP2>(&gl(3));
+}
+
+/// A key is never a digest: a digest-length input has no public key.
+#[test]
+#[should_panic(expected = "public_key: sk must have SECRET_LEN elements")]
+fn public_key_rejects_digest_length() {
+    let _ = public_key::<GlP2>(&gl(GlP2::DIGEST_LEN));
+}
+
+#[test]
+#[should_panic(expected = "note_nullifier: nf_key must have SECRET_LEN elements")]
+fn note_nullifier_rejects_digest_length_key() {
+    let _ = note_nullifier::<GlP2>(&Digest(gl(4)), &gl(GlP2::DIGEST_LEN));
 }
 
 #[test]

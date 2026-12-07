@@ -447,7 +447,7 @@ json_struct!(PolPublic {
     reward_value,
 });
 json_struct!(PolWitness {
-    nf_sk: elems,
+    nf_key: elems,
     staking_sk: elems,
     value,
     nonce,
@@ -502,17 +502,17 @@ json_struct!(PoqPublic {
     core_root,
     k_part_one: hex,
     k_part_two: hex,
-    pow_blend_difficulty,
     pol_epoch_nonce,
     pol_t0,
     pol_t1,
     pol_window_first_slot,
     pol_window_last_slot,
     pol_eligible_aged,
+    pow_blend_difficulty,
 });
 json_struct!(PoqPolBranch {
     pol_sl,
-    nf_key,
+    nf_key: elems,
     staking_sk: elems,
     value,
     nonce,

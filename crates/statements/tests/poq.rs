@@ -5,7 +5,7 @@ mod common;
 
 use common::{random_digest, random_secret, zero};
 use num_bigint::BigUint;
-use p3_field::PrimeCharacteristicRing;
+use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use pq_primitives::{
     Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, Limbs, Suite, digest_lt, imt_leaf, path_root,
     ticket_int, vrf_order,
@@ -86,7 +86,7 @@ fn pow_ticket<S: Suite>(p: &Public<S>, nonce: &[S::F]) -> BigUint {
 
 /// Commitment and nullifier of the PoL note of `w`.
 fn note<S: Suite>(w: &Witness<S>) -> (Digest<S::F>, Digest<S::F>) {
-    let pk = public_key::<S>(&w.pol.nf_key.0);
+    let pk = public_key::<S>(&w.pol.nf_key);
     let stake_pk = public_key::<S>(&w.pol.staking_sk);
     let cm = note_commitment::<S>(w.pol.value, &w.pol.nonce, &pk, &stake_pk);
     let nf = note_nullifier::<S>(&cm, &w.pol.nf_key);
@@ -270,7 +270,7 @@ fn unselected_parts_take_no_part<S: Suite>() {
         p.k_part_one = [0x11; 16];
         p.k_part_two = [0x22; 16];
         for other in ROLES.into_iter().filter(|&r| r != role) {
-            set_quota::<S>(&mut p, other, u32::MAX);
+            set_quota::<S>(&mut p, other, max_quota::<S>());
             match other {
                 Core => {
                     w.core_sk = random_secret::<S>(&mut rng);
@@ -278,7 +278,7 @@ fn unselected_parts_take_no_part<S: Suite>() {
                     p.core_root = random_digest::<S>(&mut rng);
                 }
                 Leader => {
-                    w.pol.nf_key = random_digest::<S>(&mut rng);
+                    w.pol.nf_key = random_secret::<S>(&mut rng);
                     w.pol.value ^= 1;
                     w.pol.low_leaf_nf = random_digest::<S>(&mut rng);
                     w.pol.cm_aged_path.nodes[0] = random_digest::<S>(&mut rng);
@@ -542,8 +542,13 @@ fn pow_not_winning_fails<S: Suite>() {
     assert_eq!(check_poq::<S>(&p2, &w), Err(PowNotWinning));
 }
 
+/// The greatest quota with an encoding as one element: `min(p − 1, 2^32 − 1)`.
+fn max_quota<S: Suite>() -> u32 {
+    (S::F::ORDER_U64 - 1).min(u64::from(u32::MAX)) as u32
+}
+
 /// `pol_t0`, `pol_t1` and `pow_blend_difficulty` are below `VRF_order`,
-/// whatever the role.
+/// whatever the role, and the quotas of the other roles below `p`.
 fn public_out_of_range_fails<S: Suite>() {
     let order = vrf_order::<S>();
     for role in ROLES {
@@ -569,6 +574,23 @@ fn public_out_of_range_fails<S: Suite>() {
             ..p.clone()
         };
         assert_ne!(check_poq::<S>(&p, &w), Err(PoqViolation::PublicOutOfRange));
+        // A u32 quota of another role not below p (KoalaBear only) has no
+        // encoding; p − 1 has.
+        for other in ROLES.into_iter().filter(|&r| r != role) {
+            let mut p = p.clone();
+            set_quota::<S>(&mut p, other, max_quota::<S>());
+            assert_ne!(check_poq::<S>(&p, &w), Err(PoqViolation::PublicOutOfRange));
+            if let Ok(order) = u32::try_from(S::F::ORDER_U64) {
+                for quota in [order, u32::MAX] {
+                    set_quota::<S>(&mut p, other, quota);
+                    assert_eq!(
+                        check_poq::<S>(&p, &w),
+                        Err(PoqViolation::PublicOutOfRange),
+                        "{role:?} {other:?}"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -686,15 +708,15 @@ fn short_pow_nonce_panics_for_a_core_node() {
 }
 
 #[test]
-#[should_panic(expected = "check_poq: nf_key must have DIGEST_LEN elements")]
-fn secret_length_nf_key_panics() {
+#[should_panic(expected = "public_key: sk must have SECRET_LEN elements")]
+fn digest_length_nf_key_panics() {
     let (p, mut w) = build::<GlP2>(Leader);
-    w.pol.nf_key.0.truncate(GlP2::SECRET_LEN);
+    w.pol.nf_key = vec![p3_goldilocks::Goldilocks::ONE; GlP2::DIGEST_LEN];
     let _ = check_poq::<GlP2>(&p, &w);
 }
 
 #[test]
-#[should_panic(expected = "lottery_ticket: staking_sk must have SECRET_LEN elements")]
+#[should_panic(expected = "public_key: sk must have SECRET_LEN elements")]
 fn digest_length_staking_sk_panics_for_a_pow_node() {
     let (p, mut w) = build::<GlP2>(Pow);
     w.pol.staking_sk = vec![p3_goldilocks::Goldilocks::ONE; GlP2::DIGEST_LEN];

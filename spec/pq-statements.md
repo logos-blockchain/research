@@ -28,8 +28,8 @@ Sizes:
 
 - Digest `D`: `4 · log2 p ≈ 256` bits (Goldilocks), `9 · log2 p ≈ 278.9` bits (KoalaBear).
   Eight KoalaBear elements would give only 247.9 bits, i.e. ~124-bit collision security.
-- `SECRET_LEN` (secrets and randomness): 2 elements ≈ 128 bits (Goldilocks), 5 elements
-  ≈ 154.9 bits (KoalaBear).
+- `SECRET_LEN` (secret keys, the nullifier key included, and randomness): 2 elements
+  ≈ 128 bits (Goldilocks), 5 elements ≈ 154.9 bits (KoalaBear).
 - `TICKET_LIMBS = k`: the lottery works modulo `VRF_order = p^k` (§2.4).
 
 **Round numbers and the capacity.** The Poseidon2 round numbers depend on the
@@ -154,6 +154,14 @@ representative (`as_canonical_u64`), and deserialization rejects values `≥ p`.
 circuit cell is an element of `F_p`. Every decoder and checker rejects out-of-range
 input. None of them reduces it.
 
+**Canonical decomposition (normative).** In a circuit, an element read as an integer
+(the digest order, §2.3; the ticket integer, §2.4, of the lottery and of the PoW ticket;
+the quota and slot comparisons, §2.5, §8.5) is decomposed into limbs *and* the
+decomposition is proven canonical, i.e. the integer it denotes is `< p`, as circom's
+`Num2Bits_strict` / `AliasCheck` do (`misc/comparator.circom:15-16`). Range-checking the
+limbs alone is unsound: on KoalaBear, `x` and `x + p` are both below `2^32`, so both
+decompose into two 16-bit limbs, and a prover could read the element as either integer.
+
 ### 2.1 64-bit integers (limbs)
 
 Values and slots are 64-bit unsigned integers, encoded as little-endian limbs whose
@@ -196,7 +204,8 @@ first index `i` with `[a_i] ≠ [b_i]` decides, `a < b ⇔ [a_i] < [b_i]`. Equal
 not less than each other. Every element takes part. It is the lexicographic order on
 `([a_0], …, [a_{D−1}])`, a strict total order on `F_p^D`. Digests of different lengths
 are not comparable (the implementation panics). Wherever digests are ordered (e.g. the
-nullifier indexed Merkle tree), this is the order.
+nullifier indexed Merkle tree), this is the order. In a circuit, every element compared
+is decomposed canonically (§2): its integer `[a_i]` is the canonical one, not `[a_i] + p`.
 
 ### 2.4 Ticket integer and `VRF_order`
 
@@ -208,7 +217,33 @@ With `k = TICKET_LIMBS` (2 for Goldilocks, 4 for KoalaBear, §1.1):
 `ticket_int` takes only the first `k` elements of the digest (`k ≤ D` in every suite).
 It is a bijection from `F_p^k` onto `[0, VRF_order)`, so a uniform digest gives a
 uniform ticket in `[0, VRF_order)`. The lottery threshold modulo `VRF_order` is defined
-in §4.
+in §4. In a circuit, each `[d_i]` is decomposed canonically (§2); read as `[d_i] + p`,
+an element would give another integer than the ticket integer, possibly not below
+`VRF_order`.
+
+### 2.5 Public value encoding
+
+The public inputs of §6.1, §7.1 and §8.1 are given to the proof system as field
+elements, range-checked in the circuit (with canonical decompositions, §2, wherever an
+element is read as an integer). With `b = 32` on Goldilocks and `b = 16` on KoalaBear
+(the limb width of §2.1):
+
+| Public value | Encoding | Range |
+|---|---|---|
+| 64-bit integers: slots, `reward_value` | limbs of §2.1 | every limb `< 2^b` |
+| `excess_value` (ZKTransfer output, `≤ 4 · (2^64 − 1) < 2^66`) | little-endian base-`2^b` limbs: 3 × 32-bit (Goldilocks), 5 × 16-bit (KoalaBear) | every limb `< 2^b` |
+| quotas `core_quota`, `leader_quota`, `pow_quota` (and the witness `index`) | one element each | the selected quota and `index` `< 2^20` (§8.5 Q2) |
+| `t0`, `t1`, `pol_t0`, `pol_t1`, `pow_blend_difficulty` | little-endian base-`2^b` limbs, `⌈log2(VRF_order) / b⌉` of them: 4 (Goldilocks), 8 (KoalaBear) | every limb `< 2^b`, and the value `< VRF_order` (else `PublicOutOfRange`) |
+| digests | `D` elements | canonical by type |
+| flags | one element each | a bit |
+| `msg` (32 bytes), `k_part_one`, `k_part_two` (16 bytes each) | bytes, absorbed into the Fiat–Shamir transcript with `bytes_to_elems` (§2.2) | none: in no constraint |
+
+The exact layout of the transcript is fixed with the proof system.
+
+Quotas are `u32` in the reference implementation. A quota `≥ p` (possible on KoalaBear
+only) has no encoding as one element, so the native checker rejects it as well: the
+selected quota is already rejected by Q2 (`IndexOverQuota`, since it is `≥ 2^20`), and
+the quota of another role is rejected by Q0 (`PublicOutOfRange`, §8.5).
 
 ## 3. Trees
 
@@ -388,8 +423,9 @@ as `file:line`.
 
 ### 5.1 Types
 
-A digest is `F_p^D` (§1.1). A secret, and the randomness of a nonce, is `F_p^{SE}` with
-`SE = SECRET_LEN` (2 on Goldilocks, 5 on KoalaBear: at least 128 bits), and a value or
+A digest is `F_p^D` (§1.1). A secret key (the nullifier key included), and the
+randomness of a nonce, is `F_p^{SE}` with `SE = SECRET_LEN` (2 on Goldilocks, 5 on
+KoalaBear: at least 128 bits), and a value or
 slot is a 64-bit integer, hashed as its limbs `limbs(x)` (§2.1), where the circom uses
 one field element for each. Every derivation is one tagged hash (§1.2) or one
 compression (§1.4) whose inputs are concatenated in the order of the circom inputs; the
@@ -401,8 +437,8 @@ panics).
 
 | Derivation | Definition | Circom |
 |---|---|---|
-| nullifier key | `nf_key = hash(NF_KDF_V1, spending_sk)` | `ledger/notes.circom:8-17` |
-| public key | `pk = hash(KDF, sk)` | `ledger/notes.circom:19-28` |
+| nullifier key | `nf_key` = the first `SE` elements of `hash(NF_KDF_V1, spending_sk)` | `ledger/notes.circom:8-17` |
+| public key | `pk = hash(KDF, sk)`, `sk ∈ F_p^{SE}` | `ledger/notes.circom:19-28` |
 | note commitment | `cm = hash(NOTE_CM_V1, limbs(value) ‖ nonce ‖ pk ‖ stake_pk)` | `ledger/notes.circom:30-45` |
 | note nullifier | `nf = hash(NOTE_NF_V1, cm ‖ nf_key)` | `ledger/notes.circom:47-58` |
 | eligible set leaf | `hash(ELIGIBLE_SET_LEAF_V1, cm_root ‖ nf_root)` | `mantle/pol_lib.circom:83-87`, `:206-210` |
@@ -412,16 +448,32 @@ panics).
 | entropy contribution | `hash(NONCE_CONTRIB_V1, limbs(slot) ‖ cm ‖ staking_sk)` | `mantle/pol_lib.circom:237-244` |
 | reward nonce | `hash(REWARD_NONCE_V1, limbs(slot) ‖ reward_randomness)` | `mantle/pol_lib.circom:246-251` |
 
-- **Keys.** `spending_sk`, `staking_sk` and the PoQ `core_sk` are secrets. The public
-  key of a note is derived from its nullifier key, a digest: `pk = hash(KDF, nf_key)`
-  (`mantle/transfer.circom:41-49`, `mantle/pol_lib.circom:56-60`); the staking key from
-  the staking secret key, `stake_pk = hash(KDF, staking_sk)`
-  (`mantle/pol_lib.circom:61-62`); the PoQ `zk_id = hash(KDF, core_sk)`
-  (`blend/poq.circom:101-102`). So `KDF` takes an input of length `SE` or `D`; the two
-  are separated by the length in the capacity (§1.2). The circom computes `NF_KDF_V1`
-  and `KDF` as `Compression(dst, sk)`, a 2-to-1 compression of the tag and one
-  element; here the tag is in the sponge capacity and the secret is the input, since a
-  secret of `SE` elements is not a digest.
+- **Keys.** `spending_sk`, the nullifier key `nf_key` (circom `nf_sk`), `staking_sk`
+  and the PoQ `core_sk` are secrets of `SE` elements, and `public_key` takes a secret of
+  `SE` elements only. The public key of a note is derived from its nullifier key,
+  `pk = hash(KDF, nf_key)` (`mantle/transfer.circom:41-49`,
+  `mantle/pol_lib.circom:56-60`); the staking key from the staking secret key,
+  `stake_pk = hash(KDF, staking_sk)` (`mantle/pol_lib.circom:61-62`); the PoQ
+  `zk_id = hash(KDF, core_sk)` (`blend/poq.circom:101-102`). The circom computes
+  `NF_KDF_V1` and `KDF` as `Compression(dst, sk)`, a 2-to-1 compression of the tag and
+  one element; here the tag is in the sponge capacity and the secret is the input, since
+  a secret of `SE` elements is not a digest.
+- **Nullifier key length.** The nullifier key has `SE` elements, as `staking_sk`, so that
+  one secret can be both. The wallet default (logos-lips, branch `tl/unique_commitments`,
+  `wallet-technical-standard.md` § "Staking Keys"; `cryptarchia-proof-of-leadership.md`
+  1.3.0) is `staking_sk = nf_key`, giving `stake_pk = pk` (cold staking: a node given
+  `nf_key` leads with the notes without being able to spend them); and the leader reward
+  note has `reward_public_key` as both its keys (§7.4), so it is spendable and stakeable
+  only if one secret `k` gives `pk = stake_pk = public_key(k)`. The sponge binds the
+  input length (§1.2), so a nullifier key of `D` elements could never share its public
+  key with a staking key of `SE` elements. `SE` elements suffice: `nf_key` is a key, not
+  a commitment or a nullifier. What it must give is preimage resistance of `pk` (no one
+  recovers `nf_key` from `pk`, nor finds another key with the same `pk`, a target
+  search), which needs at least 128 bits of key entropy, and `SE` elements carry at least
+  128 bits (§1.1; the truncated sponge output is uniform on `F_p^{SE}`). Collision
+  resistance is not needed: two spending keys with the same nullifier key give the same
+  public key and nullifiers, which affects only their own holder, who can already spend
+  with either.
 - **Output nonce.** The circom `Compression(seed, i)` compresses the seed with the
   field element `i`; here the right input is the digest `[i, 0, …, 0]`, `i` the output
   index (`0 ≤ i < 8` in ZKTransfer). Distinct indices `i < p` give distinct nonces (up
@@ -539,7 +591,7 @@ least pair `(i, j)` in lexicographic order) is reported.
 | C4 | `¬b_j ⇒ value'_j = 0`, every `j` | `InactiveOutputHasValue(j)` | `:130` |
 | C5 | `Σ_i value_i ≥ Σ_j value'_j` | `Unbalanced` | `:136-155` |
 
-- **C2** is the circom `DistinctWhenActive` (`misc/comparator.circom:83-103`): only
+- **C2** is the circom `DistinctWhenActive` (`misc/comparator.circom:83-104`): only
   pairs of active inputs are compared, so the zero nullifiers of inactive inputs are
   not duplicates. Digests are equal iff every element is equal.
 - **C3**: an inactive input needs no valid path; its root is computed and not
@@ -589,8 +641,8 @@ In this order, as the circom `public` list (`mantle/pol.circom:6`):
 `t0` and `t1` are in `[0, VRF_order)` (§4.2); a statement with either `≥ VRF_order` is
 rejected (P0 below). The circom has no such check: its constants are field elements of
 the circuit field, which is the ring of its lottery. Here `VRF_order = p^k` is not the
-circuit field, so a circuit takes `t0` and `t1` as limbs and range-checks them (with
-the AIR). `msg` is in no constraint: the circom binds it with the dummy `msg · msg`
+circuit field, so a circuit takes `t0` and `t1` as limbs and range-checks them (§2.5).
+`msg` is in no constraint: the circom binds it with the dummy `msg · msg`
 (`:263-266`); here the proof binds it through the Fiat–Shamir transcript, as in §6.1.
 The native checker does not use it.
 
@@ -598,7 +650,7 @@ The native checker does not use it.
 
 | Item | Type | Circom |
 |---|---|---|
-| `nf_sk` | digest `F_p^D`: the nullifier key of the note | `nf_sk` |
+| `nf_key` | secret `F_p^{SE}`: the nullifier key of the note | `nf_sk` |
 | `staking_sk` | secret `F_p^{SE}` | `staking_sk` |
 | `value` | 64-bit integer | `value` |
 | `nonce` | digest | `nonce` |
@@ -613,8 +665,10 @@ The native checker does not use it.
 | `reward_public_key` | digest | `reward_public_key` |
 | `reward_randomness` | `F_p^{SE}` | `reward_randomness` |
 
-The witness holds the nullifier key, not the spending key: the note public key derives
-from it (§5.2), and the circom does the same (`:56-60`). The two set paths share
+The witness holds the nullifier key (circom `nf_sk`), not the spending key: the note
+public key and nullifier derive from it (§5.2), and the circom does the same
+(`:56-60`). The wallet default is `staking_sk = nf_key` (cold staking, §5.2); the
+statement does not require it. The two set paths share
 `set_selectors`, as in the circom (`:92`, `:215`): the aged and the latest witnesses
 are of the same set. A witness of another shape (paths of other than 40 levels, digests
 or secrets of other lengths) is not a witness of the statement; the reference
@@ -632,13 +686,13 @@ and `set_path(nodes)` the path with these nodes and the selectors `set_selectors
 
 | | Definition | Circom |
 |---|---|---|
-| public key | `pk = public_key(nf_sk)` | `:56-60` |
+| public key | `pk = public_key(nf_key)` | `:56-60` |
 | staking key | `stake_pk = public_key(staking_sk)` | `:61-62` |
 | commitment | `cm = note_commitment(value, nonce, pk, stake_pk)` | `:66-71` |
 | aged commitment root | `cm_root_aged = path_root(cm, cm_aged_path)` | `:76-81` |
 | aged root | `aged = path_root(eligible_leaf(cm_root_aged, nf_root_aged), set_path(set_aged_path))` | `:83-95` |
 | ticket | `ticket = lottery_ticket(epoch_nonce, slot, cm, staking_sk)` | `:99-103` |
-| nullifier | `nf = note_nullifier(cm, nf_sk)` | `:180-182` |
+| nullifier | `nf = note_nullifier(cm, nf_key)` | `:180-182` |
 | latest nullifier root | `nf_root_latest = path_root(imt_leaf(low_nf, next_nf), low_leaf_path)` | `:193-204` |
 | latest root | `latest = path_root(eligible_leaf(cm_root_latest, nf_root_latest), set_path(set_latest_path))` | `:206-218` |
 | entropy | `entropy_contribution = entropy_contribution(slot, cm, staking_sk)` | `:238-244` |
@@ -646,7 +700,9 @@ and `set_path(nodes)` the path with these nodes and the selectors `set_selectors
 | reward note | `reward_commitment = note_commitment(reward_value, reward_nonce, reward_public_key, reward_public_key)` | `:255-260` |
 
 The reward note has `reward_public_key` as both its public key and its staking key; it
-is free of the winning note.
+is free of the winning note. With `reward_public_key = public_key(k)` for a key `k` of
+`SE` elements, it is spent with a spending key whose nullifier key is `k` (§6) and leads
+with `nf_key = staking_sk = k` (§5.2 Nullifier key length).
 
 ### 7.5 Constraints
 
@@ -723,12 +779,14 @@ In this order, as the circom `public` list (`:212`):
 `pol_t0`, `pol_t1` and `pow_blend_difficulty` are in `[0, VRF_order)`; a statement with
 any of them `≥ VRF_order` is rejected (Q0 below), whatever the role. As in §7.1, the
 circom has no such check, since its values are elements of the circuit field; here a
-circuit takes them as limbs and range-checks them (with the AIR). `k_part_one` and
+circuit takes them as limbs and range-checks them (§2.5). `k_part_one` and
 `k_part_two` are in no constraint: the circom binds them with the dummies
 `K_part_one²`, `K_part_two²` (`:35-39`); here the proof binds them through the
-Fiat–Shamir transcript, as `msg` in §6.1. The native checker does not use them. The
-quotas are range-checked only through the comparison of the selected role (Q2), as in
-the circom.
+Fiat–Shamir transcript, as `msg` in §6.1. The native checker does not use them. Each
+quota is one element (§2.5). The quotas are range-checked to 20 bits only through the
+comparison of the selected role (Q2), as in the circom; a quota of another role is only
+required to be an element, `< p` (Q0; it matters on KoalaBear only, where a `u32` can
+exceed `p`).
 
 ### 8.2 Witness
 
@@ -739,7 +797,7 @@ the circom.
 | `core_sk` | secret `F_p^{SE}` | `core_sk` |
 | `core_path` | path of 20 levels (§3.1): nodes and selectors | `core_path`, `core_path_selectors` |
 | `pol_sl` | 64-bit integer | `pol_sl` |
-| `nf_key` | digest: the nullifier key of the note | `pol_nullifier_key` |
+| `nf_key` | secret `F_p^{SE}`: the nullifier key of the note | `pol_nullifier_key` |
 | `staking_sk` | secret `F_p^{SE}` | `pol_staking_secret_key` |
 | `value` | 64-bit integer | `pol_note_value` |
 | `nonce` | digest | `pol_note_nonce` |
@@ -819,7 +877,7 @@ quota, role). Of Q3–Q5 only the one of the selected role is checked.
 
 | # | Constraint | Violation | Circom |
 |---|---|---|---|
-| Q0 | `pol_t0`, `pol_t1`, `pow_blend_difficulty < VRF_order` | `PublicOutOfRange` | none (§8.1) |
+| Q0 | `pol_t0`, `pol_t1`, `pow_blend_difficulty < VRF_order`; the quota of every role but `role` `< p` | `PublicOutOfRange` | none (§8.1) |
 | Q1 | `pol_window_first_slot ≤ pol_sl ≤ pol_window_last_slot` | `SlotOutOfWindow` | `:84-88` |
 | Q2 | `index < quota(role)`, `index < 2^20` and `quota(role) < 2^20` | `IndexOverQuota` | `:91-97` |
 | Q3 | `role = Core ⇒ registered` | `NotRegistered` | `:185-188` |
@@ -831,11 +889,12 @@ quota, role). Of Q3–Q5 only the one of the selected role is checked.
   difference is below `2^64` in the circom field iff it is not negative, so this is the
   comparison of 64-bit integers; here the slots are 64-bit integers by type. In a
   circuit the limbs of both differences are range-checked (with the AIR).
-- **Q2** is the circom `SafeLessThan(20)` (`misc/comparator.circom:64-81`) on `index`
+- **Q2** is the circom `SafeLessThan(20)` (`misc/comparator.circom:64-80`) on `index`
   and `quota(role)`, the quota of the selected role (`:92-96`): it range-checks both
   operands to 20 bits (`Num2Bits(20)`) and compares them. A failure of either range
   check or of the comparison is `IndexOverQuota`: a quota of `2^20` or more makes the
-  role unusable, as in the circom. The quotas of the other roles take no part.
+  role unusable, as in the circom; this covers a selected quota `≥ p` too. The quotas of
+  the other roles take no part beyond Q0.
 - **Q3–Q5.** The circom asserts `is_registered + L1·(is_leader − is_registered) +
   L2·(is_winning_pow − is_registered) = 1` (`:185-188`): the bit of the selected role is
   1, and the other two are computed and unconstrained.
@@ -937,9 +996,9 @@ the public inputs, witness and outputs of each section. Shared gadgets come firs
 | `misc/constants.circom:8-11` `INV_2` | `1/2` for the Lagrange selectors | §8.4 Mux |
 | `hash_bn/merkle.circom:9-29` `compute_merkle_root` | the root from a leaf, nodes and selectors | §3.1 `path_root` |
 | `hash_bn/merkle.circom:34-55` `proof_of_membership` | `out = [root computed = root]` | §3.1 (a path valid for a root) |
-| `misc/comparator.circom:10-58` `SafeFullLessThan` | strict order of two field elements | §2.3 digest order; §2.4, §4.2 ticket integers |
-| `misc/comparator.circom:64-81` `SafeLessThan(n)` | both operands `< 2^n`, then `in[0] < in[1]` | §6.5 C5 and Range; §8.5 Q2 |
-| `misc/comparator.circom:83-103` `DistinctWhenActive` | active entries pairwise distinct | §6.5 C2 |
+| `misc/comparator.circom:10-60` `SafeFullLessThan` | strict order of two field elements, each decomposed canonically (`Num2Bits_strict`, `:15-16`) | §2.3 digest order; §2.4, §4.2 ticket integers; canonical decomposition (§2) |
+| `misc/comparator.circom:64-80` `SafeLessThan(n)` | both operands `< 2^n`, then `in[0] < in[1]` | §6.5 C5 and Range; §8.5 Q2; canonical decomposition (§2) |
+| `misc/comparator.circom:83-104` `DistinctWhenActive` | active entries pairwise distinct | §6.5 C2 |
 | `misc/arithmetic.circom:4-16` `Sum64` | sum of the values | §6.5 C5 (integer sums) |
 | `ledger/notes.circom:8-17` | nullifier key | §5.2 |
 | `ledger/notes.circom:19-28` | public key | §5.2 |
@@ -981,7 +1040,7 @@ the public inputs, witness and outputs of each section. Shared gadgets come firs
 | `:12-28` | lottery ticket | §5.2; §7.4 ticket |
 | `:30-48` | inputs and outputs of `would_win_leadership` | §7.2; §8.4 |
 | `:50-54` | set and commitment selectors are bits | §7.5 Selectors; §8.5 Selectors |
-| `:58-62` | public key from `nf_sk`, staking key from `staking_sk` | §7.4; §8.4 note |
+| `:58-62` | public key from `nf_sk` (here `nf_key`), staking key from `staking_sk` | §7.4; §8.4 note |
 | `:66-71` | note commitment | §7.4; §8.4 note |
 | `:76-81` | aged commitment root | §7.4; §8.4 aged |
 | `:83-87` | aged set leaf | §7.4; §5.2 |
@@ -1034,5 +1093,8 @@ the public inputs, witness and outputs of each section. Shared gadgets come firs
 
 Checks that have no circom counterpart: the range checks of `t0`, `t1` and
 `pow_blend_difficulty` below `VRF_order` (§7.5 P0, §8.5 Q0), since `VRF_order` is not
-the circuit field here; and, in a circuit, the range checks of the limbs of every
-64-bit integer (§2.1, §6.5, §7.5, §8.5), since a value is its limbs here.
+the circuit field here; the range check of the quotas of the other roles below `p`
+(§8.5 Q0), since a quota is a `u32` natively; and, in a circuit, the range checks of the
+limbs of every 64-bit integer and of every public value (§2.1, §2.5, §6.5, §7.5, §8.5),
+since a value is its limbs here. The canonical decompositions (§2) are the counterpart
+of the circom `Num2Bits_strict` of `SafeFullLessThan`.
