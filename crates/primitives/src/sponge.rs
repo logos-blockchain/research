@@ -9,6 +9,7 @@ use std::sync::{OnceLock, RwLock};
 
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
 
+use crate::encode::bytes_to_elems;
 use crate::suite::{Digest, Dst, Suite};
 
 /// Sponge hash: capacity `[len, tag(dst)]`, input absorbed in rate-sized
@@ -94,17 +95,4 @@ fn tags<S: Suite>() -> &'static TagTable<S::F> {
     table
         .downcast_ref::<TagTable<S::F>>()
         .expect("tag cache entry has the suite's type")
-}
-
-/// Bytes to field elements: little-endian chunks of 7 bytes if `p > 2^56`,
-/// else 3 bytes; the last chunk may be short.
-///
-/// Private stand-in for `encode::bytes_to_elems`; replace this function by
-/// `use crate::encode::bytes_to_elems;` once that exists.
-fn bytes_to_elems<F: PrimeField64>(bytes: &[u8]) -> Vec<F> {
-    let per_elem = if F::ORDER_U64 > 1 << 56 { 7 } else { 3 };
-    bytes
-        .chunks(per_elem)
-        .map(|c| F::from_u64(c.iter().rev().fold(0, |acc, &b| (acc << 8) | u64::from(b))))
-        .collect()
 }

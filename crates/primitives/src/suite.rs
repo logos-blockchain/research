@@ -125,6 +125,8 @@ macro_rules! suite {
 
         // Jive input `l || r` fits in the state, and the sponge rate holds a digest.
         const _: () = assert!(2 * $digest <= $width);
+        // The ticket integer takes its limbs from one digest.
+        const _: () = assert!($ticket <= $digest);
 
         #[allow(deprecated)] // p3-rescue, see the `use` above
         impl Suite for $suite {

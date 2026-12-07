@@ -30,7 +30,7 @@ Sizes:
   Eight KoalaBear elements would give only 247.9 bits, i.e. ~124-bit collision security.
 - `SECRET_LEN` (secrets and randomness): 2 elements ≈ 128 bits (Goldilocks), 5 elements
   ≈ 154.9 bits (KoalaBear).
-- `TICKET_LIMBS = k`: the lottery works modulo `VRF_order = p^k` (defined with the lottery).
+- `TICKET_LIMBS = k`: the lottery works modulo `VRF_order = p^k` (§2.4).
 
 **Round numbers and the capacity.** The Poseidon2 round numbers depend on the
 security level, `p`, `W` and `α` only (statistical, interpolation and Gröbner-basis
@@ -135,3 +135,64 @@ Collision advantage `≲ q²/(2p^D) + q/p^{W−2D} + q²/p^W`: 128 bits (Goldilo
 the sponge outputs `y[D..2D]` and the compression `l + r + y[0..D] + y[D..2D]`; they
 agree only if `y[0..D] = −(l + r)`, probability `p^{−D}` per query. Cross-mode
 collisions on different inputs are generic collisions with the bounds above.
+
+## 2. Encodings
+
+Reference implementation: `crates/primitives/src/encode.rs`. Every field element is
+read as its canonical integer `[x] ∈ [0, p)`. A field element is never `≥ p` (the
+implementation stores only canonical elements; a circuit cell is an element of `F_p`).
+Every decoder and checker rejects out-of-range input. None of them reduces it.
+
+### 2.1 64-bit integers (limbs)
+
+Values and slots are 64-bit unsigned integers, encoded as little-endian limbs whose
+layout depends on the field (`limb_layout`):
+
+| Field | Condition | Limbs | Bits per limb | Encoding of `v` |
+|---|---|---|---|---|
+| Goldilocks | `p > 2^63` | 2 | 32 | `[lo, hi]` |
+| KoalaBear  | otherwise  | 4 | 16 | `[v_0, v_1, v_2, v_3]` |
+
+Encoding: limb `i` is `⌊v / 2^{i·b}⌋ mod 2^b` for `b` bits per limb. Decoding:
+`v = Σ_i [limb_i] · 2^{i·b}`.
+
+*Why KoalaBear differs*: `p = 2^31 − 2^24 + 1 < 2^31`, so a 32-bit limb would wrap
+modulo `p`. A limb `x` and `x + p` would get the same encoding: two values would share
+one encoding, and a balance check could be cheated. A limb must stay below `p`, which
+means at most 30 bits. 16 bits divides 64 and matches the usual 16-bit range-check
+lookups.
+
+Validity (`Limbs::from_elems`): exactly the layout's limb count (else
+`WrongLimbCount`), and `[limb_i] < 2^b` for every limb (else `LimbOutOfRange`). On
+valid limbs, encoding and decoding are inverse bijections between `[0, 2^64)` and the
+valid limb vectors. In a circuit this is a range check of every limb to `b` bits.
+
+### 2.2 Bytes to field elements
+
+`bytes_to_elems(b)`: split `b` into chunks of 7 bytes if `p > 2^56` (Goldilocks), else 3
+bytes (KoalaBear). The last chunk may be short. Each chunk is read as a little-endian
+integer and becomes one element. A chunk is below `2^56` resp. `2^24`, hence below `p`,
+so nothing is reduced. The empty input gives no element. Used for the DST names (§1.3);
+it has no length encoding, so callers must fix the length or encode it themselves.
+
+### 2.3 Digest order
+
+The order is the user's decision. `a < b` (`digest_lt`) for `a, b ∈ F_p^D` compares
+element by element from index 0, each element as its canonical integer in `[0, p)`:
+the first index `i` with `[a_i] ≠ [b_i]` decides, `a < b ⇔ [a_i] < [b_i]`. Equal digests
+are not less than each other. Every element takes part. It is the lexicographic order
+on `([a_0], …, [a_{D−1}])`, a strict total order on `F_p^D`. Digests of different
+lengths are not comparable (the implementation panics). Wherever digests are ordered
+(e.g. the nullifier indexed Merkle tree), this is the order.
+
+### 2.4 Ticket integer and `VRF_order`
+
+With `k = TICKET_LIMBS` (2 for Goldilocks, 4 for KoalaBear, §1.1):
+
+- `VRF_order = p^k`: `≈ 2^128.0` (Goldilocks), `≈ 2^123.95` (KoalaBear).
+- `ticket_int(d) = Σ_{i<k} [d_i] · p^i` for a digest `d ∈ F_p^D`.
+
+`ticket_int` takes only the first `k` elements of the digest (`k ≤ D` in every suite).
+It is a bijection from `F_p^k` onto `[0, VRF_order)`, so a uniform digest gives a
+uniform ticket in `[0, VRF_order)`. The lottery threshold modulo `VRF_order` is defined
+with the lottery.
