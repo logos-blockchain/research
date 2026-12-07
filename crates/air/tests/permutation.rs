@@ -282,9 +282,7 @@ macro_rules! prove_verify {
         let trace = $trace;
         let degree_bits = trace.height().trailing_zeros() as usize;
         // The verifier key comes from the AIR alone (its preprocessed trace),
-        // never from the prover's trace.
-        // TODO(plan 2a Task 5): keep it so in the benchmark harness: derive
-        // the verifier key from the AIR, separately from the prover data.
+        // never from the prover's trace (as in `pq_air::costs`).
         let (prover_data, vk) = setup_preprocessed(&config, air, degree_bits)
             .expect("preprocessing commitment")
             .expect("preprocessed columns");

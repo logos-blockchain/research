@@ -151,7 +151,8 @@ impl<F> HashCall<F> {
 /// What a prover chooses for one permutation of the trace: its input `x`
 /// and its absorbed cells `a` (`WIDTH` each). Every other cell follows: the
 /// permutation rows from `x`, the digest from the outputs and `a`
-/// ([`HashAir::trace_from_witness`]).
+/// ([`HashAir::trace_from_witness`]). Test hook for building arbitrary
+/// witnesses in negative tests; not a soundness boundary.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PermutationWitness<F> {
     /// The permutation input `x`.
@@ -366,7 +367,9 @@ impl<S: AirSuite> HashAir<S> {
     /// on row 0 (Jive: lanes `0..2D` on every row), each call's digest on its
     /// digest row from the outputs and the absorbed cells as constraint 5
     /// reads them. The honest witness gives the honest trace; a tampered one
-    /// a trace that breaks only what the tampering breaks (tests).
+    /// a trace that breaks only what the tampering breaks (tests). Test hook
+    /// for building arbitrary witnesses in negative tests; not a soundness
+    /// boundary.
     pub fn trace_from_witness(&self, witness: &[PermutationWitness<S::F>]) -> RowMajorMatrix<S::F> {
         assert_eq!(witness.len(), self.num_perms(), "one entry per permutation");
         let (w, d) = (S::WIDTH, S::DIGEST_LEN);

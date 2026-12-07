@@ -582,7 +582,8 @@ fn with_digest<S: AirSuite>(
 /// O4 (g), the reads: the digest cells hold `state[D..2D]` of the last output
 /// (sponge) or the feed-forward sum of §1.4 (Jive); a digest read from other
 /// lanes is rejected at the digest row, and a digest cell on any other row
-/// is zero.
+/// is zero. Each lane `i < D` is checked on its own, on every digest row and
+/// on rows that are not digest rows.
 fn digest_lanes_fixed<S: AirSuite>() {
     let (air, calls) = table_instance::<S>(8);
     let trace = air.generate_trace(&calls);
@@ -622,30 +623,37 @@ fn digest_lanes_fixed<S: AirSuite>() {
             );
         }
     }
-    // A digest cell set on a row that is not a digest row.
+    // Each digest lane on its own: changed on every digest row, and set on
+    // rows that are not digest rows.
     let w = trace.width();
     let col = HashAir::<S>::digest_columns().start;
-    for row in [
+    let digest_rows: Vec<usize> = (0..TABLE.len()).map(|c| air.digest_row(c)).collect();
+    let other_rows = [
         0,
         1,
         output_row::<S>(air.first_permutation(2)),
         trace.height() - 1,
-    ] {
-        let mut bad = trace.clone();
-        bad.values[row * w + col] += S::F::ONE;
-        assert_eq!(
-            failures(&air, &bad),
-            BTreeSet::from([(row, Class::Digest)]),
-            "{}: digest cell on row {row}",
-            S::NAME
-        );
+    ];
+    assert!(other_rows.iter().all(|r| !digest_rows.contains(r)));
+    for i in 0..d {
+        for &row in digest_rows.iter().chain(&other_rows) {
+            let mut bad = trace.clone();
+            bad.values[row * w + col + i] += S::F::ONE;
+            assert_eq!(
+                failures(&air, &bad),
+                BTreeSet::from([(row, Class::Digest)]),
+                "{}: digest lane {i} changed on row {row}",
+                S::NAME
+            );
+        }
     }
 }
 
 /// Jive: the absorbed `l ‖ r` cells are held from the first row to the output
 /// row, where the feed-forward reads them. Rows `r..` of the permutation
-/// holding another `l'`, `r'` or both (and the digest recomputed from them)
-/// are rejected at the transition into row `r`, for every `r`.
+/// holding another `l'`, `r'`, both, or another value in one lane `i < 2D`
+/// alone (and the digest recomputed from them) are rejected at the
+/// transition into row `r`, for every `r`.
 fn jive_input_held<S: AirSuite>() {
     let (air, calls) = table_instance::<S>(9);
     let c = TABLE.len() - 1;
@@ -657,7 +665,12 @@ fn jive_input_held<S: AirSuite>() {
     let a = HashAir::<S>::absorbed_columns().start;
     let dig = HashAir::<S>::digest_columns().start;
     let out = PermutationAir::<S>::outputs(&honest, k);
-    for (what, lanes) in [("l ‖ r", 0..2 * d), ("l", 0..d), ("r", d..2 * d)] {
+    // The blocks, then each lane on its own (a Hold constraint missing on one
+    // lane is caught here).
+    let blocks = [("l ‖ r", 0..2 * d), ("l", 0..d), ("r", d..2 * d)]
+        .map(|(what, lanes)| (what.to_string(), lanes));
+    let single = (0..2 * d).map(|i| (format!("lane {i}"), i..i + 1));
+    for (what, lanes) in blocks.into_iter().chain(single) {
         let mut held = air.witness(&calls)[k].absorbed[..2 * d].to_vec();
         held[lanes.clone()].copy_from_slice(&other[lanes]);
         for r in 1..rows_per_permutation::<S>() {

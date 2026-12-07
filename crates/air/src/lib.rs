@@ -4,6 +4,7 @@
 //! Normative description: `spec/pq-statements.md` §1, §2.6 (O4).
 
 pub mod config;
+pub mod costs;
 mod hash;
 mod permutation;
 mod rounds;
