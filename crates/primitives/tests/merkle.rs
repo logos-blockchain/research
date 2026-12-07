@@ -186,6 +186,29 @@ fn insert_updates_low_leaf_and_appends<S: Suite>() {
     assert_eq!(imt.low_leaf(&d), Ok((1, n5, n7)));
 }
 
+/// `len` counts the sentinel; `leaf(i)` is `(nf, next)` of used leaf `i`.
+fn imt_len_and_leaf<S: Suite>() {
+    let z = zero::<S>();
+    let mut imt = Imt::<S>::new(DEPTH);
+    assert_eq!(imt.len(), 1);
+    assert_eq!(imt.leaf(0), Some((z.clone(), z.clone())));
+    assert_eq!(imt.leaf(1), None);
+    let (n5, n2, n9) = (small::<S>(5), small::<S>(2), small::<S>(9));
+    for nf in [&n5, &n2, &n9] {
+        imt.insert(nf.clone()).unwrap();
+    }
+    assert_eq!(imt.len(), 4);
+    let expected = [(&z, &n2), (&n5, &n9), (&n2, &n5), (&n9, &z)];
+    for (i, (nf, next)) in expected.into_iter().enumerate() {
+        assert_eq!(imt.leaf(i as u64), Some((nf.clone(), next.clone())));
+        assert_eq!(
+            path_root::<S>(&imt_leaf::<S>(nf, next), &imt.path(i as u64)),
+            imt.root()
+        );
+    }
+    assert_eq!(imt.leaf(4), None);
+}
+
 fn random_imt<S: Suite>(rng: &mut SmallRng, n: usize) -> (Imt<S>, Vec<Digest<S::F>>) {
     let mut imt = Imt::<S>::new(DEPTH);
     let nfs: Vec<_> = (0..n).map(|_| random_digest::<S>(rng)).collect();
@@ -235,6 +258,7 @@ fn greatest_nullifier_has_no_next<S: Suite>() {
     // elements below p − 1 with overwhelming probability).
     let last = S::DIGEST_LEN - 1;
     above.0[last] += S::F::ONE;
+    assert_ne!(above.0[last], S::F::ZERO, "the bump wrapped at p − 1");
     assert!(digest_lt(max, &above));
     let (i, low, next) = imt.low_leaf(&above).unwrap();
     assert_eq!(&low, max);
@@ -289,6 +313,7 @@ macro_rules! suite_tests {
             #[test] fn greatest_nullifier_has_no_next() { super::greatest_nullifier_has_no_next::<$S>() }
             #[test] fn smallest_nullifier_has_sentinel_low_leaf() { super::smallest_nullifier_has_sentinel_low_leaf::<$S>() }
             #[test] fn full_when_all_leaves_used() { super::full_when_all_leaves_used::<$S>() }
+            #[test] fn imt_len_and_leaf() { super::imt_len_and_leaf::<$S>() }
         }
     )*};
 }
@@ -323,6 +348,26 @@ fn set_rejects_index_out_of_range() {
 #[should_panic(expected = "SparseTree: index out of range")]
 fn path_rejects_index_out_of_range() {
     let _ = SparseTree::<GlP2>::new(DEPTH).path(1 << 40);
+}
+
+#[test]
+#[should_panic(expected = "imt_leaf: nf must have DIGEST_LEN elements")]
+fn imt_leaf_rejects_short_nf() {
+    let z = Digest(vec![Goldilocks::ZERO; 4]);
+    let _ = imt_leaf::<GlP2>(&Digest(vec![Goldilocks::ZERO; 3]), &z);
+}
+
+#[test]
+#[should_panic(expected = "imt_leaf: next must have DIGEST_LEN elements")]
+fn imt_leaf_rejects_long_next() {
+    let z = Digest(vec![Goldilocks::ZERO; 4]);
+    let _ = imt_leaf::<GlP2>(&z, &Digest(vec![Goldilocks::ZERO; 5]));
+}
+
+#[test]
+#[should_panic(expected = "Imt: nf must have DIGEST_LEN elements")]
+fn low_leaf_rejects_wrong_length() {
+    let _ = Imt::<GlP2>::new(DEPTH).low_leaf(&Digest(vec![Goldilocks::ONE; 3]));
 }
 
 #[test]

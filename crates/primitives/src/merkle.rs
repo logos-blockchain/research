@@ -4,9 +4,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use p3_field::PrimeCharacteristicRing;
+use p3_field::{PrimeCharacteristicRing, PrimeField64};
 
-use crate::encode::digest_lt;
 use crate::suite::{Digest, Dst, Suite};
 
 /// A Merkle path, from the leaf level up to the root: `nodes[i]` is the
@@ -112,7 +111,18 @@ impl<S: Suite> SparseTree<S> {
 }
 
 /// Leaf of the nullifier IMT: `hash(NULLIFIER_IMT_LEAF_V1, nf ‖ next)`.
+/// Panics unless both digests have `DIGEST_LEN` elements.
 pub fn imt_leaf<S: Suite>(nf: &Digest<S::F>, next: &Digest<S::F>) -> Digest<S::F> {
+    assert_eq!(
+        nf.0.len(),
+        S::DIGEST_LEN,
+        "imt_leaf: nf must have DIGEST_LEN elements"
+    );
+    assert_eq!(
+        next.0.len(),
+        S::DIGEST_LEN,
+        "imt_leaf: next must have DIGEST_LEN elements"
+    );
     let input: Vec<S::F> = nf.0.iter().chain(&next.0).copied().collect();
     S::hash(Dst::NullifierImtLeafV1, &input)
 }
@@ -145,6 +155,14 @@ pub struct Imt<S: Suite> {
     tree: SparseTree<S>,
     /// `(nf, next)` of each used leaf, by index.
     leaves: Vec<ImtEntry<S::F>>,
+    /// Leaf index of each nullifier, keyed by [`order_key`].
+    index: BTreeMap<Vec<u64>, u64>,
+}
+
+/// The canonical integers of a digest's elements: `Vec<u64>` ordering is the
+/// digest order ([`crate::digest_lt`]) on digests of equal length.
+fn order_key<F: PrimeField64>(d: &Digest<F>) -> Vec<u64> {
+    d.0.iter().map(F::as_canonical_u64).collect()
 }
 
 /// `(nf, next)` of a used IMT leaf.
@@ -162,6 +180,7 @@ impl<S: Suite> Imt<S> {
         Self {
             tree,
             leaves: vec![(zero::<S>(), zero::<S>())],
+            index: BTreeMap::from([(order_key(&zero::<S>()), 0)]),
         }
     }
 
@@ -176,6 +195,7 @@ impl<S: Suite> Imt<S> {
         self.tree.set(low, imt_leaf::<S>(&low_nf, &nf));
         self.leaves[low as usize].1 = nf.clone();
         self.tree.set(index, imt_leaf::<S>(&nf, &old_next));
+        self.index.insert(order_key(&nf), index);
         self.leaves.push((nf, old_next));
         Ok(())
     }
@@ -188,23 +208,42 @@ impl<S: Suite> Imt<S> {
     /// The low leaf of `nf`, `(index, low_nf, next_nf)`: the leaf with the
     /// greatest `low_nf < nf` (the sentinel's zero is the least). Then
     /// `next_nf` is zero or `nf < next_nf`. `AlreadyPresent` if `nf` is in the
-    /// tree (zero included).
+    /// tree (zero included). Panics unless `nf` has `DIGEST_LEN` elements.
+    /// `O(log n)`.
     pub fn low_leaf(&self, nf: &Digest<S::F>) -> Result<LowLeaf<S::F>, ImtError> {
-        let mut low = 0;
-        for (i, (leaf_nf, _)) in self.leaves.iter().enumerate() {
-            if leaf_nf == nf {
-                return Err(ImtError::AlreadyPresent);
-            }
-            if digest_lt(leaf_nf, nf) && digest_lt(&self.leaves[low].0, leaf_nf) {
-                low = i;
-            }
+        assert_eq!(
+            nf.0.len(),
+            S::DIGEST_LEN,
+            "Imt: nf must have DIGEST_LEN elements"
+        );
+        let key = order_key(nf);
+        if self.index.contains_key(&key) {
+            return Err(ImtError::AlreadyPresent);
         }
-        let (low_nf, next) = self.leaves[low].clone();
-        Ok((low as u64, low_nf, next))
+        // The sentinel's zero key is the least key and `nf` is not zero, so a
+        // smaller key always exists.
+        let (_, &low) = self
+            .index
+            .range(..key)
+            .next_back()
+            .expect("the sentinel is below every non-zero nullifier");
+        let (low_nf, next) = self.leaves[low as usize].clone();
+        Ok((low, low_nf, next))
     }
 
     /// The path of leaf `index`. Panics unless `index < 2^depth`.
     pub fn path(&self, index: u64) -> MerklePath<S::F> {
         self.tree.path(index)
+    }
+
+    /// The number of used leaves, the sentinel included (so at least 1).
+    #[allow(clippy::len_without_is_empty)] // never empty: the sentinel
+    pub fn len(&self) -> usize {
+        self.leaves.len()
+    }
+
+    /// `(nf, next)` of leaf `index`, `None` if the position is unused.
+    pub fn leaf(&self, index: u64) -> Option<ImtEntry<S::F>> {
+        self.leaves.get(usize::try_from(index).ok()?).cloned()
     }
 }

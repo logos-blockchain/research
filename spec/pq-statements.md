@@ -234,8 +234,10 @@ level `i` (level 0 = leaves) and `selectors[i]` is bit `i` of the leaf index.
 
 A leaf that was never set is the zero digest `0^D`. The root of an empty subtree of
 height `h` is `E_h`: `E_0 = 0^D`, `E_{h+1} = compress(E_h, E_h)`; the empty tree of
-depth `d` has root `E_d`. An implementation stores only the set leaves and their
-ancestors (`SparseTree`).
+depth `d` has root `E_d`.
+
+*Note (non-normative).* The reference `SparseTree` stores only the set leaves and their
+ancestors, using `E_h` for every other node.
 
 ### 3.3 Nullifier indexed Merkle tree
 
@@ -295,8 +297,9 @@ Output of `python3 scripts/lottery_constants.py`:
 | KoalaBear | `p^4 = 0xf817e017d05fc017a060001fc000001` | `0x86926b01ae8c9d021bed293c776e28` | `0x247f6189ae44740e560e6bd398c8d` |
 | BN254 (check) | `p = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001` | `0x1a3fb997fd5838f2a1585ee090a95c88129ab25cc4d2e2d28f1a95f81d85465` | `0x71e790b4199113a9a00298d823c5716ddac764a110a45fe3b770bbb3e8a57` |
 
-The BN254 row equals the constants of the source; the script asserts it. The constants
-depend on the field only, so both suites of a field share them.
+The BN254 row equals the constants of the source, and the Goldilocks and KoalaBear rows
+equal the constants pinned in `crates/primitives/src/lottery.rs`; the script asserts
+both. The constants depend on the field only, so both suites of a field share them.
 
 ### 4.2 Public constants, threshold, win
 
@@ -308,8 +311,9 @@ For a given `S > 0`, computed outside the circuit with exact integers:
 `t1_pub` is `−⌊t1_constant / S²⌋` modulo `VRF_order`, as `t1 = p − ⌊t1_constant / S²⌋`
 in the source. The reduction matters only when `⌊t1_constant / S²⌋ = 0`, i.e.
 `S² > t1_constant` (`S > 2^58.6` on Goldilocks, `S > 2^56.6` on KoalaBear); then
-`t1_pub = 0`, as the field element `p − 0 = 0` of the circom circuit. Both constants are in `[0, VRF_order)`. `t0` and
-`t1_pub` are public inputs of the PoL statement. For the note value `v`:
+`t1_pub = 0`, as the field element `p − 0 = 0` of the circom circuit. Both constants
+are in `[0, VRF_order)`. `t0` and `t1_pub` are public inputs of the PoL statement. For
+the note value `v`:
 
     threshold = v · (t0 + t1_pub · v) mod VRF_order
               = (v · t0 − v² · ⌊t1_constant / S²⌋) mod VRF_order
@@ -360,11 +364,14 @@ within a relative `10^-6` of `φ_f(1/20)` in every suite (test).
 ### 4.4 Corner case: value above the inferred total stake
 
 The approximation holds for `α = v/S ≪ 1`. Over the reals,
-`v·t0 − v²·⌊t1_constant / S²⌋` is a downward parabola in `v`, with its peak at `v = S / −ln(1−f) ≈ 29.5 · S` and its second
-zero at `v ≈ 59.0 · S`. Past that zero, the real threshold is negative and wraps modulo
-`VRF_order` to a value close to `VRF_order`: the note wins nearly every slot. Further
-out, the threshold keeps wrapping, so `wins` oscillates between near-certain win and
-near-certain loss with `v/S`. This is the circom behaviour with `p` replaced by
+`v·t0 − v²·⌊t1_constant / S²⌋` is a downward parabola in `v`, with its peak at
+`v = S / −ln(1−f) ≈ 29.5 · S` and its second zero at `v ≈ 59.0 · S`. Past that zero,
+the real threshold is negative and wraps modulo `VRF_order` to `VRF_order` minus the
+deficit. Only just past the zero is the wrapped threshold close to `VRF_order`, so that
+the note wins nearly every slot: the win probability (threshold over `VRF_order`) is
+≈ 0.965 at `v = 60 · S`, 0.78 at `65 · S` and 0.56 at `70 · S`. Further out the deficit
+keeps growing and the threshold keeps wrapping, so the win probability oscillates
+between 0 and 1 with `v/S`. This is the circom behaviour with `p` replaced by
 `VRF_order`, kept deliberately: the source (`master`) analyses the regime (chain halt
 and partial restart, mass unstaking, early bootstrap, estimation failure), finds that
 large notes winning aggressively helps liveness until `S` catches up, and concludes
