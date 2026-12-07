@@ -3,7 +3,7 @@
 Normative specification of the post-quantum (hash-based STARK) counterparts of the
 Logos circuits. Security target: 128-bit classical for every commitment, nullifier and
 Merkle node. Only Poseidon2 and Rescue-Prime Optimized (RPO) are used as hashes.
-Reference implementation: `crates/primitives` (§1–§4) and `crates/statements` (§5).
+Reference implementation: `crates/primitives` (§1–§4) and `crates/statements` (§5–§6).
 
 ## 1. Suites and hashing
 
@@ -452,3 +452,109 @@ Sets"). It builds honest witnesses; it does not validate transactions.
   the path of leaf `i` to the eligible root, whose selectors are the bits of `i`; and,
   for a nullifier not in the set, its low leaf `(index, low_nf, next_nf)` and the path
   of `imt_leaf(low_nf, next_nf)` to the set's nullifier root (§3.3).
+
+## 6. ZKTransfer
+
+Reference implementation: `crates/statements/src/transfer.rs` (`check_transfer`).
+Circom counterpart: `mantle/transfer.circom`, instance `zkTransfer(4, 8, 40)`, at the
+commit of §5, cited as `:line`. Sizes: `MAX_INPUTS = 4` input slots, `MAX_OUTPUTS = 8`
+output slots, commitment paths of `DEPTH = 40` levels (the note set depth, §5.3). Below
+`a_i` is input flag `i`, `b_j` output flag `j`, `0^D` the zero digest.
+
+### 6.1 Public inputs
+
+In this order, as the circom `public` list (`:158`):
+
+1. `inputs_active`: 4 bits `a_0 … a_3`.
+2. `outputs_active`: 8 bits `b_0 … b_7`.
+3. `tx_cm_root`: a digest.
+4. `msg`: 32 bytes, the Mantle transaction hash.
+
+The flags are booleans; the circom checks `a(1 − a) = 0` (`:55`, `:123`), a circuit
+checks each flag to be a bit. `msg` is in no constraint: the circom binds it with the
+dummy `msg · msg` (`:36-39`); here the proof binds it through the Fiat–Shamir
+transcript, which absorbs the public inputs (fixed with the proof system). The native
+checker does not use it.
+
+### 6.2 Witness
+
+| Item | Type | Circom |
+|---|---|---|
+| per input `i`: `spending_sk_i` | secret `F_p^{SE}` | `inputs_spending_sk` |
+| `stake_pk_i`, `nonce_i` | digests | `inputs_stake_pk`, `inputs_nonce` |
+| `value_i` | 64-bit integer | `inputs_value` |
+| `path_i` | path of 40 levels (§3.1): nodes and selectors | `inputs_path`, `inputs_selectors` |
+| per output `j`: `pk'_j`, `stake_pk'_j` | digests | `outputs_pk`, `outputs_stake_pk` |
+| `value'_j` | 64-bit integer | `outputs_value` |
+| `nonce_randomness` | `F_p^{SE}` | `nonce_randomness` |
+
+The output nonces are not in the witness: the statement derives them. A witness of
+another shape (paths of other than 40 levels, digests or secrets of other lengths) is
+not a witness of the statement; the reference implementation panics on it.
+
+### 6.3 Outputs
+
+`nullifiers`: 4 digests `N_0 … N_3`; `commitments`: 8 digests `C_0 … C_7`;
+`excess_value`: an integer in `[0, 4 · (2^64 − 1)]` (`u128` in the reference
+implementation). Circom: `inputs`, `outputs`, `excess_value`.
+
+### 6.4 Derivations
+
+For every input slot, active or not (§5.2 derivations):
+
+| | Definition | Circom |
+|---|---|---|
+| nullifier key | `nf_key_i = nullifier_key(spending_sk_i)` | `:41-49` |
+| public key | `pk_i = public_key(nf_key_i)` | `:41-49` |
+| commitment | `cm_i = note_commitment(value_i, nonce_i, pk_i, stake_pk_i)` | `:53-61` |
+| nullifier | `nf_i = note_nullifier(cm_i, nf_key_i)` | `:64-68` |
+| root | `root_i = path_root(cm_i, path_i)` | `:84-95` |
+| output nullifier | `N_i = nf_i` if `a_i`, else `0^D` | `:72` |
+
+Then the outputs:
+
+| | Definition | Circom |
+|---|---|---|
+| nonce seed | `seed = nonce_seed(N_0, N_1, N_2, N_3, nonce_randomness)` | `:101-108` |
+| output nonce | `nonce'_j = output_nonce(seed, j)`, every `j < 8` | `:110-116` |
+| commitment | `cm'_j = note_commitment(value'_j, nonce'_j, pk'_j, stake_pk'_j)` | `:124-128` |
+| output commitment | `C_j = cm'_j` if `b_j`, else `0^D` | `:131` |
+
+The seed hashes the masked nullifiers `N_i` in slot order, then the randomness, with
+the `NONCE_SEED_V1` tag in the sponge capacity (§1.2, §5.2). An inactive input enters
+the seed as `0^D`, so its keys, nonce and path do not reach any output.
+
+### 6.5 Constraints
+
+The statement holds iff all of these hold. `check_transfer` checks them in this
+order and returns the first violated one; within a check the lowest slot (for C2 the
+least pair `(i, j)` in lexicographic order) is reported.
+
+| # | Constraint | Violation | Circom |
+|---|---|---|---|
+| C1 | `¬a_i ⇒ value_i = 0`, every `i` | `InactiveInputHasValue(i)` | `:70` |
+| C2 | `a_i ∧ a_j ⇒ N_i ≠ N_j`, every `i < j` | `DuplicateNullifier(i, j)` | `:75-80` |
+| C3 | `a_i ⇒ root_i = tx_cm_root`, every `i` | `InputNotInTree(i)` | `:84-97` |
+| C4 | `¬b_j ⇒ value'_j = 0`, every `j` | `InactiveOutputHasValue(j)` | `:130` |
+| C5 | `Σ_i value_i ≥ Σ_j value'_j` | `Unbalanced` | `:136-155` |
+
+- **C2** is the circom `DistinctWhenActive` (`misc/comparator.circom:83-104`): only
+  pairs of active inputs are compared, so the zero nullifiers of inactive inputs are
+  not duplicates. Digests are equal iff every element is equal.
+- **C3**: an inactive input needs no valid path; its root is computed and not
+  compared, as in the circom. The circom also checks every selector to be a bit
+  (`:86-88`); here a selector is a boolean, and a circuit checks it to be a bit.
+- **C5**: the sums are integers (below `2^67`, no wrap); `excess_value = Σ_i value_i −
+  Σ_j value'_j`. The circom compares them with `SafeLessThan(74)` (`:151-154`) and
+  outputs the difference (`:155`).
+- **Range.** Every value is a 64-bit integer by type, which makes the circom 64-bit
+  range check of the output values (`Num2Bits(64)`, `:136-140`) implicit. In a circuit,
+  where a value is its limbs (§2.1), every limb of every output value is range-checked
+  to its limb width. The circom does not range-check input values: they are the values
+  of notes whose commitments are under `tx_cm_root`.
+
+*Note (non-normative).* `build_transfer(rng, n_in, n_out)` builds an honest instance: a
+ledger with one note set holding the `n_in` input notes among decoys, inputs active in
+slots `0 … n_in − 1`, outputs active in slots `0 … n_out − 1`, uniform 64-bit input
+values, output values summing to at most the input sum, and `tx_cm_root` the set's
+commitment root. Its inactive inputs have random keys and nonce and a random path.
