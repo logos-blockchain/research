@@ -3,7 +3,8 @@
 Normative specification of the post-quantum (hash-based STARK) counterparts of the
 Logos circuits. Security target: 128-bit classical for every commitment, nullifier and
 Merkle node. Only Poseidon2 and Rescue-Prime Optimized (RPO) are used as hashes.
-Reference implementation: `crates/primitives` (§1–§4) and `crates/statements` (§5–§9).
+Reference implementation: `crates/primitives` (§1–§4) and `crates/statements` (§5–§9,
+§11).
 
 ## 1. Suites and hashing
 
@@ -128,11 +129,11 @@ constants of the AIR, never witness values (§2.6 O4).
 
 **Security.** For each pair `(n, dst)` the sponge is a sponge with a fixed initial
 capacity; distinct pairs give distinct initial capacities (`n < p` is encoded exactly
-and the 13 statement tags are pairwise distinct, §1.3). In the ideal-permutation model
-the sponge is indifferentiable from a random oracle up to `≈ q²/p^D` for `q`
-permutation queries (Bertoni et al., EUROCRYPT 2008), i.e. `≈ 2^-256` and `2^-278.9`
-per query pair. With `c = D · log2 p` the capacity in bits (256 and 278.9), the generic
-bounds are:
+and the 13 statement tags and the wallet tag are pairwise distinct, §1.3). In the
+ideal-permutation model the sponge is indifferentiable from a random oracle up to
+`≈ q²/p^D` for `q` permutation queries (Bertoni et al., EUROCRYPT 2008), i.e. `≈ 2^-256`
+and `2^-278.9` per query pair. With `c = D · log2 p` the capacity in bits (256 and
+278.9), the generic bounds are:
 
 - collision: `2^{c/2}`, 128 bits (Goldilocks) and 139.4 bits (KoalaBear);
 - preimage and second preimage: also `2^{c/2}`, not `2^c`. A multi-block
@@ -145,12 +146,12 @@ KoalaBear claim is therefore 128 bits (generic 139.4; the permutation's design l
 128), here and wherever a KoalaBear figure exceeds 128.
 
 Collisions across `(n, dst)` pairs are inner collisions of the same bound, plus an
-IV-hit term. There are `13 · p` valid initial capacities (any `n`, 13 tags), and a
-query whose output capacity is one of them restarts a valid hash of some `(n, dst)`:
-probability `13/p^{D−1}` per query. The cross-`(n, dst)` advantage is
-`≲ q²/p^D + 13q/p^{D−1}`; the second term is `2^-188.3 · q` (Goldilocks) and
-`2^-244.2 · q` (KoalaBear), `2^-60.3` at `q = 2^128` on Goldilocks: negligible, but a
-separate term.
+IV-hit term. There are `14 · p` valid initial capacities (any `n`; the 13 statement
+tags and the wallet tag, §1.3), and a query whose output capacity is one of them
+restarts a valid hash of some `(n, dst)`: probability `14/p^{D−1}` per query. The
+cross-`(n, dst)` advantage is `≲ q²/p^D + 14q/p^{D−1}`; the second term is
+`2^-188.2 · q` (Goldilocks) and `2^-244.1 · q` (KoalaBear), `2^-60.2` at `q = 2^128` on
+Goldilocks: negligible, but a separate term.
 
 ### 1.3 DST tags
 
@@ -158,9 +159,13 @@ separate term.
 (`misc/constants.circom`): `""` (`Empty`), `KDF`, `NF_KDF_V1`, `NOTE_CM_V1`,
 `NOTE_NF_V1`, `ELIGIBLE_SET_LEAF_V1`, `NULLIFIER_IMT_LEAF_V1`, `NONCE_SEED_V1`,
 `REWARD_NONCE_V1`, `LEAD_V1`, `NONCE_CONTRIB_V1`, `SELECTION_RANDOMNESS_V1`,
-`KEY_NULLIFIER_V1` (the *statement tags*), then two tags reserved for proof-system
-hashing (§1.5), `PROOF_LEAF_V1` and `PROOF_TRANSCRIPT_V1`, which no statement uses
-(`crates/statements/tests/permutations.rs` checks every hash of the three checkers).
+`KEY_NULLIFIER_V1` (the *statement tags*); then the *wallet tag*
+`REWARD_RANDOMNESS_V1` (logos-lips, branch `tl/unique_commitments`,
+`wallet-technical-standard.md` § "Leader Reward Notes"), which only the wallet
+derivation of `reward_randomness` uses (§11.3); then two tags reserved for proof-system
+hashing (§1.5), `PROOF_LEAF_V1` and `PROOF_TRANSCRIPT_V1`. No statement uses the last
+three (`crates/statements/tests/permutations.rs` checks every hash of the three
+checkers).
 
 `tag(dst) ∈ F_p^{D−1}`:
 
@@ -172,8 +177,8 @@ hashing (§1.5), `PROOF_LEAF_V1` and `PROOF_TRANSCRIPT_V1`, which no statement u
 3. The tag is `state[D..2D−1]`, the first `D − 1` squeezed elements.
 
 The tags are constants of the suite (computed once). The derivation has no length
-encoding; it is only applied to the 15 fixed names, none of which ends in a NUL byte,
-and the resulting 15 tags are checked pairwise distinct and non-zero for every suite. A
+encoding; it is only applied to the 16 fixed names, none of which ends in a NUL byte,
+and the resulting 16 tags are checked pairwise distinct and non-zero for every suite. A
 non-zero tag also separates the main sponge (capacity `[n, tag]`) from the tag
 derivation itself (capacity zero).
 
@@ -212,9 +217,9 @@ adversary is on one of them (forward) or returns one (inverse), the outputs are
 uniform up to `Q²/p^W` for `Q` outputs, as in the collision argument above. Such a
 query needs the seed: probability `≤ q/2^H` for a seed of min-entropy `H` bits. The
 seed hashes the public input nullifiers and the secret `nonce_randomness`
-(`SE` elements); with `nonce_randomness` uniform and secret, `H = SE · log2 p` and the
-PRF advantage is `≲ q/p^{SE} + Q²/p^W`: 192 bits (Goldilocks) and 185.9 bits
-(KoalaBear), claimed at the 128-bit design level.
+(`SE` elements); with `nonce_randomness` uniform and secret (§11.3 R1),
+`H = SE · log2 p` and the PRF advantage is `≲ q/p^{SE} + Q²/p^W`: 192 bits
+(Goldilocks) and 185.9 bits (KoalaBear), claimed at the 128-bit design level.
 
 **Separation from the sponge.** Both modes use `P`. For the same permutation input `x`
 the sponge outputs `y[D..2D]` and the compression `l + r + y[0..D] + y[D..2D]`; they
@@ -235,7 +240,8 @@ rate `state[D..W]`; a prover whose library uses another layout maps it), stateme
 hashing applies `P` to four kinds of input:
 
 - (S1) a sponge's first block: capacity `[n, tag(dst)]`, `dst` one of the 13
-  statement tags (§1.2);
+  statement tags (§1.2) or the wallet tag (§1.3), whose derivation (§11.3) is a sponge
+  of §1.2 outside every statement;
 - (S2) the tag derivation's first block: capacity zero (§1.3);
 - (S3) a sponge's later block: capacity a previous permutation output;
 - (J) Jive: `l ‖ r ‖ 0^{W−2D}`, lanes `2D..W` zero (§1.4).
@@ -261,7 +267,7 @@ Disjoint by construction, for every block and every node:
 - a proof-sponge input and J: lane `W − 1` is `1`, in J it is `0`;
 - a proof compression input and J: lane `2D` is `1`, in J it is `0`;
 - a proof sponge's first block and S1, S2: capacity lanes `1..D` hold a proof tag,
-  and the 15 tags are pairwise distinct and non-zero (checked for every suite);
+  and the 16 tags are pairwise distinct and non-zero (checked for every suite);
 - a proof-sponge input and a proof compression input: lane `W − 1` is `1`, resp. `0`.
 
 The remaining coincidences need a permutation output (a sponge capacity after a
@@ -269,9 +275,9 @@ block, or a digest `l`, `r` of a node) to hit a value the other use fixes: a pro
 sponge's later capacity or a node's `l` hitting an S1/S2 capacity, or a statement
 sponge's later capacity hitting a proof starting capacity, has probability
 `≤ 15/p^{D−1}` per query (the IV-hit term of §1.2): of the `p^D` capacities, the
-statement starting capacities number `13p + 1` (`[n, tag]` for the 13 statement tags
-and any `n`, and the zero capacity of S2, which is not a tag) and the proof starting
-capacities `p + 1` (`[len, tag(PROOF_LEAF_V1)]` for any `len`, and
+statement starting capacities number `14p + 1` (`[n, tag]` for the 13 statement tags
+and the wallet tag and any `n`, and the zero capacity of S2, which is not a tag) and
+the proof starting capacities `p + 1` (`[len, tag(PROOF_LEAF_V1)]` for any `len`, and
 `[0, tag(PROOF_TRANSCRIPT_V1)]`), both `≤ 15p`; `15/p^{D−1}` is `2^-188.1` on
 Goldilocks, `2^-244.0` on KoalaBear. A later input of one use equal to one of `E`
 inputs evaluated by the other has probability `≤ E/p^D` (a generic collision on the
@@ -325,7 +331,7 @@ integer and becomes one element. A chunk is below `2^56` resp. `2^24`, hence bel
 so nothing is reduced. The empty input gives no element. Used for the DST names (§1.3)
 and the byte inputs `msg` and `k_part_*` (§2.5). It has no length encoding and is not
 injective across lengths: `"A"` and `"A\0"` give the same elements. Every use has a
-fixed length (the 15 DST names; `msg` 32 bytes; `k_part_one`, `k_part_two` 16 bytes
+fixed length (the 16 DST names; `msg` 32 bytes; `k_part_one`, `k_part_two` 16 bytes
 each), and a byte input is absorbed only at its fixed length or length-prefixed, the
 Fiat–Shamir transcript included (§2.6 O6).
 
@@ -428,9 +434,10 @@ constrained bit: where the statement requires the comparison (P0–P4, Q0–Q2, 
 residue and canonical checks of O1 and O3) it is constrained to 0. Where the comparison
 is one alternative (P5 and the unspent part of Q4: `next_nf = 0^D` or `nf < next_nf`)
 or, in PoQ, where only the selected role's check must hold (Q3–Q5), the last borrow is
-an output bit: it enters the disjunction, and the bits of the lottery, unspent and PoW
-comparisons enter the role check of §8.5, as the circom's `is_leader` and
-`is_winning_pow` do. Every range check of a chain (its limbs,
+an output bit. The bit that enters is `1 − β`, with `β` the last borrow: a last borrow
+of 1 means the comparison fails. `1 − β` enters the disjunction, and the bits `1 − β` of
+the lottery, unspent and PoW comparisons enter the role check of §8.5, as the circom's
+`is_leader` and `is_winning_pow` do. Every range check of a chain (its limbs,
 differences and borrows) stays unconditional, whatever the role. A one-element
 difference `c − a − 1 < 2^w` is a sound comparison only for operands below `2^w` with
 `2^{w+1} ≤ p` (Q2: `w = 20`), since a negative difference must wrap above `2^w`. It is
@@ -473,7 +480,7 @@ s_i = 1`) and `pre_i = Σ_{t>i} s_t` (1 before the selected index), the circuit
 constrains `pre_i · (a_i − b_i) = 0` for every `i` (equality of elements, which is
 equality of canonical integers) and `[a_j] < [b_j]` at the selected index `j`, by a
 borrow chain on canonical limbs. Equivalently, per element: `eq_i` by an inverse gadget,
-`lt_i` by a borrow chain whose last borrow is an output bit, and `a < b` as `Σ_i lt_i ·
+`lt_i = 1 − β` with `β` the last borrow of a borrow chain, and `a < b` as `Σ_i lt_i ·
 Π_{t<i} eq_t`. A deciding index that is only a hint, with the earlier elements
 unconstrained, lets a prover decide at a later index: `a < b` whenever some element of
 `a` is below that of `b`.
@@ -1086,7 +1093,10 @@ panics).
   Against `SE` = 2 / 5 (before review D2), exactly one derivation per field costs one
   more permutation (bold): the entropy contribution on Goldilocks (8 → 9 elements,
   `R = 8`; PoL) and the selection randomness on KoalaBear (15 → 16, `R = 15`; PoQ).
-  `crates/statements/tests/permutations.rs` measures every row on the checkers.
+  `crates/statements/tests/permutations.rs` measures every row on the checkers. The
+  wallet derivation of `reward_randomness` (§11.3, `REWARD_RANDOMNESS_V1`, `SE + L`
+  elements: 5 / 10) costs one permutation; no statement applies it, and the same test
+  checks that no checker hashes with its tag.
 - **Output nonce.** The circom `Compression(seed, i)` compresses the seed with the
   field element `i`; here the right input is the digest `[i, 0, …, 0]`, `i` the output
   index (`0 ≤ i < 8` in ZKTransfer). Distinct indices `i < p` give distinct nonces (up
@@ -1182,9 +1192,11 @@ does not use it.
 | `value'_j` | 64-bit integer | `outputs_value` |
 | `nonce_randomness` | `F_p^{SE}` | `nonce_randomness` |
 
-The output nonces are not in the witness: the statement derives them. A witness of
-another shape (paths of other than 40 levels, digests or secrets of other lengths) is
-not a witness of the statement; the reference implementation panics on it.
+The output nonces are not in the witness: the statement derives them. The output
+commitments hide their notes only if `nonce_randomness` is uniform and fresh for each
+transfer (§11.3 R1). A witness of another shape (paths of other than 40 levels,
+digests or secrets of other lengths) is not a witness of the statement; the reference
+implementation panics on it.
 
 ### 6.3 Outputs
 
@@ -1327,7 +1339,8 @@ native checker does not use it.
 The witness holds the nullifier key (circom `nf_sk`), not the spending key: the note
 public key and nullifier derive from it (§5.2), and the circom does the same
 (`:56-60`). The wallet default is `staking_sk = nf_key` (cold staking, §5.2); the
-statement does not require it. The two set paths share
+statement does not require it. A wallet derives `reward_randomness` from `staking_sk`
+and `slot` (§11.3 R3); the statement takes any value. The two set paths share
 `set_selectors`, as in the circom (`:92`, `:215`): the aged and the latest witnesses
 are of the same set. A witness of another shape (paths of other than 40 levels, digests
 or secrets of other lengths) is not a witness of the statement; the reference
@@ -1410,7 +1423,8 @@ positive), so that a nonce wins with probability ≈ 0.13; the nonce is drawn ag
 the note wins. The ledger has three note sets, each with decoy commitments and a spent
 nullifier, the note in a random set among decoys. The aged state is a snapshot; then one
 more commitment is appended to, and one more nullifier inserted into, every set, so that
-every aged root differs from its latest counterpart. The note itself is unspent.
+every aged root differs from its latest counterpart. The note itself is unspent. The
+reward randomness is derived from `staking_sk` and `slot` (§11.3 R3).
 
 ## 8. PoQ
 
@@ -1507,12 +1521,13 @@ is derived from the low leaf (§8.4), so the low leaf is a leaf of the IMT at th
 freeze. The circom checks `selector ∈ {0, 1, 2}` (`:72-75`); here `role` is one of
 three values by type, and a circuit encodes it so that only these three are possible
 (with the AIR). `pow_nonce` has `SE` elements, as `core_sk` and `staking_sk`: the three
-keys share one input of the selection randomness (§8.4), so they have one length, and
-each has `SE · log2 p` bits (§5.2 Key security). Every branch has the statement's
-shape whatever the role, as in the circuit, where every branch is computed: a witness
-of another shape in any branch (paths of other than 20 or 40 levels, digests or
-secrets of other lengths) is not a witness of the statement; the reference
-implementation panics on it.
+keys share one input of the selection randomness (§8.4), so they have one length. Each
+has `SE · log2 p` bits (§5.2 Key security) only if drawn uniformly: the statement
+accepts any value, and the sampling rules of §11.3 (R4 distinct secrets per role, R5
+`pow_nonce`) make it so. Every branch has the statement's shape whatever the role, as
+in the circuit, where every branch is computed: a witness of another shape in any
+branch (paths of other than 20 or 40 levels, digests or secrets of other lengths) is
+not a witness of the statement; the reference implementation panics on it.
 
 ### 8.3 Outputs
 
@@ -1567,7 +1582,7 @@ code with `check_pol`. Then, for the selected role, with `L` the number of limbs
   KoalaBear). Core and Pow share `x = pol_epoch_nonce`: a node with `pow_nonce =
   core_sk` gets the same key nullifier from both roles at one index, so it has
   `max(core_quota, pow_quota)` messages, not their sum. Reusing a secret across roles
-  merges quotas and never amplifies them.
+  merges quotas and never amplifies them; it links the roles, which §11.3 R4 forbids.
 - **Tagged hashes.** The circom derives the key nullifier as `Compression(dst, sr)`;
   here the tag is in the sponge capacity and `sr` is the input, as for the keys of
   §5.2. The PoW ticket is the circom `Poseidon2_hash(2)` of the nonce and the epoch
@@ -1740,7 +1755,7 @@ cites the obligation of §2.6 that replaces it.
 | `:72` | `N_i = nf_i · a_i` | §6.4 output nullifier |
 | `:75-80` | active nullifiers distinct | §6.5 C2 |
 | `:86-88` | input path selectors are bits | §6.5 C3 note; §3.1 |
-| `:90-95` | input root | §6.4 root |
+| `:90-95` | input root | §6.4 root; the Jive lanes constant (§2.6 O4) |
 | `:97` | `a_i · (root_i − tx_cm_root) = 0` | §6.5 C3, for every one of the `D` elements (§2.6 O5) |
 | `:101-108` | nonce seed | §6.4; §5.2; constant lanes (§2.6 O4) |
 | `:110-116` | output nonces | §6.4; §5.2; the padding of `[i, 0, …, 0]` and the Jive lanes constant (§2.6 O4) |
@@ -1763,9 +1778,9 @@ cites the obligation of §2.6 that replaces it.
 | `:50-54` | set and commitment selectors are bits | §7.5 Selectors; §8.5 Selectors |
 | `:58-62` | public key from `nf_sk` (here `nf_key`), staking key from `staking_sk` | §7.4; §8.4 note; constant lanes (§2.6 O4) |
 | `:66-71` | note commitment | §7.4; §8.4 note; constant lanes (§2.6 O4) |
-| `:76-81` | aged commitment root | §7.4; §8.4 aged |
+| `:76-81` | aged commitment root | §7.4; §8.4 aged; the Jive lanes constant (§2.6 O4) |
 | `:83-87` | aged set leaf | §7.4; §5.2; constant lanes (§2.6 O4) |
-| `:89-95` | `aged_ok`: the set leaf under `eligible_aged` | §7.5 P1; §8.4 aged; all `D` elements (§2.6 O5) |
+| `:89-95` | `aged_ok`: the set leaf under `eligible_aged` | §7.5 P1; §8.4 aged; the Jive lanes constant (§2.6 O4); all `D` elements (§2.6 O5) |
 | `:99-103` | ticket | §7.4; §8.4 lottery; constant lanes (§2.6 O4) |
 | `:107-110` | threshold `v · (t0 + t1 · v)` | §4.2 (modulo `VRF_order`); §7.5 P2; the integer identity with a canonical residue and a bounded quotient, in multiplication limbs (§2.6 O3) |
 | `:114-116` | `ticket < threshold` | §7.5 P2; §8.4 lottery; radix conversion and a borrow chain (§2.6 O1, O3) |
@@ -1775,9 +1790,9 @@ cites the obligation of §2.6 that replaces it.
 | `:180-182` | note nullifier | §7.4; constant lanes (§2.6 O4) |
 | `:186-188` | low leaf selectors are bits | §7.5 Selectors |
 | `:193-197` | IMT leaf | §3.3; §7.4; constant lanes (§2.6 O4) |
-| `:199-204` | latest nullifier root | §7.4 |
+| `:199-204` | latest nullifier root | §7.4; the Jive lanes constant (§2.6 O4) |
 | `:206-210` | latest set leaf | §7.4; constant lanes (§2.6 O4) |
-| `:212-219` | latest set leaf under `eligible_latest` | §7.5 P3; all `D` elements (§2.6 O5) |
+| `:212-219` | latest set leaf under `eligible_latest` | §7.5 P3; the Jive lanes constant (§2.6 O4); all `D` elements (§2.6 O5) |
 | `:224-227` | `low_nf < nf` | §7.5 P4; canonical elements (§2.6 O1) |
 | `:229-234` | `next_nf = 0` or `nf < next_nf` | §7.5 P5; canonical elements, the zero test on all `D` elements (§2.6 O1, O5) |
 | `:237-244` | entropy contribution | §7.3; §7.4; §5.2; constant lanes (§2.6 O4) |
@@ -1799,9 +1814,9 @@ cites the obligation of §2.6 that replaces it.
 | `:84-88` | `pol_sl − first`, `last − pol_sl` `< 2^64` | §8.5 Q1: borrow chains on range-checked limbs (§2.6 O1) |
 | `:91-97` | `index < quota(role)`, both `< 2^20` | §8.5 Q2 (§2.6 O1) |
 | `:100-102` | `zk_id` | §8.4 core key; constant lanes (§2.6 O4) |
-| `:105-115` | `zk_id` under `core_root` (with `:109` selectors are bits) | §8.4 registered; §8.5 Q3, Selectors; all `D` elements (§2.6 O5) |
+| `:105-115` | `zk_id` under `core_root` (with `:109` selectors are bits) | §8.4 registered; §8.5 Q3, Selectors; the Jive lanes constant (§2.6 O4); all `D` elements (§2.6 O5) |
 | `:118-121` | low leaf selectors are bits | §8.5 Selectors |
-| `:122-132` | aged nullifier root from the low leaf | §8.4 aged nullifier root |
+| `:122-132` | aged nullifier root from the low leaf | §8.4 aged nullifier root; the Jive lanes constant (§2.6 O4) |
 | `:137-153` | `would_win_leadership` against `pol_eligible_aged` | §8.4 note, aged, lottery; §10.3; constant lanes (§2.6 O4) |
 | `:156-159` | note nullifier | §8.4 nullifier; constant lanes (§2.6 O4) |
 | `:160-171` | `low_nf < nf`, `next_nf = 0` or `nf < next_nf` | §8.4 unspent at the freeze (§2.6 O1, O5) |
@@ -1823,3 +1838,134 @@ of §2.6 (O2–O6) have no circom counterpart either: in the circom the BN254 sc
 holds every value and sum without wrapping and is the ring of the lottery, a digest is
 one element, `Poseidon2_hash` and `Compression` fix their own lanes, and the verifier
 takes every public signal, outputs included.
+
+## 11. Privacy
+
+What each statement makes public, what it keeps hidden, under which conditions, and the
+sampling rules these conditions need. A statement hides its witness only if its proof
+is zero-knowledge; the proof system's conditions (hiding commitments and salts, mask
+randomness, lookups) belong to plan 2 and are not restated here. This section states
+what the statements add: which public values are functions of which secrets, and how
+much entropy these secrets must carry. Bits are classical; as in §1.2, every figure
+above 128 is a generic figure, claimed at 128, the design level of the permutations.
+Reference implementation: `reward_randomness` in `crates/statements/src/notes.rs`. The
+builders (`build_transfer`, `build_pol`, `build_poq`) follow §11.3, drawing from the
+caller's generator (seeded for the vectors of §9, hence neither secret nor fresh
+there).
+
+### 11.1 Public and hidden
+
+| Statement | Public: inputs and outputs | Hidden: the witness |
+|---|---|---|
+| ZKTransfer (§6) | the number of inputs and of outputs (the flags; Mantle sets them from the lengths of its lists, §5.3), `tx_cm_root`, `msg`; the input nullifiers, the output commitments, `excess_value` | which notes are spent (commitments, positions, values, keys, nonces); the values, keys and nonces of the outputs; `nonce_randomness` and the seed |
+| PoL (§7) | `slot`, `epoch_nonce`, `t0`, `t1`, `eligible_aged`, `eligible_latest`, `msg`, `reward_value`; `entropy_contribution`, `reward_commitment`; and that some aged, unspent note wins `slot` | the note (commitment, value, nonce, keys), its note set and position, its nullifier; `nf_key`, `staking_sk`; `reward_public_key`, `reward_randomness` |
+| PoQ (§8) | the three quotas, `core_root`, `k_part_one`, `k_part_two`, `pol_epoch_nonce`, `pol_t0`, `pol_t1`, the window, `pol_eligible_aged`, `pow_blend_difficulty`; `key_nullifier` | the role and `index`; Core: `core_sk` and its position; Leader: the note, its set, `pol_sl` within the window, `nf_key`, `staking_sk`; Pow: `pow_nonce` |
+
+Every public output that depends on the witness is a hash with a secret input of `SE`
+elements: a nullifier (`nf_key`), an output commitment (`nonce_randomness`, through the
+seed and the keyed Jive of §1.4), the entropy contribution (`staking_sk`), the reward
+commitment (`reward_randomness`; `reward_value` is public), the key nullifier (`core_sk`,
+`staking_sk` or `pow_nonce`). An observer who guesses the secret recomputes the output
+and links it; the claims below are the cost of that guess.
+
+### 11.2 Claims and hiding conditions
+
+`SE · log2 p` is 192 (191.999999999) on Goldilocks and 185.9 on KoalaBear (§5.2 Key
+security). *One target*: the cost of linking one given output. *T targets*: the cost of
+linking some output of `T`, where one guess can be tested against all `T` (§5.2: `pk`,
+`stake_pk` and `zk_id` are one pool), `SE · log2 p − log2 T`: 172 / 165.9 at
+`T = 2^20`, at least 128 for `log2 T < 63.999999999` (Goldilocks) and `< 57.9`
+(KoalaBear). Review rows: the internal security review of 2026-12-07 §3.
+
+| Claim | Rests on | One target | T targets | Conditions | Review |
+|---|---|---|---|---|---|
+| Output commitments hide their notes (value, keys) | `nonce_randomness` | `SE · log2 p`, claimed 128 (the PRF bound of §1.4) | no amortization: the seed hashes the transfer's input nullifiers, which no other transfer shares (§6.5 Precondition, at least one active input), so a guess of `nonce_randomness` tests one transfer | R1, R2 | 22, 46 |
+| The reward commitment hides `reward_public_key` | `reward_randomness`, hence `staking_sk` | `SE · log2 p` (the truncated output: about 0.83 bit less, as `nf_key`, §5.2), claimed 128; the slot is in the reward nonce, so a guess tests one slot | through `staking_sk`: the bound of §5.2 | R3 | 24 |
+| A nullifier is unlinkable to its commitment, and the spent note stays hidden | `nf_key` | `SE · log2 p`, claimed 128 | `SE · log2 p − log2 T` (§5.2) | `nf_key` secret; the cold-staking node links (§11.4) | 26, 27, 46 |
+| PoL: the note, its set, value and keys stay hidden; entropy contributions are unlinkable across slots and to the note | `staking_sk` (the entropy contribution; no other output depends on the note) | `SE · log2 p`, claimed 128 | `SE · log2 p − log2 T` (§5.2) | `staking_sk` secret; the cold-staking node links (§11.4) | 48 |
+| PoQ Core and Leader: the key nullifier is unlinkable to the key; the role and `index` stay hidden | `core_sk` (Core), `staking_sk` (Leader) | `SE · log2 p`, claimed 128 | against `M` registered keys (the `zk_id` under `core_root` are public): `SE · log2 p − log2 M`, 172 / 165.9 at `M = 2^20` | R4 | 50 |
+| PoQ Pow: the same | `pow_nonce` | `SE · log2 p`, claimed 128 | against `N` Pow-role nodes: `SE · log2 p − log2 N` | R4, R5; without R5 the entropy of `pow_nonce` (Z6) | 51 |
+
+The role is never hashed (§8.4): a key nullifier reveals its role only to a holder of
+its key. The figures are those of a generic search; algebraic (CICO) attacks work one
+target at a time and are bounded by the 128-bit design level (§5.2).
+
+### 11.3 Sampling rules (normative)
+
+The statements accept any value of these witnesses; the claims of §11.2 hold only if
+wallets and nodes follow these rules. "Uniform" means drawn from a cryptographically
+secure source (the OS entropy, or a CSPRNG seeded from it).
+
+- **R1. `nonce_randomness`** is uniform on `F_p^{SE}` and fresh for every ZkTransfer,
+  never reused, constant or derived from public data. With constant or low-entropy
+  randomness, every output nonce follows from the public nullifiers, and an observer
+  who knows a recipient's `pk` finds the 64-bit value by search. (Wallet standard,
+  logos-lips branch `tl/unique_commitments`, `wallet-technical-standard.md` § "Transfer
+  Output Nonces".)
+- **R2. Nonces.** The sender gives each receiver the nonce of its own output only,
+  never the seed and never another output's nonce: the seed yields every output nonce,
+  and a nonce with its note opens the commitment. The prover's trace holds the seed and
+  every nonce; it is hidden only by the proof's zero-knowledge.
+- **R3. `reward_randomness`** of the leader reward note is derived from the staking
+  secret key the leader leads with and the slot of the PoL:
+
+      reward_randomness(staking_sk, slot) = the first SE elements of
+                                            hash(REWARD_RANDOMNESS_V1, staking_sk ‖ limbs(slot))
+
+  the native port of the wallet standard's `zkhash(REWARD_RANDOMNESS_V1, staking_sk,
+  slot)` (hash mode; § "Leader Reward Notes"): the tag in the capacity (§1.3), the
+  inputs in its order, the slot as its limbs (§2.1), and `SE` elements, truncated as
+  the nullifier key (§5.2), since `reward_randomness` is a secret of `SE` elements here
+  (§7.2). One permutation (§5.2). It stays secret as long as `staking_sk` does, is a
+  fresh value for every slot, and lets a wallet recovered from its seed find its
+  reward notes (the wallet standard's reason). Never a constant or a public value:
+  `reward_value` is public, so the commitment would reveal `reward_public_key` to a
+  search over candidate keys.
+- **R4. Distinct secrets per role.** A node's `core_sk`, `staking_sk` and `pow_nonce`
+  are independent secrets. `core_sk` is uniform on `F_p^{SE}` and serves only as the
+  core key: never a spending key, a nullifier key, a staking key or a `pow_nonce`.
+  `public_key` takes one tag (`KDF`) for `pk`, `stake_pk` and `zk_id` (§5.2), so a
+  `core_sk` reused as a nullifier or staking key gives `zk_id = pk` or `zk_id =
+  stake_pk`, which links the core node, whose `zk_id` is public under `core_root`, to
+  its notes; and `pow_nonce = core_sk` gives the Core and the Pow role one key
+  nullifier per index (§8.4). The one sharing allowed is the wallet default
+  `staking_sk = nf_key` (cold staking, `stake_pk = pk`, §5.2), which links the note to
+  its staking key by design; it is the reason `pk` and `stake_pk` share `KDF`.
+  (Review Z7 offers a separate DST for `zk_id` instead; this specification keeps the
+  circom derivation and makes the separation a sampling rule.)
+- **R5. `pow_nonce`** is uniform on `F_p^{SE}` for every attempt of the PoW search:
+  either `SE` fresh uniform elements per attempt, or attempt `j` is `s + [j, 0, …, 0]`
+  for one start `s` uniform on `F_p^{SE}` and `0 ≤ j < p` (so every attempt is uniform
+  and the attempts are distinct). Never a counter from a fixed or low-entropy start.
+  Then each attempt has `SE · log2 p` bits (192 / 185.9, at least 128), and an observer
+  who enumerates nonces hits a given node's winning nonce with probability
+  `≤ q/p^{SE}` after `q` hashes, `≤ q · N/p^{SE}` against `N` nodes. Without the rule
+  an observer enumerates the node's range, keeps the winners, computes their key
+  nullifiers for every `index < pow_quota` and matches them: this reveals the Pow role,
+  links the node's messages and lets the observer use up its quota (review Z6).
+- **Keys.** `spending_sk`, `staking_sk` and `core_sk` are uniform on `F_p^{SE}`, or
+  derived from a seed by a function indistinguishable from uniform; the bounds of §5.2
+  assume it.
+
+### 11.4 Not hidden, and trust assumptions
+
+- **Multi-target.** The figures of §11.2 marked one target are single-target; against
+  many targets the bound of §5.2 Key security applies (`SE · log2 p − log2 T`).
+- **Cold staking.** A node given `nf_key = staking_sk` (§5.2) computes the note's
+  nullifier, its entropy contributions, its Leader key nullifiers and its reward
+  randomness, so it links the note's spend, leadership and rewards, by design.
+- **Sender and receiver.** The sender of a ZkTransfer knows every output it creates
+  (value, keys, nonce), but not their nullifiers, which need the receiver's `nf_key`;
+  a receiver knows its own outputs only (R2).
+- **Key nullifiers.** A key nullifier is the same for every proof of one key, index
+  and `x` (§8.4): reusing an index links the messages, by design, since that is how
+  the quota is enforced.
+- **Leadership.** A PoL shows that some aged, unspent note wins `slot`; over many slots
+  the frequency of wins reflects the stake (§4), by design of the lottery.
+- **Ledger-created notes** (a reward or a service note: logos-lips `bedrock-mantle.md`
+  § "Note Commitment and Nullifier") take a nonce derived from the public identifier of
+  the Operation that creates them and their output number, so their commitments hide
+  nothing the Operation does not state, by upstream design. The leader reward note is
+  not one of them: its nonce derives from the slot and `reward_randomness` (R3).
+- **Proof level.** Every claim assumes the zero-knowledge of the proof, which plan 2
+  establishes (the security review's §3 rows 53–57 and findings Z1–Z4, Z8).

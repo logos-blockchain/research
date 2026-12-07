@@ -10,12 +10,15 @@
 //! `SE − 1` (`SECRET_LEN` 2 / 5 before review D2), exactly one derivation
 //! costs one more permutation: `NONCE_CONTRIB_V1` on Goldilocks and
 //! `SELECTION_RANDOMNESS_V1` on KoalaBear. It also checks that no checker
-//! hashes with a DST reserved for proof-system hashing (spec §1.5).
+//! hashes with a DST reserved for proof-system hashing (spec §1.5) or with the
+//! wallet tag `REWARD_RANDOMNESS_V1`, and pins the length and permutation count
+//! of the wallet derivation (spec §11.3).
 
-use p3_field::PrimeField64;
+use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use p3_goldilocks::Goldilocks;
 use pq_primitives::trace::{self, Call};
 use pq_primitives::{Dst, GlP2, GlRpo, KbP2, KbRpo, Suite, limb_layout};
+use pq_statements::notes::reward_randomness;
 use pq_statements::pol::{build_pol, check_pol};
 use pq_statements::poq::{QuotaRole, build_poq, check_poq};
 use pq_statements::transfer::{build_transfer, check_transfer};
@@ -115,10 +118,15 @@ fn permutation_counts<S: Suite>() {
 
     // No statement uses the DSTs reserved for proof-system hashing (spec §1.3,
     // §1.5): the separation of proof hashing from statement hashing relies on it.
+    // Nor the wallet's REWARD_RANDOMNESS_V1 (spec §11.3): the wallet derives a
+    // witness with it, outside every statement.
     for call in &calls {
         if let Call::Hash { dst, .. } = call {
             assert!(
-                !matches!(dst, Dst::ProofLeafV1 | Dst::ProofTranscriptV1),
+                !matches!(
+                    dst,
+                    Dst::ProofLeafV1 | Dst::ProofTranscriptV1 | Dst::RewardRandomnessV1
+                ),
                 "{}: a checker hashes with the reserved {dst:?}",
                 S::NAME
             );
@@ -174,6 +182,44 @@ fn permutation_counts<S: Suite>() {
         Dst::SelectionRandomnessV1
     };
     assert_eq!(grown, [Some(expected_grown)], "{}", S::NAME);
+}
+
+/// The wallet derivation of the reward randomness (spec §11.3), which no
+/// checker applies: `SE + L` elements (5 / 10), one permutation, against
+/// `SE − 1` too.
+fn reward_randomness_permutations<S: Suite>() {
+    let (se, l) = (S::SECRET_LEN, limb_layout::<S::F>().0);
+    let rate = S::WIDTH - S::DIGEST_LEN;
+    let len = se + l;
+    assert_eq!(
+        len,
+        if is_goldilocks::<S>() { 5 } else { 10 },
+        "{}",
+        S::NAME
+    );
+    assert_eq!(len.div_ceil(rate), 1);
+    assert_eq!((len - 1).div_ceil(rate), 1);
+    let staking_sk = vec![S::F::ONE; se];
+    trace::take();
+    let r = reward_randomness::<S>(&staking_sk, 7);
+    assert_eq!(r.len(), se);
+    let calls = trace::take();
+    assert!(
+        matches!(
+            calls[..],
+            [Call::Hash { dst: Dst::RewardRandomnessV1, len: n, permutations: 1 }] if n == len
+        ),
+        "{}: {calls:?}",
+        S::NAME
+    );
+}
+
+#[test]
+fn reward_randomness_permutations_all_suites() {
+    reward_randomness_permutations::<GlP2>();
+    reward_randomness_permutations::<GlRpo>();
+    reward_randomness_permutations::<KbP2>();
+    reward_randomness_permutations::<KbRpo>();
 }
 
 #[test]

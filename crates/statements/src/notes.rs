@@ -1,5 +1,6 @@
 //! Note derivations (spec §5): keys, note commitment and nullifier, eligible
-//! set leaf, output nonces, lottery ticket, entropy contribution, reward nonce.
+//! set leaf, output nonces, lottery ticket, entropy contribution, reward nonce;
+//! and the wallet's reward randomness (spec §11.3), which no statement applies.
 //!
 //! Each is one tagged hash (or one compression) whose inputs are in the order
 //! of its circom counterpart; 64-bit integers are encoded as [`Limbs`]. Every
@@ -151,4 +152,20 @@ pub fn reward_nonce<S: Suite>(slot: u64, reward_randomness: &[S::F]) -> D<S> {
     ]
     .concat();
     S::hash(Dst::RewardNonceV1, &input)
+}
+
+/// Reward randomness of the leader reward note, as a wallet derives it (spec
+/// §11.3; logos-lips `wallet-technical-standard.md`, "Leader Reward Notes"):
+/// the first `SECRET_LEN` elements of
+/// `hash(REWARD_RANDOMNESS_V1, staking_sk ‖ limbs(slot))`. Not part of any
+/// statement: the PoL takes `reward_randomness` as a witness.
+pub fn reward_randomness<S: Suite>(staking_sk: &[S::F], slot: u64) -> Vec<S::F> {
+    let input = [
+        secret::<S>("reward_randomness", "staking_sk", staking_sk),
+        &limbs::<S>(slot),
+    ]
+    .concat();
+    let mut randomness = S::hash(Dst::RewardRandomnessV1, &input).0;
+    randomness.truncate(S::SECRET_LEN);
+    randomness
 }

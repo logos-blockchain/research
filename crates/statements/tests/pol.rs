@@ -13,7 +13,7 @@ use pq_primitives::{
 use pq_statements::ledger::Ledger;
 use pq_statements::notes::{
     eligible_leaf, entropy_contribution, lottery_ticket, note_commitment, note_nullifier,
-    public_key, reward_nonce,
+    public_key, reward_nonce, reward_randomness,
 };
 use pq_statements::pol::{
     DEPTH, PolOutputs, PolPublic, PolViolation, PolWitness, build_pol, check_pol,
@@ -160,6 +160,11 @@ fn honest_pol_passes<S: Suite>() {
         // The lottery constants are in range and the note wins.
         assert!(p.t0 < vrf_order::<S>() && p.t1 < vrf_order::<S>());
         assert!(note_wins::<S>(&p, &w));
+        // The reward randomness follows the wallet derivation (spec §11.3).
+        assert_eq!(
+            w.reward_randomness,
+            reward_randomness::<S>(&w.staking_sk, p.slot)
+        );
 
         let out = check_pol::<S>(&p, &w).expect("honest PoL");
         assert_eq!(out, recompute::<S>(&p, &w), "seed {seed}");

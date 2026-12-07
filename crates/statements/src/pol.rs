@@ -19,7 +19,7 @@ use rand::{Rng, RngExt};
 use crate::ledger::{ELIGIBLE_DEPTH, Ledger, NOTE_SET_DEPTH};
 use crate::notes::{
     eligible_leaf, entropy_contribution, lottery_ticket, note_commitment, note_nullifier,
-    nullifier_key, public_key, reward_nonce,
+    nullifier_key, public_key, reward_nonce, reward_randomness,
 };
 use crate::random::{random_digest, random_elems};
 
@@ -358,7 +358,8 @@ pub(crate) fn aged_ledger<S: Suite>(
 /// decoys. The aged state is a snapshot taken before one more commitment is
 /// appended to, and one more nullifier inserted into, every set: every aged
 /// root differs from its latest counterpart. The note is unspent; the spent
-/// nullifiers are random digests.
+/// nullifiers are random digests. The reward randomness is the wallet's
+/// [`reward_randomness`] of `staking_sk` and the slot (spec §11.3).
 pub fn build_pol<S: Suite>(rng: &mut impl Rng) -> (Ledger<S>, PolPublic<S::F>, PolWitness<S::F>) {
     let WinningNote {
         nf_key,
@@ -399,6 +400,7 @@ pub fn build_pol<S: Suite>(rng: &mut impl Rng) -> (Ledger<S>, PolPublic<S::F>, P
         msg,
         reward_value: rng.random(),
     };
+    let reward_randomness = reward_randomness::<S>(&staking_sk, slot);
     let witness = PolWitness {
         nf_key,
         staking_sk,
@@ -414,7 +416,7 @@ pub fn build_pol<S: Suite>(rng: &mut impl Rng) -> (Ledger<S>, PolPublic<S::F>, P
         cm_root_latest: ledger.set(set).cm_root(),
         set_latest_path: latest_set_path.nodes,
         reward_public_key: random_digest::<S>(rng),
-        reward_randomness: random_elems::<S>(rng, S::SECRET_LEN),
+        reward_randomness,
     };
     (ledger, public, witness)
 }

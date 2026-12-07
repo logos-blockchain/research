@@ -14,7 +14,7 @@ use pq_primitives::{
 use pq_statements::ledger::{ELIGIBLE_DEPTH, Ledger, NOTE_SET_DEPTH, NoteSet};
 use pq_statements::notes::{
     eligible_leaf, entropy_contribution, lottery_ticket, nonce_seed, note_commitment,
-    note_nullifier, nullifier_key, output_nonce, public_key, reward_nonce,
+    note_nullifier, nullifier_key, output_nonce, public_key, reward_nonce, reward_randomness,
 };
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
@@ -147,6 +147,33 @@ fn reward_nonce_order<S: Suite>() {
     assert_eq!(
         reward_nonce::<S>(slot, &randomness),
         S::hash(Dst::RewardNonceV1, &input)
+    );
+}
+
+/// Wallet derivation (spec §11.3): the first `SECRET_LEN` elements of
+/// `hash(REWARD_RANDOMNESS_V1, staking_sk ‖ limbs(slot))`, in the order of the
+/// wallet standard (`staking_sk`, then `slot`).
+fn reward_randomness_derivation<S: Suite>() {
+    let mut rng = rng();
+    let slot = rng.random::<u64>();
+    let sk = random_secret::<S>(&mut rng);
+    let r = reward_randomness::<S>(&sk, slot);
+    let input = cat(&[&sk, &limbs::<S>(slot)]);
+    assert_eq!(
+        r,
+        S::hash(Dst::RewardRandomnessV1, &input).0[..S::SECRET_LEN]
+    );
+    // A function of both inputs, and of its own tag: not the reward nonce's
+    // hash of the same elements.
+    assert_ne!(r, reward_randomness::<S>(&sk, slot ^ 1));
+    let mut other = sk.clone();
+    other[S::SECRET_LEN - 1] += S::F::ONE;
+    assert_ne!(r, reward_randomness::<S>(&other, slot));
+    assert_ne!(r, S::hash(Dst::RewardNonceV1, &input).0[..S::SECRET_LEN]);
+    // It is the reward randomness of the PoL: the reward nonce takes it.
+    assert_eq!(
+        reward_nonce::<S>(slot, &r),
+        S::hash(Dst::RewardNonceV1, &cat(&[&limbs::<S>(slot), &r]))
     );
 }
 
@@ -327,6 +354,7 @@ macro_rules! suite_tests {
             #[test] fn lottery_ticket_order() { super::lottery_ticket_order::<$S>() }
             #[test] fn entropy_contribution_order() { super::entropy_contribution_order::<$S>() }
             #[test] fn reward_nonce_order() { super::reward_nonce_order::<$S>() }
+            #[test] fn reward_randomness_derivation() { super::reward_randomness_derivation::<$S>() }
             #[test] fn note_set_trees() { super::note_set_trees::<$S>() }
             #[test] fn eligible_tree_leaves() { super::eligible_tree_leaves::<$S>() }
             #[test] fn spent_nullifier_is_in_its_set() { super::spent_nullifier_is_in_its_set::<$S>() }
@@ -392,6 +420,12 @@ fn entropy_contribution_rejects_wrong_secret_length() {
 #[should_panic(expected = "reward_nonce: reward_randomness must have SECRET_LEN elements")]
 fn reward_nonce_rejects_wrong_randomness_length() {
     let _ = reward_nonce::<GlP2>(1, &gl(1));
+}
+
+#[test]
+#[should_panic(expected = "reward_randomness: staking_sk must have SECRET_LEN elements")]
+fn reward_randomness_rejects_wrong_secret_length() {
+    let _ = reward_randomness::<GlP2>(&gl(GlP2::DIGEST_LEN), 1);
 }
 
 #[test]
