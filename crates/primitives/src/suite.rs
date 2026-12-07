@@ -1,0 +1,181 @@
+//! The [`Suite`] trait and its four instances (spec §1.1).
+
+use std::sync::OnceLock;
+
+use p3_field::PrimeField64;
+use p3_goldilocks::{Goldilocks, Poseidon2Goldilocks, default_goldilocks_poseidon2_12};
+use p3_koala_bear::{KoalaBear, Poseidon2KoalaBear, default_koalabear_poseidon2_24};
+// p3-rescue is deprecated upstream (planned for removal); RPO is a required
+// family of the design, so the deprecation is allowed where RPO is named.
+#[allow(deprecated)]
+use p3_rescue::{RpoGoldilocks, RpoKoalaBear};
+use p3_symmetric::Permutation;
+use serde::{Deserialize, Serialize};
+
+use crate::sponge;
+
+/// A field together with a permutation and the derived sponge and compression.
+///
+/// State layout of `permute`, the sponge and the compression: see spec §1.
+pub trait Suite: Clone + Copy + Send + Sync + 'static {
+    /// The base field.
+    type F: PrimeField64;
+    /// Short identifier: `"gl-p2" | "gl-rpo" | "kb-p2" | "kb-rpo"`.
+    const NAME: &'static str;
+    /// Permutation width (elements).
+    const WIDTH: usize;
+    /// Digest length in elements; also the sponge capacity.
+    const DIGEST_LEN: usize;
+    /// Elements of a secret or of randomness (at least 128 bits).
+    const SECRET_LEN: usize;
+    /// `k` such that the lottery works modulo `VRF_order = p^k`.
+    const TICKET_LIMBS: usize;
+
+    /// Applies the permutation in place. Panics unless `state.len() == WIDTH`.
+    fn permute(state: &mut [Self::F]);
+
+    /// Tagged sponge hash of a variable-length input (spec §1.2).
+    fn hash(dst: Dst, input: &[Self::F]) -> Digest<Self::F> {
+        sponge::hash::<Self>(dst, input)
+    }
+
+    /// Jive_2 two-to-one compression (spec §1.4).
+    fn compress(l: &Digest<Self::F>, r: &Digest<Self::F>) -> Digest<Self::F> {
+        sponge::jive2::<Self>(l, r)
+    }
+}
+
+/// A digest: `DIGEST_LEN` field elements.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct Digest<F>(pub Vec<F>);
+
+impl<F> Digest<F> {
+    /// Wraps `elems`. Panics unless `elems.len() == S::DIGEST_LEN`.
+    pub fn new<S: Suite<F = F>>(elems: Vec<F>) -> Self {
+        assert_eq!(elems.len(), S::DIGEST_LEN, "digest length");
+        Self(elems)
+    }
+}
+
+/// Domain separation tags, named after the circom constants (`misc/constants.circom`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Dst {
+    Empty,
+    Kdf,
+    NfKdfV1,
+    NoteCmV1,
+    NoteNfV1,
+    EligibleSetLeafV1,
+    NullifierImtLeafV1,
+    NonceSeedV1,
+    RewardNonceV1,
+    LeadV1,
+    NonceContribV1,
+    SelectionRandomnessV1,
+    KeyNullifierV1,
+}
+
+impl Dst {
+    /// Every tag, in declaration order: `Dst::ALL[d as usize] == d`.
+    pub const ALL: [Self; 13] = [
+        Self::Empty,
+        Self::Kdf,
+        Self::NfKdfV1,
+        Self::NoteCmV1,
+        Self::NoteNfV1,
+        Self::EligibleSetLeafV1,
+        Self::NullifierImtLeafV1,
+        Self::NonceSeedV1,
+        Self::RewardNonceV1,
+        Self::LeadV1,
+        Self::NonceContribV1,
+        Self::SelectionRandomnessV1,
+        Self::KeyNullifierV1,
+    ];
+
+    /// The ASCII name, exactly as in the circom circuits (`b""` for `Empty`).
+    pub const fn ascii(self) -> &'static [u8] {
+        match self {
+            Self::Empty => b"",
+            Self::Kdf => b"KDF",
+            Self::NfKdfV1 => b"NF_KDF_V1",
+            Self::NoteCmV1 => b"NOTE_CM_V1",
+            Self::NoteNfV1 => b"NOTE_NF_V1",
+            Self::EligibleSetLeafV1 => b"ELIGIBLE_SET_LEAF_V1",
+            Self::NullifierImtLeafV1 => b"NULLIFIER_IMT_LEAF_V1",
+            Self::NonceSeedV1 => b"NONCE_SEED_V1",
+            Self::RewardNonceV1 => b"REWARD_NONCE_V1",
+            Self::LeadV1 => b"LEAD_V1",
+            Self::NonceContribV1 => b"NONCE_CONTRIB_V1",
+            Self::SelectionRandomnessV1 => b"SELECTION_RANDOMNESS_V1",
+            Self::KeyNullifierV1 => b"KEY_NULLIFIER_V1",
+        }
+    }
+}
+
+macro_rules! suite {
+    (
+        $(#[$doc:meta])*
+        $suite:ident, $name:literal, $field:ty, $width:literal, $digest:literal,
+        $secret:literal, $ticket:literal, $perm:ty, $ctor:expr
+    ) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+        pub struct $suite;
+
+        // Jive input `l || r` fits in the state, and the sponge rate holds a digest.
+        const _: () = assert!(2 * $digest <= $width);
+
+        #[allow(deprecated)] // p3-rescue, see the `use` above
+        impl Suite for $suite {
+            type F = $field;
+            const NAME: &'static str = $name;
+            const WIDTH: usize = $width;
+            const DIGEST_LEN: usize = $digest;
+            const SECRET_LEN: usize = $secret;
+            const TICKET_LIMBS: usize = $ticket;
+
+            fn permute(state: &mut [$field]) {
+                static PERM: OnceLock<$perm> = OnceLock::new();
+                let state: &mut [$field; $width] = state
+                    .try_into()
+                    .expect("permute: state length must equal WIDTH");
+                PERM.get_or_init(|| $ctor).permute_mut(state);
+            }
+        }
+    };
+}
+
+suite!(
+    /// Goldilocks, Poseidon2 width 12, Plonky3 default constants.
+    GlP2, "gl-p2", Goldilocks, 12, 4, 2, 2,
+    Poseidon2Goldilocks<12>, default_goldilocks_poseidon2_12()
+);
+suite!(
+    /// Goldilocks, Rescue-Prime Optimized width 12 (eprint 2022/1577).
+    GlRpo, "gl-rpo", Goldilocks, 12, 4, 2, 2,
+    RpoGoldilocks, RpoGoldilocks::from_standard_constants()
+);
+suite!(
+    /// KoalaBear, Poseidon2 width 24, Plonky3 default constants.
+    KbP2, "kb-p2", KoalaBear, 24, 9, 5, 4,
+    Poseidon2KoalaBear<24>, default_koalabear_poseidon2_24()
+);
+suite!(
+    /// KoalaBear, Rescue-Prime Optimized width 24 (Plonky3 instance, built for
+    /// capacity 8; used here at capacity 9, see spec §1.1).
+    KbRpo, "kb-rpo", KoalaBear, 24, 9, 5, 4,
+    RpoKoalaBear, RpoKoalaBear::from_standard_constants()
+);
+
+#[cfg(test)]
+mod tests {
+    use super::Dst;
+
+    #[test]
+    fn dst_discriminant_is_index_in_all() {
+        for (i, d) in Dst::ALL.into_iter().enumerate() {
+            assert_eq!(d as usize, i);
+        }
+    }
+}
