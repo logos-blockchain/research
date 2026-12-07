@@ -376,6 +376,7 @@ dependencies = [
  "p3-koala-bear",
  "pq-primitives",
  "rand",
+ "serde_json",
 ]
 
 [[package]]

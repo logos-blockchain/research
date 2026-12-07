@@ -357,7 +357,7 @@ pub(crate) fn aged_ledger<S: Suite>(
 /// An honest instance and its latest ledger. The note has a uniform value in
 /// `[2^20, 2^40)` and the inferred total stake is a quarter of it (`α = 4`), so
 /// a nonce wins with probability ≈ 0.13; the nonce is drawn again until the
-/// note wins. The ledger has [`NUM_SETS`] note sets, each with decoy
+/// note wins. The ledger has `NUM_SETS` (3) note sets, each with decoy
 /// commitments and a spent nullifier; the note is in a random set among
 /// decoys. The aged state is a snapshot taken before one more commitment is
 /// appended to, and one more nullifier inserted into, every set: every aged

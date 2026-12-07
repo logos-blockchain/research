@@ -3,7 +3,7 @@
 Normative specification of the post-quantum (hash-based STARK) counterparts of the
 Logos circuits. Security target: 128-bit classical for every commitment, nullifier and
 Merkle node. Only Poseidon2 and Rescue-Prime Optimized (RPO) are used as hashes.
-Reference implementation: `crates/primitives` (§1–§4) and `crates/statements` (§5–§7).
+Reference implementation: `crates/primitives` (§1–§4) and `crates/statements` (§5–§9).
 
 ## 1. Suites and hashing
 
@@ -539,7 +539,7 @@ least pair `(i, j)` in lexicographic order) is reported.
 | C4 | `¬b_j ⇒ value'_j = 0`, every `j` | `InactiveOutputHasValue(j)` | `:130` |
 | C5 | `Σ_i value_i ≥ Σ_j value'_j` | `Unbalanced` | `:136-155` |
 
-- **C2** is the circom `DistinctWhenActive` (`misc/comparator.circom:83-104`): only
+- **C2** is the circom `DistinctWhenActive` (`misc/comparator.circom:83-103`): only
   pairs of active inputs are compared, so the zero nullifiers of inactive inputs are
   not duplicates. Digests are equal iff every element is equal.
 - **C3**: an inactive input needs no valid path; its root is computed and not
@@ -690,3 +690,349 @@ the note wins. The ledger has three note sets, each with decoy commitments and a
 nullifier, the note in a random set among decoys. The aged state is a snapshot; then one
 more commitment is appended to, and one more nullifier inserted into, every set, so that
 every aged root differs from its latest counterpart. The note itself is unspent.
+
+## 8. PoQ
+
+Reference implementation: `crates/statements/src/poq.rs` (`check_poq`). Circom
+counterpart: `blend/poq.circom`, instance `ProofOfQuota(20, 20, 40)` (`:212-213`), at
+the commit of §5, cited as `:line` (of `poq.circom` unless stated). A node proves that
+it may send the `index`-th Blend message of the epoch under one of three roles — a core
+node whose key is registered, a node holding a note that would win a slot of the window
+under the frozen stake distribution, or a node with a winning PoW nonce — and outputs a
+key nullifier, the same for every proof of one key and index. Sizes: the core-node key
+tree has `CORE_DEPTH = 20` levels, the index and the quotas `QUOTA_BITS = 20` bits, and
+the PoL paths `DEPTH = 40` levels (§5.3).
+
+### 8.1 Public inputs
+
+In this order, as the circom `public` list (`:212`):
+
+1. `core_quota`, `leader_quota`, `pow_quota`: integers (`u32` in the reference), the
+   quota of each role.
+2. `core_root`: a digest, the root of the core-node key tree.
+3. `k_part_one`, `k_part_two`: 16 bytes each, the two halves of the Blend one-time
+   signature key.
+4. `pol_epoch_nonce`: a digest.
+5. `pol_t0`, `pol_t1`: the lottery constants `t0`, `t1_pub` (§4.2), integers.
+6. `pol_window_first_slot`, `pol_window_last_slot`: 64-bit integers, the window
+   `pol_sl` must lie in.
+7. `pol_eligible_aged`: a digest, the eligible root when the stake distribution was
+   frozen (§5.3).
+8. `pow_blend_difficulty`: an integer, the PoW threshold.
+
+`pol_t0`, `pol_t1` and `pow_blend_difficulty` are in `[0, VRF_order)`; a statement with
+any of them `≥ VRF_order` is rejected (Q0 below), whatever the role. As in §7.1, the
+circom has no such check, since its values are elements of the circuit field; here a
+circuit takes them as limbs and range-checks them (with the AIR). `k_part_one` and
+`k_part_two` are in no constraint: the circom binds them with the dummies
+`K_part_one²`, `K_part_two²` (`:35-39`); here the proof binds them through the
+Fiat–Shamir transcript, as `msg` in §6.1. The native checker does not use them. The
+quotas are range-checked only through the comparison of the selected role (Q2), as in
+the circom.
+
+### 8.2 Witness
+
+| Item | Type | Circom |
+|---|---|---|
+| `role` | `Core`, `Leader` or `Pow` | `selector` (0, 1, 2) |
+| `index` | integer (`u32`) | `index` |
+| `core_sk` | secret `F_p^{SE}` | `core_sk` |
+| `core_path` | path of 20 levels (§3.1): nodes and selectors | `core_path`, `core_path_selectors` |
+| `pol_sl` | 64-bit integer | `pol_sl` |
+| `nf_key` | digest: the nullifier key of the note | `pol_nullifier_key` |
+| `staking_sk` | secret `F_p^{SE}` | `pol_staking_secret_key` |
+| `value` | 64-bit integer | `pol_note_value` |
+| `nonce` | digest | `pol_note_nonce` |
+| `cm_aged_path` | path of 40 levels | `pol_cm_aged_path`, `pol_cm_aged_selectors` |
+| `low_nf`, `next_nf` | digests: the low leaf (§3.3) in the IMT of the set at the freeze | `pol_low_leaf_nf`, `pol_low_leaf_next_nf` |
+| `low_leaf_path` | path of 40 levels | `pol_low_leaf_path`, `pol_low_leaf_selectors` |
+| `set_aged_path` | 40 digests | `pol_set_aged_path` |
+| `set_selectors` | 40 bits: the position of the note set in the eligible tree | `pol_set_selectors` |
+| `pow_nonce` | `F_p^{SE}` | `pow_nonce` |
+
+The items from `pol_sl` to `set_selectors` are the PoL branch: the aged side of a PoL
+witness (§7.2) and its slot. There is no `nf_root_aged` item: the aged nullifier root
+is derived from the low leaf (§8.4), so the low leaf is a leaf of the IMT at the
+freeze. The circom checks `selector ∈ {0, 1, 2}` (`:72-75`); here `role` is one of
+three values by type, and a circuit encodes it so that only these three are possible
+(with the AIR). `pow_nonce` has `SE` elements, as `core_sk` and `staking_sk`: the three
+keys share one input of the selection randomness (§8.4), so they have one length, and
+each has at least 128 bits. Every branch has the statement's shape whatever the role,
+as in the circuit, where every branch is computed: a witness of another shape in any
+branch (paths of other than 20 or 40 levels, digests or secrets of other lengths) is
+not a witness of the statement; the reference implementation panics on it.
+
+### 8.3 Outputs
+
+`key_nullifier`: a digest. Circom: the output of the same name (`:41`).
+
+### 8.4 Derivations
+
+With the derivations of §5.2, `path_root` of §3.1, `imt_leaf` of §3.3, `ticket_int` of
+§2.4, `wins` of §4.2, and `set_path(nodes)` the path with these nodes and the selectors
+`set_selectors`. Every branch is derived, whatever the role:
+
+| | Definition | Circom |
+|---|---|---|
+| core key | `zk_id = public_key(core_sk)` | `:100-102` |
+| registered | `registered ⇔ path_root(zk_id, core_path) = core_root` | `:105-115` |
+| aged nullifier root | `nf_root_aged = path_root(imt_leaf(low_nf, next_nf), low_leaf_path)` | `:118-132` |
+| note | `cm = note_commitment(value, nonce, public_key(nf_key), public_key(staking_sk))` | `:137-153`, `pol_lib.circom:56-71` |
+| aged | `aged ⇔ path_root(eligible_leaf(path_root(cm, cm_aged_path), nf_root_aged), set_path(set_aged_path)) = pol_eligible_aged` | `pol_lib.circom:76-95` |
+| lottery | `wins_lottery ⇔ wins(lottery_ticket(pol_epoch_nonce, pol_sl, cm, staking_sk), value, pol_t0, pol_t1)` | `pol_lib.circom:99-116` |
+| nullifier | `nf = note_nullifier(cm, nf_key)` | `:156-159` |
+| unspent at the freeze | `unspent ⇔ low_nf < nf ∧ (next_nf = 0^D ∨ nf < next_nf)` (§2.3) | `:160-171` |
+| leader | `leader ⇔ aged ∧ wins_lottery ∧ unspent` | `:172-173`, `pol_lib.circom:119` |
+| PoW ticket | `pow_ticket = hash(Empty, pow_nonce ‖ pol_epoch_nonce)` | `:176-179` |
+| PoW win | `pow_wins ⇔ ticket_int(pow_ticket) < pow_blend_difficulty` | `:180-182` |
+
+`aged` and `wins_lottery` are `would_win_leadership` (`pol_lib.circom:30-120`), the P1
+and P2 of §7.5 at slot `pol_sl`, against `pol_eligible_aged`; the reference shares their
+code with `check_pol`. Then, for the selected role, with `L` the number of limbs of a
+64-bit integer (§2.1: 2 on Goldilocks, 4 on KoalaBear):
+
+| | Definition | Circom |
+|---|---|---|
+| key | `core_sk` (Core), `staking_sk` (Leader), `pow_nonce` (Pow) | `:195-198` |
+| `x` | `limbs(pol_sl) ‖ 0^{D−L}` (Leader), `pol_epoch_nonce` (Core, Pow) | `:199-200` |
+| selection randomness | `sr = hash(SELECTION_RANDOMNESS_V1, key ‖ [index] ‖ x)` | `:191-200` |
+| key nullifier | `key_nullifier = hash(KEY_NULLIFIER_V1, sr)` | `:203-208` |
+
+- **Mux.** The circom selects the key, `x`, the quota and the role check with the
+  Lagrange polynomials `L1 = [selector = 1]`, `L2 = [selector = 2]` (`:77-82`,
+  `misc/constants.circom:8-11`); here they are functions of `role`.
+- **Lengths.** The selection randomness has an input of `SE + 1 + D` elements for every
+  role: a key of `SE` elements (§8.2), the index as one element, and `x` of `D`
+  elements, the slot's limbs padded with zeros. The index is below `2^20 < p` (Q2), so
+  distinct indices are distinct elements. As in the circom, the role is not hashed:
+  the keys of distinct roles are distinct secrets.
+- **Tagged hashes.** The circom derives the key nullifier as `Compression(dst, sr)`;
+  here the tag is in the sponge capacity and `sr` is the input, as for the keys of
+  §5.2. The PoW ticket is the circom `Poseidon2_hash(2)` of the nonce and the epoch
+  nonce, with no domain separator: here the `Empty` tag (§1.3).
+
+### 8.5 Constraints
+
+The statement holds iff all of these hold. `check_poq` checks them in this order and
+returns the first violated one: Q0 first, then the order of the circom source (window,
+quota, role). Of Q3–Q5 only the one of the selected role is checked.
+
+| # | Constraint | Violation | Circom |
+|---|---|---|---|
+| Q0 | `pol_t0`, `pol_t1`, `pow_blend_difficulty < VRF_order` | `PublicOutOfRange` | none (§8.1) |
+| Q1 | `pol_window_first_slot ≤ pol_sl ≤ pol_window_last_slot` | `SlotOutOfWindow` | `:84-88` |
+| Q2 | `index < quota(role)`, `index < 2^20` and `quota(role) < 2^20` | `IndexOverQuota` | `:91-97` |
+| Q3 | `role = Core ⇒ registered` | `NotRegistered` | `:185-188` |
+| Q4 | `role = Leader ⇒ leader` | `NotLeader` | `:185-188` |
+| Q5 | `role = Pow ⇒ pow_wins` | `PowNotWinning` | `:185-188` |
+
+- **Q1** holds for every role: the circom range-checks `pol_sl − first` and
+  `last − pol_sl` to 64 bits (`Num2Bits(64)`) unconditionally. For 64-bit integers a
+  difference is below `2^64` in the circom field iff it is not negative, so this is the
+  comparison of 64-bit integers; here the slots are 64-bit integers by type. In a
+  circuit the limbs of both differences are range-checked (with the AIR).
+- **Q2** is the circom `SafeLessThan(20)` (`misc/comparator.circom:64-81`) on `index`
+  and `quota(role)`, the quota of the selected role (`:92-96`): it range-checks both
+  operands to 20 bits (`Num2Bits(20)`) and compares them. A failure of either range
+  check or of the comparison is `IndexOverQuota`: a quota of `2^20` or more makes the
+  role unusable, as in the circom. The quotas of the other roles take no part.
+- **Q3–Q5.** The circom asserts `is_registered + L1·(is_leader − is_registered) +
+  L2·(is_winning_pow − is_registered) = 1` (`:185-188`): the bit of the selected role is
+  1, and the other two are computed and unconstrained.
+- **Q4** is one violation for its four parts, which the circom multiplies into one
+  bit (`:173`, `pol_lib.circom:119`): the note is under `pol_eligible_aged` (as P1),
+  it wins the lottery at `pol_sl` (as P2), and its nullifier is not in the nullifier
+  IMT of its set *at the freeze*: `low_nf < nf` and (`next_nf = 0^D` or
+  `nf < next_nf`), as P4–P5, against the IMT whose root `nf_root_aged` enters the aged
+  set leaf. It is not checked against the latest state (`:135`): a note spent after
+  the freeze still counts. A note spent before the freeze fails: the leaf `(nf, ·)` has
+  `low_nf = nf`, the leaf `(·, nf)` has `next_nf = nf`, and a low leaf from before the
+  spend is not under `pol_eligible_aged`.
+- **Q5** is strict. The circom compares the Poseidon2 output with
+  `pow_blend_difficulty` with `SafeFullLessThan` (`:180-182`); here the ticket integer
+  of §2.4, uniform in `[0, VRF_order)`, as the lottery ticket.
+- **Selectors.** The circom checks every selector to be a bit (`:109`, `:119-121`,
+  `pol_lib.circom:50-54`); here a selector is a boolean, and a circuit checks it to be
+  a bit.
+- **Range.** `pol_sl` and `value` are 64-bit integers by type; the circom range-checks
+  `pol_sl` only through Q1 and `value` not at all. In a circuit every limb is
+  range-checked to its limb width (as in §7.5); `index` and the selected quota through
+  Q2.
+
+*Note (non-normative).* `build_poq(rng, role)` builds an honest instance of `role`:
+quotas uniform in `[1, 2^20)`, a core tree of four registered keys, the PoL inputs of
+`build_pol`'s aged state (§7, the note of value in `[2^20, 2^40)` with `α = 4`, unspent
+at the freeze), a window of up to `2^16` slots on each side of the note's slot, a
+difficulty of `VRF_order / 16`, random `k_part_*`, and an index uniform below the
+role's quota. The selected branch is honest; the other two hold random data of the
+statement's shape that fails their checks (a random core key and path; the note's slot
+with random keys, note, paths and low leaf; a PoW nonce drawn again until it loses).
+
+## 9. Vectors
+
+Reference implementation: `crates/statements/src/vectors.rs`; generator
+`crates/statements/src/bin/gen_vectors.rs`:
+
+    cargo run -p pq-statements --bin gen_vectors -- vectors
+
+writes `vectors/{gl-p2,gl-rpo,kb-p2,kb-rpo}/{pol,transfer,poq}.json` with seed 1.
+
+**Content.** Per suite, honest instances with their outputs (`check_*` of the instance):
+PoL (`build_pol`, §7), ZKTransfer with 4 active inputs and 8 active outputs
+(`build_transfer(4, 8)`, §6), and PoQ, one instance per role in the order `Core`,
+`Leader`, `Pow` (`build_poq`, §8). Each relation draws from its own
+`Xoshiro256PlusPlus::seed_from_u64(1)` (rand 0.10, as locked in `Cargo.lock`); the three
+PoQ instances draw in turn from one generator. The files are thus a function of the
+builders, the generator and its samplers: a change to any of them changes the vectors,
+which a test detects (below).
+
+**Format.** Each file is a JSON object `{"suite", "relation", "seed", "cases"}`, with
+`suite` the suite name (§1.1), `relation` one of `pol`, `transfer`, `poq`, and `cases` a
+list of `{"public", "witness", "outputs"}` (one case for PoL and ZKTransfer, three for
+PoQ). The keys of the public inputs, witness and outputs are the field names of the
+reference types, which follow §6–§8; object keys are written sorted. Encodings:
+
+- A field element is the decimal string of its canonical integer `[x] ∈ [0, p)`
+  (§2), written by the crate's own encoding, not by Plonky3's serde, which writes the
+  internal form (Montgomery on KoalaBear). A digest, a secret or randomness is an array
+  of elements.
+- An integer — 64-bit values and slots, quotas, the index, the excess value, the
+  lottery constants and the difficulty, the seed — is a canonical decimal string:
+  digits only, no sign, no leading zero. A 64-bit integer is written as the integer,
+  not as its limbs (§2.1).
+- A path is `{"nodes": [digests], "selectors": [booleans]}`; flags and selectors are
+  JSON booleans; bytes (`msg`, `k_part_*`) are lowercase hex; the role is `"core"`,
+  `"leader"` or `"pow"`.
+- Outputs: PoL `{entropy_contribution, reward_commitment}`, ZKTransfer
+  `{nullifiers, commitments, excess_value}`, PoQ the key nullifier (a digest).
+
+**Reading** (`read_vectors`) rejects, as invalid data: a file of another suite or
+relation; an unknown or missing key; a value that is not a canonical decimal string
+(or lowercase hex of the right length for bytes); an integer outside its type; a field
+element `≥ p`, which is not reduced (§2); another number of cases; PoQ roles out of
+order; seeds that differ between the three files. A witness of another shape (lengths)
+is read as is, and the checkers reject it (§5.1).
+
+**Checks** (`crates/statements/tests/vectors.rs`): every committed vector checks under
+its suite and reproduces its outputs; the `gl-p2` vectors checked as `gl-rpo` (same
+field, other permutation) fail every relation, and the reader of one suite refuses the
+files of another; an element `≥ p` (`p`, `p + 1`, `2^64 − 1`, `2^64`) is rejected
+while `p − 1` is read; the committed elements are the canonical integers; and
+regenerating with seed 1 reproduces the files byte for byte.
+
+## 10. Correspondence
+
+Every constraint of the three circom statements, at the commit of §5, and where this
+specification states its counterpart. "Constraint" covers every `===` and every
+`<==` that defines a signal reaching a check or an output; signal declarations map to
+the public inputs, witness and outputs of each section. Shared gadgets come first.
+
+### 10.1 Gadgets
+
+| Circom | Constraint | Here |
+|---|---|---|
+| `hash_bn/poseidon2_hash.circom` `Poseidon2_hash` | sponge hash, DST as first input | §1.2 tagged sponge, DST in the capacity (§1.3) |
+| `hash_bn/poseidon2_perm.circom:204` `Compression` | 2-to-1 compression | §1.4 Jive; key derivations as tagged hashes (§5.2) |
+| `misc/constants.circom:13-88` | the DST constants | §1.3 `Dst` |
+| `misc/constants.circom:8-11` `INV_2` | `1/2` for the Lagrange selectors | §8.4 Mux |
+| `hash_bn/merkle.circom:9-29` `compute_merkle_root` | the root from a leaf, nodes and selectors | §3.1 `path_root` |
+| `hash_bn/merkle.circom:34-55` `proof_of_membership` | `out = [root computed = root]` | §3.1 (a path valid for a root) |
+| `misc/comparator.circom:10-58` `SafeFullLessThan` | strict order of two field elements | §2.3 digest order; §2.4, §4.2 ticket integers |
+| `misc/comparator.circom:64-81` `SafeLessThan(n)` | both operands `< 2^n`, then `in[0] < in[1]` | §6.5 C5 and Range; §8.5 Q2 |
+| `misc/comparator.circom:83-103` `DistinctWhenActive` | active entries pairwise distinct | §6.5 C2 |
+| `misc/arithmetic.circom:4-16` `Sum64` | sum of the values | §6.5 C5 (integer sums) |
+| `ledger/notes.circom:8-17` | nullifier key | §5.2 |
+| `ledger/notes.circom:19-28` | public key | §5.2 |
+| `ledger/notes.circom:30-45` | note commitment | §5.2 |
+| `ledger/notes.circom:47-58` | note nullifier | §5.2 |
+
+### 10.2 `mantle/transfer.circom`, `zkTransfer(4, 8, 40)`
+
+| Lines | Constraint | Here |
+|---|---|---|
+| `:12-34` | inputs and outputs of the template | §6.1, §6.2, §6.3 |
+| `:36-39` | `dummy = msg²` | §6.1 (`msg` bound by Fiat–Shamir) |
+| `:41-49` | nullifier key and public key of each input | §6.4 |
+| `:55` | `a_i` is a bit | §6.1 (flags are booleans) |
+| `:56-61` | input commitment | §6.4 |
+| `:64-68` | input nullifier | §6.4 |
+| `:70` | `(1 − a_i) · value_i = 0` | §6.5 C1 |
+| `:72` | `N_i = nf_i · a_i` | §6.4 output nullifier |
+| `:75-80` | active nullifiers distinct | §6.5 C2 |
+| `:86-88` | input path selectors are bits | §6.5 C3 note; §3.1 |
+| `:90-95` | input root | §6.4 root |
+| `:97` | `a_i · (root_i − tx_cm_root) = 0` | §6.5 C3 |
+| `:101-108` | nonce seed | §6.4; §5.2 |
+| `:110-116` | output nonces | §6.4; §5.2 |
+| `:123` | `b_j` is a bit | §6.1 |
+| `:124-128` | output commitment | §6.4 |
+| `:130` | `(1 − b_j) · value'_j = 0` | §6.5 C4 |
+| `:131` | `C_j = b_j · cm'_j` | §6.4 output commitment |
+| `:136-140` | each output value `< 2^64` | §6.5 Range |
+| `:142-149` | input and output sums | §6.5 C5 |
+| `:151-154` | `Σ value' < Σ value + 1`, both `< 2^74` | §6.5 C5 and Range |
+| `:155` | `excess_value = Σ value − Σ value'` | §6.3; §6.5 C5 |
+| `:158` | public list and instance | §6, §6.1 |
+
+### 10.3 `mantle/pol_lib.circom`, `mantle/pol.circom`
+
+| Lines | Constraint | Here |
+|---|---|---|
+| `:12-28` | lottery ticket | §5.2; §7.4 ticket |
+| `:30-48` | inputs and outputs of `would_win_leadership` | §7.2; §8.4 |
+| `:50-54` | set and commitment selectors are bits | §7.5 Selectors; §8.5 Selectors |
+| `:58-62` | public key from `nf_sk`, staking key from `staking_sk` | §7.4; §8.4 note |
+| `:66-71` | note commitment | §7.4; §8.4 note |
+| `:76-81` | aged commitment root | §7.4; §8.4 aged |
+| `:83-87` | aged set leaf | §7.4; §5.2 |
+| `:89-95` | `aged_ok`: the set leaf under `eligible_aged` | §7.5 P1; §8.4 aged |
+| `:99-103` | ticket | §7.4; §8.4 lottery |
+| `:107-110` | threshold `v · (t0 + t1 · v)` | §4.2 (modulo `VRF_order`); §7.5 P2 |
+| `:114-116` | `ticket < threshold` | §7.5 P2; §8.4 lottery |
+| `:119` | `out = aged_ok · winning` | §7.5 P1–P2; §8.4 leader |
+| `:125-155` | inputs and outputs of `proof_of_leadership` | §7.1, §7.2, §7.3 |
+| `:159-176` | `would_win_leadership(…).out = 1` | §7.5 P1, P2 |
+| `:180-182` | note nullifier | §7.4 |
+| `:186-188` | low leaf selectors are bits | §7.5 Selectors |
+| `:193-197` | IMT leaf | §3.3; §7.4 |
+| `:199-204` | latest nullifier root | §7.4 |
+| `:206-210` | latest set leaf | §7.4 |
+| `:212-219` | latest set leaf under `eligible_latest` | §7.5 P3 |
+| `:224-227` | `low_nf < nf` | §7.5 P4 |
+| `:229-234` | `next_nf = 0` or `nf < next_nf` | §7.5 P5 |
+| `:237-244` | entropy contribution | §7.3; §7.4; §5.2 |
+| `:246-251` | reward nonce | §7.4; §5.2 |
+| `:254-260` | reward commitment | §7.3; §7.4 |
+| `:263-266` | `dummy = msg²` | §7.1 (`msg` bound by Fiat–Shamir) |
+| `pol.circom:6` | public list and instance `proof_of_leadership(40)` | §7, §7.1 |
+
+### 10.4 `blend/poq.circom`, `ProofOfQuota(20, 20, 40)`
+
+| Lines | Constraint | Here |
+|---|---|---|
+| `:20-32`, `:212-213` | public inputs, public list and instance | §8, §8.1 |
+| `:35-39` | `dummy_one = K_part_one²`, `dummy_two = K_part_two²` | §8.1 (bound by Fiat–Shamir) |
+| `:41` | output `key_nullifier` | §8.3 |
+| `:44-69` | private inputs | §8.2 |
+| `:72-75` | `selector ∈ {0, 1, 2}` | §8.2 (`role` by type) |
+| `:77-82` | Lagrange selectors `L1`, `L2` | §8.4 Mux |
+| `:84-88` | `pol_sl − first`, `last − pol_sl` `< 2^64` | §8.5 Q1 |
+| `:91-97` | `index < quota(role)`, both `< 2^20` | §8.5 Q2 |
+| `:100-102` | `zk_id` | §8.4 core key |
+| `:105-115` | `zk_id` under `core_root` (with `:109` selectors are bits) | §8.4 registered; §8.5 Q3, Selectors |
+| `:118-121` | low leaf selectors are bits | §8.5 Selectors |
+| `:122-132` | aged nullifier root from the low leaf | §8.4 aged nullifier root |
+| `:137-153` | `would_win_leadership` against `pol_eligible_aged` | §8.4 note, aged, lottery; §10.3 |
+| `:156-159` | note nullifier | §8.4 nullifier |
+| `:160-171` | `low_nf < nf`, `next_nf = 0` or `nf < next_nf` | §8.4 unspent at the freeze |
+| `:172-173` | `is_leader = would_win · unspent_at_freeze` | §8.4 leader; §8.5 Q4 |
+| `:176-179` | PoW ticket | §8.4 PoW ticket |
+| `:180-182` | `pow_ticket < pow_blend_difficulty` | §8.4 PoW win; §8.5 Q5 |
+| `:185-188` | the selected role's bit is 1 | §8.5 Q3–Q5 |
+| `:191-200` | selection randomness | §8.4 |
+| `:203-208` | key nullifier | §8.3; §8.4 |
+
+Checks that have no circom counterpart: the range checks of `t0`, `t1` and
+`pow_blend_difficulty` below `VRF_order` (§7.5 P0, §8.5 Q0), since `VRF_order` is not
+the circuit field here; and, in a circuit, the range checks of the limbs of every
+64-bit integer (§2.1, §6.5, §7.5, §8.5), since a value is its limbs here.
