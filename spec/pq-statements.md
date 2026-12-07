@@ -40,8 +40,9 @@ Sizes:
   (KoalaBear). The single-target claim is 128 bits, the design level of the
   permutations; the margin is for multi-target search (§5.2 Key security).
 - `TICKET_LIMBS = k`: the lottery works modulo `VRF_order = p^k`, `k = 3` on Goldilocks
-  (`≈ 2^192.0`) and `k = 5` on KoalaBear (`≈ 2^154.9`), so that the lottery keeps its
-  order-2 term at every 64-bit stake (§2.4, §4.3).
+  (`≈ 2^192.0`) and `k = 5` on KoalaBear (`≈ 2^154.9`), the least `k` for which the
+  floor of the lottery's order-2 term loses at most `≈ 5 · 10^-4` of it at every 64-bit
+  stake (§2.4, §4.3).
 
 **Round numbers and the capacity.** The Poseidon2 round numbers depend on the
 security level, `p`, `W` and `α` only (statistical, interpolation and Gröbner-basis
@@ -370,13 +371,26 @@ integer than the ticket integer, possibly not below `VRF_order`.
 `docs/blockchain/raw/overview-cryptoeconomics.md`, "Token Units and Precision";
 `block-rewards.md`, `STAKE_TARGET`; `cryptarchia-total-stake-inference.md` 1.1.1, the
 estimate in LEPTA). The order-2 lottery term is `⌊t1_constant / S²⌋` (§4.2), with
-`t1_constant ≈ 2^{−10.76} · VRF_order`. It must stay far from 0 for every 64-bit `S`.
-With `k = 2` / `4` (`VRF_order ≈ 2^128` / `2^124`) it was 0 above `S = 2^58.6` (GL) /
-`2^56.6` (KB), below the staking target, and the lottery fell back to the order-1
-approximation (+0.085 % relative at `α = 1/20`). `k = 3` / `5` is the least `k` with
-`⌊t1_constant / S²⌋ > 0` for all `S < 2^64`: `t1_constant ≈ 2^181.2` (GL) and `2^144.2`
-(KB) exceed `2^128`, and up to the hard cap the relative floor loss of the term is below
-`S² / t1_constant`: `< 2.8 · 10^-17` (GL), `< 4.0 · 10^-6` (KB) (§4.3).
+`t1_constant ≈ 2^{−10.77} · VRF_order`; the floor loses a relative `< S² / t1_constant`
+of the term.
+
+*Criterion:* `k` is the least integer such that the floor loses at most a relative
+`≈ 5 · 10^-4` of the term for every `S < 2^64`, i.e. `⌊t1_constant / S²⌋ ≳ 2^11` at
+`S = 2^64`, i.e. `VRF_order ≳ 2^150` (`2^149.8` for exactly `2^11`). A loss `ε` raises
+the threshold at `α` by a relative `≈ ε · c·α/2` (`c = −ln(1−f)`), so at the criterion
+by `≤ 4.3 · 10^-7` at `α = 1/20`, below the order-2 approximation error there
+(`−4.8 · 10^-7`, §4.3), and the `10^-6` precision of §4.3 holds.
+
+- `k = 2` / `4` (`VRF_order ≈ 2^128` / `2^124`) fail it: `t1_constant ≈ 2^117.2` (GL) /
+  `2^113.2` (KB) is below `2^128`, so the term was 0, a loss of 100 %, above
+  `S = 2^58.6` (GL) / `2^56.6` (KB), below the staking target, and the lottery fell back
+  to the order-1 approximation (+0.085 % relative at `α = 1/20`).
+- `k = 3` / `5` meet it: `t1_constant ≈ 2^181.2` (GL) / `2^144.2` (KB), so
+  `⌊t1_constant / S²⌋ ≥ 10600561725322235 ≈ 2^53.2` (GL) / `74163 ≈ 2^16.2` (KB) for
+  every `S < 2^64`. The loss is `< 9.4 · 10^-17` (GL) / `< 1.35 · 10^-5` (KB) for every
+  64-bit `S`, and `< 2.8 · 10^-17` / `< 4.0 · 10^-6` up to the hard cap; the actual
+  losses are `2.0 · 10^-17` / `3.6 · 10^-6` at the hard cap and `2.0 · 10^-18` /
+  `1.2 · 10^-6` at `S = 2^64 − 1` (§4.3).
 
 ### 2.5 Public value encoding
 
@@ -475,15 +489,27 @@ check to `w` bits with `2^w < p` is already canonical. The complete list:
 | radix conversion, ticket ↔ threshold (O3) | `ticket_int` in `m`-bit limbs | the exact identity `ticket_int = Σ_{i<k} [d_i] · p^i` | any ticket integer |
 
 *Digest order gadget.* `a < b` on digests (§2.3) is decided at the first index where
-they differ, and that index is not a free hint. With a one-hot selector `s` (bits, `Σ_i
-s_i = 1`) and `pre_i = Σ_{t>i} s_t` (1 before the selected index), the circuit
-constrains `pre_i · (a_i − b_i) = 0` for every `i` (equality of elements, which is
-equality of canonical integers) and `[a_j] < [b_j]` at the selected index `j`, by a
-borrow chain on canonical limbs. Equivalently, per element: `eq_i` by an inverse gadget,
-`lt_i = 1 − β` with `β` the last borrow of a borrow chain, and `a < b` as `Σ_i lt_i ·
-Π_{t<i} eq_t`. A deciding index that is only a hint, with the earlier elements
-unconstrained, lets a prover decide at a later index: `a < b` whenever some element of
-`a` is below that of `b`.
+they differ, and that index is not a free hint. Two forms:
+
+- *Per element* (every comparison): `eq_i` by an inverse gadget, `lt_i = 1 − β_i` with
+  `β_i` the last borrow of a borrow chain `[a_i] < [b_i]` on canonical limbs, and the
+  bit `a < b` as `Σ_i lt_i · Π_{t<i} eq_t` (at most one term is 1). It computes the bit
+  whatever its value, so a comparison whose result is an output bit must use it: P5's
+  `nf < next_nf` (the alternative to `next_nf = 0^D`) and both comparisons of Q4
+  (`low_nf < nf`, `nf < next_nf`), whose bits enter the role check of §8.5 and may be
+  0 in a proof of the Core or Pow role.
+- *One-hot selector* (a required comparison only, last borrow constrained 0: P4). With
+  a one-hot selector `s` (bits, `Σ_i s_i = 1`) and `pre_i = Σ_{t>i} s_t` (1 before the
+  selected index), the circuit constrains `pre_i · (a_i − b_i) = 0` for every `i`
+  (equality of elements, which is equality of canonical integers) and `[a_j] < [b_j]`
+  at the selected index `j`, by a borrow chain on canonical limbs. It cannot express
+  a false comparison: for `a ≥ b` no selector satisfies it. Used for an output bit, it
+  would leave honest witnesses unsatisfiable (P5 with `next_nf = 0^D`, Q4 in a Core or
+  Pow proof), a loss of completeness.
+
+A deciding index that is only a hint, with the earlier elements unconstrained, lets a
+prover decide at a later index: `a < b` whenever some element of `a` is below that of
+`b`.
 
 *Attack (digest order).* A spent `nf` has the low leaf `(low_nf, nf)`, so P5 / Q4 need
 `nf < next_nf` with `next_nf = nf`. Reading an element `next_nf_e` as `[nf_e] + p` (the
@@ -1955,7 +1981,14 @@ secure source (the OS entropy, or a CSPRNG seeded from it).
   links the node's messages and lets the observer use up its quota (review Z6).
 - **Keys.** `spending_sk`, `staking_sk` and `core_sk` are uniform on `F_p^{SE}`, or
   derived from a seed by a function indistinguishable from uniform; the bounds of §5.2
-  assume it.
+  assume it. Each of the `SE` elements is sampled, from a uniform or a seed-derived
+  (e.g. HD) bit string, either by reducing at least `log2 p + 64` uniform bits modulo
+  `p` (128 bits on Goldilocks, 95 on KoalaBear), which is within statistical distance
+  `2^-64` of uniform per element, or by rejection sampling (draw `⌈log2 p⌉` bits, 64 on
+  Goldilocks and 31 on KoalaBear, and redraw while the value is `≥ p`), which is
+  exactly uniform. Reducing only `⌈log2 p⌉` bits modulo `p` is not allowed: on
+  KoalaBear it makes the values below `2^31 − p` twice as likely. The same applies to
+  every element this section calls uniform.
 
 ### 11.4 Not hidden, and trust assumptions
 
