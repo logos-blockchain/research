@@ -154,10 +154,10 @@ pub fn reward_nonce<S: Suite>(slot: u64, reward_randomness: &[S::F]) -> D<S> {
     S::hash(Dst::RewardNonceV1, &input)
 }
 
-/// Reward randomness of the leader reward note, as a wallet derives it (spec
-/// §11.3; logos-lips `wallet-technical-standard.md`, "Leader Reward Notes"):
-/// the first `SECRET_LEN` elements of
-/// `hash(REWARD_RANDOMNESS_V1, staking_sk ‖ limbs(slot))`. Not part of any
+/// Reward randomness of the leader reward note, as the wallet standard
+/// recommends deriving it (spec §11.3 R3; logos-lips
+/// `wallet-technical-standard.md`, "Leader Reward Notes"): the first
+/// `SECRET_LEN` elements of `hash(REWARD_RANDOMNESS_V1, staking_sk ‖ limbs(slot))`. Not part of any
 /// statement: the PoL takes `reward_randomness` as a witness.
 pub fn reward_randomness<S: Suite>(staking_sk: &[S::F], slot: u64) -> Vec<S::F> {
     let input = [

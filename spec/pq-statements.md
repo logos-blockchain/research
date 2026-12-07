@@ -1339,8 +1339,9 @@ native checker does not use it.
 The witness holds the nullifier key (circom `nf_sk`), not the spending key: the note
 public key and nullifier derive from it (§5.2), and the circom does the same
 (`:56-60`). The wallet default is `staking_sk = nf_key` (cold staking, §5.2); the
-statement does not require it. A wallet derives `reward_randomness` from `staking_sk`
-and `slot` (§11.3 R3); the statement takes any value. The two set paths share
+statement does not require it. `reward_randomness` must be unpredictable and never
+reused across slots; a wallet should derive it from `staking_sk` and `slot` (§11.3 R3).
+The statement takes any value. The two set paths share
 `set_selectors`, as in the circom (`:92`, `:215`): the aged and the latest witnesses
 are of the same set. A witness of another shape (paths of other than 40 levels, digests
 or secrets of other lengths) is not a witness of the statement; the reference
@@ -1424,7 +1425,8 @@ the note wins. The ledger has three note sets, each with decoy commitments and a
 nullifier, the note in a random set among decoys. The aged state is a snapshot; then one
 more commitment is appended to, and one more nullifier inserted into, every set, so that
 every aged root differs from its latest counterpart. The note itself is unspent. The
-reward randomness is derived from `staking_sk` and `slot` (§11.3 R3).
+reward randomness is derived from `staking_sk` and `slot`, the recommended way of
+§11.3 R3.
 
 ## 8. PoQ
 
@@ -1880,7 +1882,7 @@ linking some output of `T`, where one guess can be tested against all `T` (§5.2
 | Claim | Rests on | One target | T targets | Conditions | Review |
 |---|---|---|---|---|---|
 | Output commitments hide their notes (value, keys) | `nonce_randomness` | `SE · log2 p`, claimed 128 (the PRF bound of §1.4) | no amortization: the seed hashes the transfer's input nullifiers, which no other transfer shares (§6.5 Precondition, at least one active input), so a guess of `nonce_randomness` tests one transfer | R1, R2 | 22, 46 |
-| The reward commitment hides `reward_public_key` | `reward_randomness`, hence `staking_sk` | `SE · log2 p` (the truncated output: about 0.83 bit less, as `nf_key`, §5.2), claimed 128; the slot is in the reward nonce, so a guess tests one slot | through `staking_sk`: the bound of §5.2 | R3 | 24 |
+| The reward commitment hides `reward_public_key` | `reward_randomness`: uniform, or derived from `staking_sk` (R3) | `SE · log2 p` (derived: the truncated output, about 0.83 bit less, as `nf_key`, §5.2), claimed 128; the slot is in the reward nonce, so a guess tests one slot | derived: through `staking_sk`, the bound of §5.2; uniform and fresh: no amortization | R3 | 24 |
 | A nullifier is unlinkable to its commitment, and the spent note stays hidden | `nf_key` | `SE · log2 p`, claimed 128 | `SE · log2 p − log2 T` (§5.2) | `nf_key` secret; the cold-staking node links (§11.4) | 26, 27, 46 |
 | PoL: the note, its set, value and keys stay hidden; entropy contributions are unlinkable across slots and to the note | `staking_sk` (the entropy contribution; no other output depends on the note) | `SE · log2 p`, claimed 128 | `SE · log2 p − log2 T` (§5.2) | `staking_sk` secret; the cold-staking node links (§11.4) | 48 |
 | PoQ Core and Leader: the key nullifier is unlinkable to the key; the role and `index` stay hidden | `core_sk` (Core), `staking_sk` (Leader) | `SE · log2 p`, claimed 128 | against `M` registered keys (the `zk_id` under `core_root` are public): `SE · log2 p − log2 M`, 172 / 165.9 at `M = 2^20` | R4 | 50 |
@@ -1906,8 +1908,12 @@ secure source (the OS entropy, or a CSPRNG seeded from it).
   never the seed and never another output's nonce: the seed yields every output nonce,
   and a nonce with its note opens the commitment. The prover's trace holds the seed and
   every nonce; it is hidden only by the proof's zero-knowledge.
-- **R3. `reward_randomness`** of the leader reward note is derived from the staking
-  secret key the leader leads with and the slot of the PoL:
+- **R3. `reward_randomness`** of the leader reward note must be unpredictable to
+  anyone without the wallet's secret and must never be reused across slots (MUST):
+  `reward_value` is public, so a known or repeated `reward_randomness` reveals
+  `reward_public_key` to a search over candidate keys. A wallet SHOULD derive it, as the
+  wallet standard recommends, from the staking secret key it leads with and the slot of
+  the PoL:
 
       reward_randomness(staking_sk, slot) = the first SE elements of
                                             hash(REWARD_RANDOMNESS_V1, staking_sk ‖ limbs(slot))
@@ -1918,9 +1924,9 @@ secure source (the OS entropy, or a CSPRNG seeded from it).
   the nullifier key (§5.2), since `reward_randomness` is a secret of `SE` elements here
   (§7.2). One permutation (§5.2). It stays secret as long as `staking_sk` does, is a
   fresh value for every slot, and lets a wallet recovered from its seed find its
-  reward notes (the wallet standard's reason). Never a constant or a public value:
-  `reward_value` is public, so the commitment would reveal `reward_public_key` to a
-  search over candidate keys.
+  reward notes deterministically (the wallet standard's reason). A value uniform on
+  `F_p^{SE}` and fresh for every slot is equally acceptable for hiding (§11.2), but
+  the wallet then has to keep it to find the note again.
 - **R4. Distinct secrets per role.** A node's `core_sk`, `staking_sk` and `pow_nonce`
   are independent secrets. `core_sk` is uniform on `F_p^{SE}` and serves only as the
   core key: never a spending key, a nullifier key, a staking key or a `pow_nonce`.
@@ -1952,8 +1958,9 @@ secure source (the OS entropy, or a CSPRNG seeded from it).
 - **Multi-target.** The figures of §11.2 marked one target are single-target; against
   many targets the bound of §5.2 Key security applies (`SE · log2 p − log2 T`).
 - **Cold staking.** A node given `nf_key = staking_sk` (§5.2) computes the note's
-  nullifier, its entropy contributions, its Leader key nullifiers and its reward
-  randomness, so it links the note's spend, leadership and rewards, by design.
+  nullifier, its entropy contributions, its Leader key nullifiers and, if derived as
+  R3 recommends, its reward randomness, so it links the note's spend, leadership and
+  rewards, by design.
 - **Sender and receiver.** The sender of a ZkTransfer knows every output it creates
   (value, keys, nonce), but not their nullifiers, which need the receiver's `nf_key`;
   a receiver knows its own outputs only (R2).
