@@ -221,6 +221,53 @@ fn digest_serde_round_trip() {
     assert_eq!(serde_json::from_str::<Digest<KoalaBear>>(&json).unwrap(), d);
 }
 
+/// Serde writes a KoalaBear digest as the canonical integers of its elements
+/// (decimal strings), not their Montgomery form.
+#[test]
+fn digest_serde_is_canonical_decimal() {
+    let elems = [0, 1, 2, KoalaBear::ORDER_U64 - 1];
+    let d = Digest(elems.map(KoalaBear::from_u64).to_vec());
+    assert_eq!(
+        serde_json::to_string(&d).unwrap(),
+        format!(r#"["0","1","2","{}"]"#, KoalaBear::ORDER_U64 - 1)
+    );
+    let d = random_digest::<KbP2>(&mut rng());
+    let written: Vec<String> = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+    let canonical: Vec<String> =
+        d.0.iter()
+            .map(|x| x.as_canonical_u64().to_string())
+            .collect();
+    assert_eq!(written, canonical);
+}
+
+/// Reading rejects an element `≥ p` (not reduced) and a string that is not a
+/// canonical decimal integer.
+#[test]
+fn digest_serde_rejects_non_canonical() {
+    let p = KoalaBear::ORDER_U64;
+    for bad in [
+        format!(r#"["{p}"]"#),
+        format!(r#"["{}"]"#, p + 1),
+        format!(r#"["{}"]"#, u64::MAX),
+        r#"["18446744073709551616"]"#.into(),
+        r#"["01"]"#.into(),
+        r#"["+1"]"#.into(),
+        r#"["-1"]"#.into(),
+        r#"[""]"#.into(),
+        r#"[1]"#.into(),
+    ] {
+        assert!(
+            serde_json::from_str::<Digest<KoalaBear>>(&bad).is_err(),
+            "{bad}"
+        );
+    }
+    let ok = serde_json::from_str::<Digest<KoalaBear>>(&format!(r#"["{}"]"#, p - 1)).unwrap();
+    assert_eq!(ok, Digest(vec![KoalaBear::NEG_ONE]));
+    let gl =
+        serde_json::from_str::<Digest<Goldilocks>>(&format!(r#"["{}"]"#, Goldilocks::ORDER_U64));
+    assert!(gl.is_err());
+}
+
 // Known-answer tests: the suites wrap exactly the upstream Plonky3 instances.
 // Vectors copied from the Plonky3 unit tests at the pinned revision.
 

@@ -223,8 +223,8 @@ fn malformed_files_rejected() {
 }
 
 /// A KoalaBear element is written as its canonical integer, not its
-/// Montgomery form (Plonky3's serde): the strings of the committed file are
-/// the canonical integers of the generated elements.
+/// Montgomery form (Plonky3's serde of the element): the strings of the
+/// committed file are the canonical integers of the generated elements.
 #[test]
 fn committed_elements_are_canonical() {
     let generated = generate::<KbP2>(SEED);
@@ -245,8 +245,9 @@ fn committed_elements_are_canonical() {
         .map(|x| x.as_canonical_u64())
         .collect();
     assert_eq!(written, canonical);
-    let serde: Vec<u64> =
-        serde_json::from_str(&serde_json::to_string(&generated.pol.witness.nonce).unwrap())
-            .unwrap();
-    assert_ne!(serde, canonical, "Plonky3's serde writes another form");
+    // The serde of `Digest` writes the same canonical strings.
+    assert_eq!(
+        serde_json::to_value(&generated.pol.witness.nonce).unwrap(),
+        json["cases"][0]["witness"]["nonce"]
+    );
 }

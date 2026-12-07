@@ -10,7 +10,8 @@ use p3_koala_bear::{KoalaBear, Poseidon2KoalaBear, default_koalabear_poseidon2_2
 #[allow(deprecated)]
 use p3_rescue::{RpoGoldilocks, RpoKoalaBear};
 use p3_symmetric::Permutation;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::sponge::{self, TagTable};
 
@@ -58,8 +59,41 @@ pub trait Suite: private::Sealed + Clone + Copy + Send + Sync + 'static {
 }
 
 /// A digest: `DIGEST_LEN` field elements.
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+///
+/// Serde writes it as an array of the canonical integers of its elements in
+/// decimal strings (spec §2), not Plonky3's internal form (Montgomery on
+/// KoalaBear); reading rejects a string that is not a canonical decimal
+/// integer or an integer `≥ p` (nothing is reduced). The length is not
+/// checked.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Digest<F>(pub Vec<F>);
+
+impl<F: PrimeField64> Serialize for Digest<F> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(self.0.iter().map(|x| x.as_canonical_u64().to_string()))
+    }
+}
+
+impl<'de, F: PrimeField64> Deserialize<'de> for Digest<F> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Vec::<String>::deserialize(d)?
+            .iter()
+            .map(|s| {
+                let canonical = !s.is_empty()
+                    && s.bytes().all(|b| b.is_ascii_digit())
+                    && (s == "0" || !s.starts_with('0'));
+                match s.parse::<u64>() {
+                    Ok(x) if canonical && x < F::ORDER_U64 => Ok(F::from_u64(x)),
+                    _ => Err(D::Error::custom(format!(
+                        "{s:?} is not a canonical decimal integer below p = {}",
+                        F::ORDER_U64
+                    ))),
+                }
+            })
+            .collect::<Result<_, _>>()
+            .map(Digest)
+    }
+}
 
 impl<F> Digest<F> {
     /// Wraps `elems`. Panics unless `elems.len() == S::DIGEST_LEN`.
