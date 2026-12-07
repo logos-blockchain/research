@@ -423,8 +423,9 @@ binds the total length. A derivation given an input of another length is not def
   secret of `SE` elements is not a digest.
 - **Output nonce.** The circom `Compression(seed, i)` compresses the seed with the
   field element `i`; here the right input is the digest `[i, 0, …, 0]`, `i` the output
-  index (`0 ≤ i < 8` in ZKTransfer). Distinct indices give distinct nonces (up to a
-  compression collision).
+  index (`0 ≤ i < 8` in ZKTransfer). Distinct indices `i < p` give distinct nonces (up
+  to a compression collision); an index `≥ p` is not defined (the reference
+  implementation panics), since `i` and `i + p` are the same field element.
 - **Nonce seed.** It hashes the input nullifiers as the statement outputs them, in
   input order: zero for an inactive input (`mantle/transfer.circom:72`, `:105-107`).
 - The nullifier IMT leaf is §3.3 (`mantle/pol_lib.circom:193-197`).

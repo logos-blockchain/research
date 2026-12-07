@@ -3,6 +3,7 @@
 
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use p3_goldilocks::Goldilocks;
+use p3_koala_bear::KoalaBear;
 use pq_primitives::{
     Digest, Dst, GlP2, GlRpo, ImtError, KbP2, KbRpo, Limbs, SparseTree, Suite, digest_lt, imt_leaf,
     path_root,
@@ -56,7 +57,12 @@ fn key_derivations<S: Suite>() {
     // As in the circom (`transfer.circom` inputs_pk): the note public key is
     // derived from the nullifier key, a digest.
     assert_eq!(public_key::<S>(&nf_key.0), S::hash(Dst::Kdf, &nf_key.0));
-    assert_ne!(public_key::<S>(&sk), nf_key);
+    // The two input lengths of KDF are separated: a secret padded with zeros
+    // to DIGEST_LEN elements has another public key.
+    let mut padded = sk.clone();
+    padded.resize(S::DIGEST_LEN, S::F::ZERO);
+    assert_ne!(public_key::<S>(&padded), public_key::<S>(&sk));
+    assert_ne!(public_key::<S>(&nf_key.0), public_key::<S>(&sk));
 }
 
 /// `NOTE_CM_V1: value, nonce, pk, stake_pk`.
@@ -161,11 +167,11 @@ fn reward_nonce_order<S: Suite>() {
 
 // ---------------------------------------------------------------- ledger
 
-/// A ledger of `n_sets` sets, set `i` holding `i + 1` random commitments, and
-/// the commitments by set.
 /// Commitments by set.
 type Cms<S> = Vec<Vec<Digest<<S as Suite>::F>>>;
 
+/// A ledger of `n_sets` sets, set `i` holding `i + 1` random commitments, and
+/// the commitments by set.
 fn random_ledger<S: Suite>(rng: &mut SmallRng, n_sets: usize) -> (Ledger<S>, Cms<S>) {
     let mut ledger = Ledger::<S>::new();
     let mut cms = Vec::new();
@@ -409,4 +415,33 @@ fn cm_path_rejects_unused_index() {
     let mut set = NoteSet::<GlP2>::new();
     set.append_note(Digest(gl(4)));
     let _ = set.cm_path(1);
+}
+
+#[test]
+#[should_panic(expected = "output_nonce: index must be less than p")]
+fn output_nonce_rejects_index_p() {
+    let seed = Digest(vec![KoalaBear::ONE; KbP2::DIGEST_LEN]);
+    let _ = output_nonce::<KbP2>(&seed, KoalaBear::ORDER_U64 as u32);
+}
+
+/// Every out-of-range set index panics with the same message.
+macro_rules! no_such_set {
+    ($($name:ident: |$l:ident| $body:expr;)*) => {$(
+        #[test]
+        #[should_panic(expected = "Ledger: no such note set")]
+        fn $name() {
+            let mut $l = Ledger::<GlP2>::new();
+            $l.add_set();
+            let _ = $body;
+        }
+    )*};
+}
+
+no_such_set! {
+    append_note_rejects_unknown_set: |l| l.append_note(1, Digest(gl(4)));
+    spend_rejects_unknown_set: |l| l.spend(1, Digest(gl(4)));
+    set_rejects_unknown_set: |l| l.set(1).cm_count();
+    cm_path_rejects_unknown_set: |l| l.cm_path(1, 0);
+    low_leaf_rejects_unknown_set: |l| l.low_leaf(1, &Digest(gl(4)));
+    set_path_rejects_unknown_set: |l| l.set_path(1);
 }

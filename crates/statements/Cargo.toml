@@ -12,4 +12,5 @@ pq-primitives.workspace = true
 
 [dev-dependencies]
 p3-goldilocks.workspace = true
+p3-koala-bear.workspace = true
 rand.workspace = true

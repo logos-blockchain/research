@@ -157,21 +157,22 @@ impl<S: Suite> Ledger<S> {
 
     /// Appends `cm` to set `set` and returns its index in the set.
     pub fn append_note(&mut self, set: usize, cm: Digest<S::F>) -> u64 {
-        let index = self.sets[set].append_note(cm);
+        let index = self.set_mut(set).append_note(cm);
         self.refresh(set);
         index
     }
 
     /// Spends a note of set `set`: inserts `nf` into its IMT.
     pub fn spend(&mut self, set: usize, nf: Digest<S::F>) -> Result<(), ImtError> {
-        self.sets[set].spend(nf)?;
+        self.set_mut(set).spend(nf)?;
         self.refresh(set);
         Ok(())
     }
 
-    /// Note set `set`. Panics unless `set < num_sets`.
+    /// Note set `set`. Panics unless `set < num_sets`, as every method taking
+    /// a set index.
     pub fn set(&self, set: usize) -> &NoteSet<S> {
-        &self.sets[set]
+        self.sets.get(set).expect("Ledger: no such note set")
     }
 
     /// Number of note sets.
@@ -191,13 +192,13 @@ impl<S: Suite> Ledger<S> {
 
     /// Path of commitment `index` of set `set` to the set's commitment root.
     pub fn cm_path(&self, set: usize, index: u64) -> MerklePath<S::F> {
-        self.sets[set].cm_path(index)
+        self.set(set).cm_path(index)
     }
 
     /// Path of the leaf of set `set` to [`Ledger::eligible_root`]; its
     /// selectors are the bits of `set`.
     pub fn set_path(&self, set: usize) -> MerklePath<S::F> {
-        assert!(set < self.sets.len(), "Ledger: no such note set");
+        self.set(set);
         self.eligible.path(set as u64)
     }
 
@@ -207,12 +208,16 @@ impl<S: Suite> Ledger<S> {
         set: usize,
         nf: &Digest<S::F>,
     ) -> Result<LowLeafWitness<S::F>, ImtError> {
-        self.sets[set].low_leaf(nf)
+        self.set(set).low_leaf(nf)
+    }
+
+    fn set_mut(&mut self, set: usize) -> &mut NoteSet<S> {
+        self.sets.get_mut(set).expect("Ledger: no such note set")
     }
 
     /// Recomputes the eligible leaf of set `set`.
     fn refresh(&mut self, set: usize) {
-        self.eligible
-            .set(set as u64, self.sets[set].eligible_leaf());
+        let leaf = self.set(set).eligible_leaf();
+        self.eligible.set(set as u64, leaf);
     }
 }

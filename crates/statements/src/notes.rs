@@ -6,7 +6,7 @@
 //! function panics unless its digests have `DIGEST_LEN` elements and its
 //! secrets `SECRET_LEN` elements.
 
-use p3_field::PrimeCharacteristicRing;
+use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use pq_primitives::{Digest, Dst, Limbs, Suite};
 
 type D<S> = Digest<<S as Suite>::F>;
@@ -97,9 +97,14 @@ pub fn nonce_seed<S: Suite>(input_nfs: &[D<S>], nonce_randomness: &[S::F]) -> D<
     S::hash(Dst::NonceSeedV1, &input)
 }
 
-/// Nonce of output `i`: `compress(seed, [i, 0, …, 0])`.
+/// Nonce of output `i`: `compress(seed, [i, 0, …, 0])`. Panics unless
+/// `i < p`, so that distinct indices are distinct field elements.
 pub fn output_nonce<S: Suite>(seed: &D<S>, i: u32) -> D<S> {
     digest::<S>("output_nonce", "seed", seed);
+    assert!(
+        u64::from(i) < S::F::ORDER_U64,
+        "output_nonce: index must be less than p"
+    );
     let mut index = vec![S::F::ZERO; S::DIGEST_LEN];
     index[0] = S::F::from_u32(i);
     S::compress(seed, &Digest(index))
