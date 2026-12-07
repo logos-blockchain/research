@@ -1,6 +1,9 @@
 //! Tests of the note derivations and of the toy ledger (spec §5). Every
 //! behavioural test runs for all four suites.
 
+mod common;
+
+use common::{random_digest, random_secret, zero};
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use p3_goldilocks::Goldilocks;
 use p3_koala_bear::KoalaBear;
@@ -13,9 +16,6 @@ use pq_statements::notes::{
     eligible_leaf, entropy_contribution, lottery_ticket, nonce_seed, note_commitment,
     note_nullifier, nullifier_key, output_nonce, public_key, reward_nonce,
 };
-mod common;
-
-use common::{random_digest, random_secret, zero};
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 

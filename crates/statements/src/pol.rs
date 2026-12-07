@@ -123,6 +123,54 @@ impl fmt::Display for PolViolation {
 
 impl std::error::Error for PolViolation {}
 
+/// The note of `would_win_leadership` (`pol_lib.circom:30-47`) and its aged
+/// witness: the nullifier root of its set in the aged state, and the path of
+/// the set leaf (with the set selectors) to `eligible_aged`.
+pub(crate) struct AgedNote<'a, F> {
+    pub nf_key: &'a Digest<F>,
+    pub staking_sk: &'a [F],
+    pub value: u64,
+    pub nonce: &'a Digest<F>,
+    pub cm_aged_path: &'a MerklePath<F>,
+    pub nf_root_aged: &'a Digest<F>,
+    pub set_aged_path: &'a MerklePath<F>,
+}
+
+/// What `would_win_leadership` derives: the note commitment, whether the note
+/// is under `eligible_aged`, and whether its ticket wins.
+pub(crate) struct WouldWin<F> {
+    pub cm: Digest<F>,
+    pub aged: bool,
+    pub wins: bool,
+}
+
+/// `would_win_leadership` (`pol_lib.circom:30-119`, spec §7.4): the note
+/// commitment from the nullifier key (its public key) and the staking secret
+/// key (its staking key), its aged membership, and its lottery ticket at
+/// `slot` against `t0`, `t1` (taken modulo `VRF_order`; the caller checks
+/// their range). Shared by PoL and PoQ. Panics on inputs of another shape.
+pub(crate) fn would_win_leadership<S: Suite>(
+    slot: u64,
+    epoch_nonce: &Digest<S::F>,
+    t0: &BigUint,
+    t1: &BigUint,
+    eligible_aged: &Digest<S::F>,
+    note: &AgedNote<'_, S::F>,
+) -> WouldWin<S::F> {
+    // The note (:56-71): its public key from the nullifier key.
+    let pk = public_key::<S>(&note.nf_key.0);
+    let stake_pk = public_key::<S>(note.staking_sk);
+    let cm = note_commitment::<S>(note.value, note.nonce, &pk, &stake_pk);
+    // Aged membership (:76-95).
+    let cm_root_aged = path_root::<S>(&cm, note.cm_aged_path);
+    let aged_leaf = eligible_leaf::<S>(&cm_root_aged, note.nf_root_aged);
+    let aged = path_root::<S>(&aged_leaf, note.set_aged_path) == *eligible_aged;
+    // Lottery ticket and threshold (:99-116).
+    let ticket = lottery_ticket::<S>(epoch_nonce, slot, &cm, note.staking_sk);
+    let wins = wins::<S>(&ticket, note.value, t0, t1);
+    WouldWin { cm, aged, wins }
+}
+
 /// Checks the PoL statement (spec §7.5) and returns its outputs, or the first
 /// violation in this order: `t0` or `t1` out of range, note not under
 /// `eligible_aged`, losing ticket, low leaf not under `eligible_latest`, low
@@ -163,17 +211,26 @@ pub fn check_pol<S: Suite>(
 
     // Every derivation first, as in the circuit, so that a witness of another
     // shape panics whatever the violation.
-    // The note (pol_lib.circom:56-71): its public key from the nullifier key.
+    // The note, its aged membership and its ticket (:56-119).
     let nf_key = Digest(w.nf_sk.clone());
-    let pk = public_key::<S>(&nf_key.0);
-    let stake_pk = public_key::<S>(&w.staking_sk);
-    let cm = note_commitment::<S>(w.value, &w.nonce, &pk, &stake_pk);
-    // Aged membership (:76-95).
-    let cm_root_aged = path_root::<S>(&cm, &w.cm_aged_path);
-    let aged_leaf = eligible_leaf::<S>(&cm_root_aged, &w.nf_root_aged);
-    let aged_root = path_root::<S>(&aged_leaf, &set_path(&w.set_aged_path));
-    // Lottery ticket (:99-103).
-    let ticket = lottery_ticket::<S>(&p.epoch_nonce, p.slot, &cm, &w.staking_sk);
+    let set_aged_path = set_path(&w.set_aged_path);
+    let would_win = would_win_leadership::<S>(
+        p.slot,
+        &p.epoch_nonce,
+        &p.t0,
+        &p.t1,
+        &p.eligible_aged,
+        &AgedNote {
+            nf_key: &nf_key,
+            staking_sk: &w.staking_sk,
+            value: w.value,
+            nonce: &w.nonce,
+            cm_aged_path: &w.cm_aged_path,
+            nf_root_aged: &w.nf_root_aged,
+            set_aged_path: &set_aged_path,
+        },
+    );
+    let cm = would_win.cm;
     // Nullifier (:180-182) and latest membership of the low leaf (:193-218),
     // with the same set selectors as the aged path.
     let nf = note_nullifier::<S>(&cm, &nf_key);
@@ -197,11 +254,11 @@ pub fn check_pol<S: Suite>(
         return Err(PublicOutOfRange);
     }
     // 1. The note is under eligible_aged (:95).
-    if aged_root != p.eligible_aged {
+    if !would_win.aged {
         return Err(NotAged);
     }
     // 2. The ticket wins (:106-116).
-    if !wins::<S>(&ticket, w.value, &p.t0, &p.t1) {
+    if !would_win.wins {
         return Err(LosesLottery);
     }
     // 3. The low leaf is under eligible_latest (:218-219).
@@ -227,36 +284,59 @@ pub fn check_pol<S: Suite>(
 /// Note sets of the ledger of [`build_pol`].
 const NUM_SETS: usize = 3;
 
-/// An honest instance and its latest ledger. The note has a uniform value in
-/// `[2^20, 2^40)` and the inferred total stake is a quarter of it (`α = 4`), so
-/// a nonce wins with probability ≈ 0.13; the nonce is drawn again until the
-/// note wins. The ledger has [`NUM_SETS`] note sets, each with decoy
-/// commitments and a spent nullifier; the note is in a random set among
-/// decoys. The aged state is a snapshot taken before one more commitment is
-/// appended to, and one more nullifier inserted into, every set: every aged
-/// root differs from its latest counterpart. The note is unspent; the spent
-/// nullifiers are random digests.
-pub fn build_pol<S: Suite>(rng: &mut impl Rng) -> (Ledger<S>, PolPublic<S::F>, PolWitness<S::F>) {
-    // The note and the lottery.
-    let nf_sk = nullifier_key::<S>(&random_elems::<S>(rng, S::SECRET_LEN));
+/// A note that wins its lottery, with the lottery: see [`build_pol`].
+pub(crate) struct WinningNote<F> {
+    pub nf_key: Digest<F>,
+    pub staking_sk: Vec<F>,
+    pub value: u64,
+    pub nonce: Digest<F>,
+    pub cm: Digest<F>,
+    pub t0: BigUint,
+    pub t1: BigUint,
+    pub epoch_nonce: Digest<F>,
+    pub slot: u64,
+}
+
+/// A note of uniform value in `[2^20, 2^40)`, lottery constants for an
+/// inferred total stake of a quarter of it, a uniform epoch nonce and slot,
+/// and a nonce drawn again until the note wins. Shared by PoL and PoQ.
+pub(crate) fn winning_note<S: Suite>(rng: &mut impl Rng) -> WinningNote<S::F> {
+    let nf_key = nullifier_key::<S>(&random_elems::<S>(rng, S::SECRET_LEN));
     let staking_sk = random_elems::<S>(rng, S::SECRET_LEN);
     let value: u64 = rng.random_range(1 << 20..1 << 40);
     let (t0, t1) = lottery_constants::<S>(value / 4);
     let epoch_nonce = random_digest::<S>(rng);
     let slot: u64 = rng.random();
-    let pk = public_key::<S>(&nf_sk.0);
+    let pk = public_key::<S>(&nf_key.0);
     let stake_pk = public_key::<S>(&staking_sk);
-    let (nonce, cm) = loop {
+    loop {
         let nonce = random_digest::<S>(rng);
         let cm = note_commitment::<S>(value, &nonce, &pk, &stake_pk);
         let ticket = lottery_ticket::<S>(&epoch_nonce, slot, &cm, &staking_sk);
         if wins::<S>(&ticket, value, &t0, &t1) {
-            break (nonce, cm);
+            return WinningNote {
+                nf_key,
+                staking_sk,
+                value,
+                nonce,
+                cm,
+                t0,
+                t1,
+                epoch_nonce,
+                slot,
+            };
         }
-    };
+    }
+}
 
-    // Aged state: in every set a decoy, the note (in set `set` only), a
-    // decoy, and a spent nullifier.
+/// A ledger of [`NUM_SETS`] note sets holding `cm` in a random set: in every
+/// set a decoy, the note (in its set only), a decoy, and a spent random
+/// nullifier. Returns the ledger, the note's set and its index in the set.
+/// Shared by PoL (as the aged state) and PoQ.
+pub(crate) fn aged_ledger<S: Suite>(
+    rng: &mut impl Rng,
+    cm: &Digest<S::F>,
+) -> (Ledger<S>, usize, u64) {
     let set = rng.random_range(0..NUM_SETS);
     let mut ledger = Ledger::<S>::new();
     let mut index = 0;
@@ -271,6 +351,31 @@ pub fn build_pol<S: Suite>(rng: &mut impl Rng) -> (Ledger<S>, PolPublic<S::F>, P
             .spend(s, random_digest::<S>(rng))
             .expect("a random nullifier is fresh");
     }
+    (ledger, set, index)
+}
+
+/// An honest instance and its latest ledger. The note has a uniform value in
+/// `[2^20, 2^40)` and the inferred total stake is a quarter of it (`α = 4`), so
+/// a nonce wins with probability ≈ 0.13; the nonce is drawn again until the
+/// note wins. The ledger has [`NUM_SETS`] note sets, each with decoy
+/// commitments and a spent nullifier; the note is in a random set among
+/// decoys. The aged state is a snapshot taken before one more commitment is
+/// appended to, and one more nullifier inserted into, every set: every aged
+/// root differs from its latest counterpart. The note is unspent; the spent
+/// nullifiers are random digests.
+pub fn build_pol<S: Suite>(rng: &mut impl Rng) -> (Ledger<S>, PolPublic<S::F>, PolWitness<S::F>) {
+    let WinningNote {
+        nf_key: nf_sk,
+        staking_sk,
+        value,
+        nonce,
+        cm,
+        t0,
+        t1,
+        epoch_nonce,
+        slot,
+    } = winning_note::<S>(rng);
+    let (mut ledger, set, index) = aged_ledger::<S>(rng, &cm);
     let aged = ledger.snapshot();
     // Latest state: later appends and spends in every set.
     for s in 0..NUM_SETS {

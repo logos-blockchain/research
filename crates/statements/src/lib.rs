@@ -5,5 +5,6 @@
 pub mod ledger;
 pub mod notes;
 pub mod pol;
-mod random;
+#[doc(hidden)]
+pub mod random;
 pub mod transfer;

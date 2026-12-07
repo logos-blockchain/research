@@ -1,6 +1,9 @@
 //! Tests of the ZKTransfer relation (spec §6). Every behavioural test runs for
 //! all four suites.
 
+mod common;
+
+use common::{random_digest, random_secret, zero};
 use p3_field::PrimeCharacteristicRing;
 use p3_goldilocks::Goldilocks;
 use pq_primitives::{Digest, GlP2, GlRpo, KbP2, KbRpo, MerklePath, Suite, path_root};
@@ -11,9 +14,6 @@ use pq_statements::transfer::{
     DEPTH, MAX_INPUTS, MAX_OUTPUTS, TransferOutputs, TransferPublic, TransferViolation,
     TransferWitness, build_transfer, check_transfer,
 };
-mod common;
-
-use common::{random_digest, random_secret, zero};
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
 
