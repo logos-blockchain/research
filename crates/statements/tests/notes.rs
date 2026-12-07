@@ -353,13 +353,13 @@ fn gl(n: usize) -> Vec<Goldilocks> {
 #[test]
 #[should_panic(expected = "nullifier_key: spending_sk must have SECRET_LEN elements")]
 fn nullifier_key_rejects_wrong_secret_length() {
-    let _ = nullifier_key::<GlP2>(&gl(3));
+    let _ = nullifier_key::<GlP2>(&gl(GlP2::SECRET_LEN + 1));
 }
 
 #[test]
 #[should_panic(expected = "public_key: sk must have SECRET_LEN elements")]
 fn public_key_rejects_wrong_length() {
-    let _ = public_key::<GlP2>(&gl(3));
+    let _ = public_key::<GlP2>(&gl(GlP2::SECRET_LEN + 1));
 }
 
 /// A key is never a digest: a digest-length input has no public key.
@@ -397,7 +397,7 @@ fn reward_nonce_rejects_wrong_randomness_length() {
 #[test]
 #[should_panic(expected = "nonce_seed: nonce_randomness must have SECRET_LEN elements")]
 fn nonce_seed_rejects_wrong_randomness_length() {
-    let _ = nonce_seed::<GlP2>(&[Digest(gl(4))], &gl(3));
+    let _ = nonce_seed::<GlP2>(&[Digest(gl(4))], &gl(GlP2::SECRET_LEN + 1));
 }
 
 #[test]

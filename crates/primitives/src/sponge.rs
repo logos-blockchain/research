@@ -18,7 +18,15 @@ pub(crate) fn hash<S: Suite>(dst: Dst, input: &[S::F]) -> Digest<S::F> {
     let mut state = vec![S::F::ZERO; S::WIDTH];
     state[0] = S::F::from_u64(len);
     state[1..d].copy_from_slice(tag::<S>(dst));
+    #[cfg(feature = "trace")]
+    let before = crate::trace::permutations();
     absorb::<S>(&mut state, input);
+    #[cfg(feature = "trace")]
+    crate::trace::record(crate::trace::Call::Hash {
+        dst,
+        len: input.len(),
+        permutations: crate::trace::permutations() - before,
+    });
     Digest(state[d..2 * d].to_vec())
 }
 
@@ -34,7 +42,13 @@ pub(crate) fn jive2<S: Suite>(l: &Digest<S::F>, r: &Digest<S::F>) -> Digest<S::F
     x[..d].copy_from_slice(&l.0);
     x[d..2 * d].copy_from_slice(&r.0);
     let mut y = x.clone();
+    #[cfg(feature = "trace")]
+    let before = crate::trace::permutations();
     S::permute(&mut y);
+    #[cfg(feature = "trace")]
+    crate::trace::record(crate::trace::Call::Compress {
+        permutations: crate::trace::permutations() - before,
+    });
     Digest((0..d).map(|i| x[i] + y[i] + x[d + i] + y[d + i]).collect())
 }
 

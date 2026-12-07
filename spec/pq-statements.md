@@ -15,10 +15,10 @@ capacity. `R = W − D` is the sponge rate.
 
 | Suite | Field, `p` | Permutation | `α` | `W` | `R` | `D` | `SECRET_LEN` | `TICKET_LIMBS` | Rounds | Instance and source of the rounds |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `gl-p2`  | Goldilocks, `2^64 − 2^32 + 1` | Poseidon2 | 7 | 12 | 8  | 4 | 2 | 2 | `R_F = 8`, `R_P = 22` | Plonky3 `default_goldilocks_poseidon2_12`. `R_P`: interpolation bound `⌈64/log2 7⌉ + ⌈log_7 12⌉ − 5 = 20`, `⌈1.075 · 20⌉ = 22`; `R_F`: statistical bound 6, +2. |
-| `gl-rpo` | Goldilocks, `2^64 − 2^32 + 1` | RPO       | 7 | 12 | 8  | 4 | 2 | 2 | 7 | Plonky3 `RpoGoldilocks::from_standard_constants` = RPO of eprint 2022/1577 with `(c = 4, λ = 128)`; interoperable with Miden-crypto. |
-| `kb-p2`  | KoalaBear, `2^31 − 2^24 + 1`  | Poseidon2 | 3 | 24 | 15 | 9 | 5 | 4 | `R_F = 8`, `R_P = 23` | Plonky3 `default_koalabear_poseidon2_24`. `R_P`: Gröbner bound `⌈20.23⌉ = 21`, `⌈1.075 · 21⌉ = 23`; `R_F`: statistical bound 6, +2. |
-| `kb-rpo` | KoalaBear, `2^31 − 2^24 + 1`  | RPO (with concluding linear step) | 3 | 24 | 15 | 9 | 5 | 4 | 7 | Plonky3 `RpoKoalaBear::from_standard_constants`, seed `"RPO-KB:p=2130706433,m=24,c=8,n=7"`, layout of RPO-M31 (eprint 2024/1635) with the smallest valid S-box of KoalaBear. Built for capacity 8; used at capacity 9 (argument below). |
+| `gl-p2`  | Goldilocks, `2^64 − 2^32 + 1` | Poseidon2 | 7 | 12 | 8  | 4 | 3 | 2 | `R_F = 8`, `R_P = 22` | Plonky3 `default_goldilocks_poseidon2_12`. `R_P`: interpolation bound `⌈64/log2 7⌉ + ⌈log_7 12⌉ − 5 = 20`, `⌈1.075 · 20⌉ = 22`; `R_F`: statistical bound 6, +2. |
+| `gl-rpo` | Goldilocks, `2^64 − 2^32 + 1` | RPO       | 7 | 12 | 8  | 4 | 3 | 2 | 7 | Plonky3 `RpoGoldilocks::from_standard_constants` = RPO of eprint 2022/1577 with `(c = 4, λ = 128)`; interoperable with Miden-crypto. |
+| `kb-p2`  | KoalaBear, `2^31 − 2^24 + 1`  | Poseidon2 | 3 | 24 | 15 | 9 | 6 | 4 | `R_F = 8`, `R_P = 23` | Plonky3 `default_koalabear_poseidon2_24`. `R_P`: Gröbner bound `⌈20.23⌉ = 21`, `⌈1.075 · 21⌉ = 23`; `R_F`: statistical bound 6, +2. |
+| `kb-rpo` | KoalaBear, `2^31 − 2^24 + 1`  | RPO (with concluding linear step) | 3 | 24 | 15 | 9 | 6 | 4 | 7 | Plonky3 `RpoKoalaBear::from_standard_constants`, seed `"RPO-KB:p=2130706433,m=24,c=8,n=7"`, layout of RPO-M31 (eprint 2024/1635) with the smallest valid S-box of KoalaBear. Built for capacity 8; used at capacity 9 (argument below). |
 
 All four instances are the upstream Plonky3 instances at revision
 `0d803737b681774186cd283b1fd2d8e493655c82`, unmodified; the test suite pins each to an
@@ -28,8 +28,10 @@ Sizes:
 
 - Digest `D`: `4 · log2 p ≈ 256` bits (Goldilocks), `9 · log2 p ≈ 278.9` bits (KoalaBear).
   Eight KoalaBear elements would give only 247.9 bits, i.e. ~124-bit collision security.
-- `SECRET_LEN` (secret keys, the nullifier key included, and randomness): 2 elements
-  ≈ 128 bits (Goldilocks), 5 elements ≈ 154.9 bits (KoalaBear).
+- `SECRET_LEN` (secret keys, the nullifier key included, and randomness): 3 elements,
+  `3 · log2 p = 191.999999999` bits (Goldilocks), 6 elements, `6 · log2 p = 185.93` bits
+  (KoalaBear). The single-target claim is 128 bits, the design level of the
+  permutations; the margin is for multi-target search (§5.2 Key security).
 - `TICKET_LIMBS = k`: the lottery works modulo `VRF_order = p^k` (§2.4).
 
 **Round numbers and the capacity.** The Poseidon2 round numbers depend on the
@@ -424,9 +426,9 @@ as `file:line`.
 ### 5.1 Types
 
 A digest is `F_p^D` (§1.1). A secret key (the nullifier key included), and the
-randomness of a nonce, is `F_p^{SE}` with `SE = SECRET_LEN` (2 on Goldilocks, 5 on
-KoalaBear: at least 128 bits), and a value or
-slot is a 64-bit integer, hashed as its limbs `limbs(x)` (§2.1), where the circom uses
+randomness of a nonce, is `F_p^{SE}` with `SE = SECRET_LEN` (3 on Goldilocks, 6 on
+KoalaBear: `SE · log2 p` = 191.999999999 and 185.93 bits, §1.1), and a value or slot is
+a 64-bit integer, hashed as its limbs `limbs(x)` (§2.1), where the circom uses
 one field element for each. Every derivation is one tagged hash (§1.2) or one
 compression (§1.4) whose inputs are concatenated in the order of the circom inputs; the
 length of each input is fixed by its type, and the sponge binds the total length. A
@@ -467,13 +469,69 @@ panics).
   only if one secret `k` gives `pk = stake_pk = public_key(k)`. The sponge binds the
   input length (§1.2), so a nullifier key of `D` elements could never share its public
   key with a staking key of `SE` elements. `SE` elements suffice: `nf_key` is a key, not
-  a commitment or a nullifier. What it must give is preimage resistance of `pk` (no one
-  recovers `nf_key` from `pk`, nor finds another key with the same `pk`, a target
-  search), which needs at least 128 bits of key entropy, and `SE` elements carry at least
-  128 bits (§1.1; the truncated sponge output is uniform on `F_p^{SE}`). Collision
-  resistance is not needed: two spending keys with the same nullifier key give the same
-  public key and nullifiers, which affects only their own holder, who can already spend
-  with either.
+  a commitment or a nullifier; what it must give is stated under Key security below.
+  `SE ≤ D` in every suite (3 ≤ 4, 6 ≤ 9), so the truncation is defined.
+- **Key security.** For `public_key` (`KDF`) on keys of `F_p^{SE}`, and for
+  `nullifier_key` (`NF_KDF_V1`):
+  - *Entropy.* A uniform secret of `SE` elements has `SE · log2 p` bits: `3 · 63.99999999966
+    = 191.999999999` (Goldilocks) and `6 · 30.9887 = 185.93` (KoalaBear); exactly these,
+    not "at least" a rounder figure. The nullifier key, the first `SE` elements of a
+    sponge output, is uniform on `F_p^{SE}` up to the sponge's distinguishing advantage
+    (§1.2), so it has the same entropy.
+  - *Preimage, one target.* Recovering a key from its public key (`nf_key` from `pk`,
+    `staking_sk` from `stake_pk`, `core_sk` from `zk_id`), or finding another key with the
+    same public key, is claimed at 128 bits: the generic search costs `p^{SE}`
+    evaluations (192 and 185.9 bits), and 128 bits is the design level of the
+    permutations (§1.1), which bounds every claim.
+  - *Preimage, T targets.* `pk`, `stake_pk` and `zk_id` share one DST (`KDF`), one input
+    length (`SE`) and no salt, so they form one pool of targets. A batch search recovers
+    *some* key of `T` after `p^{SE}/T` evaluations: `SE · log2 p − log2 T` bits, 172
+    (Goldilocks) and 165.9 (KoalaBear) at `T = 2^20`, 152 and 145.9 at `T = 2^40`. It
+    stays above the 128-bit design level for `T < 2^64` (Goldilocks) and
+    `T < 2^57.9` (KoalaBear). Algebraic (CICO) attacks work one target at a time, so
+    the generic batch search is the binding multi-target attack. Theft is a search for a
+    `spending_sk'` with `public_key(nullifier_key(spending_sk'))` among the targets, at 2
+    hashes per try: the same bound.
+  - *Cold staking.* A node given `nf_key` (`staking_sk = nf_key`, above) leads with the
+    note and links its nullifier, by design, but cannot spend: spending needs
+    `spending_sk` (§6.2). A delegate holding `T` nullifier keys searches for a
+    `spending_sk'` whose nullifier key is one of them, at 1 hash per try: `p^{SE}/T`
+    evaluations, the bound of the previous item.
+  - *Collision resistance.* `public_key` must be collision resistant on inputs of
+    `F_p^{SE}`, since the key owner chooses both keys: two nullifier keys with one `pk`
+    give two nullifiers per note (a double spend, and the spent note still leads); two
+    staking keys with one `stake_pk` double the win probability; two core keys with one
+    `zk_id` double the quota. The domain `p^{SE}` exceeds the birthday bound in both
+    fields, so the generic bound is the birthday bound on the digest, `p^{D/2}`: 128 bits
+    (Goldilocks) and 139.4 bits (KoalaBear), claimed at 128. `nullifier_key` needs no
+    collision resistance: two spending keys with one nullifier key give one public key
+    and the same nullifiers, which affects only their holder, who can already spend
+    with either.
+- **Permutation counts.** A hash of `n` elements costs `max(1, ⌈n/R⌉)` permutations
+  (§1.2), a compression one (§1.4). With `L` the limbs of a 64-bit integer (§2.1: 2 on
+  Goldilocks, 4 on KoalaBear), every derivation of §3–§8:
+
+  | Derivation | DST | `n` | Goldilocks `n` | perms | KoalaBear `n` | perms |
+  |---|---|---|---|---|---|---|
+  | nullifier key | `NF_KDF_V1` | `SE` | 3 | 1 | 6 | 1 |
+  | public key | `KDF` | `SE` | 3 | 1 | 6 | 1 |
+  | note commitment | `NOTE_CM_V1` | `L + 3D` | 14 | 2 | 31 | 3 |
+  | note nullifier | `NOTE_NF_V1` | `D + SE` | 7 | 1 | 15 | 1 |
+  | eligible set leaf | `ELIGIBLE_SET_LEAF_V1` | `2D` | 8 | 1 | 18 | 2 |
+  | nullifier IMT leaf (§3.3) | `NULLIFIER_IMT_LEAF_V1` | `2D` | 8 | 1 | 18 | 2 |
+  | nonce seed | `NONCE_SEED_V1` | `4D + SE` | 19 | 3 | 42 | 3 |
+  | output nonce, Merkle node | compression | `2D` | 8 | 1 | 18 | 1 |
+  | lottery ticket | `LEAD_V1` | `2D + L + SE` | 13 | 2 | 28 | 2 |
+  | entropy contribution | `NONCE_CONTRIB_V1` | `L + D + SE` | 9 | **2** | 19 | 2 |
+  | reward nonce | `REWARD_NONCE_V1` | `L + SE` | 5 | 1 | 10 | 1 |
+  | PoW ticket (§8.4) | `""` (`Empty`) | `SE + D` | 7 | 1 | 15 | 1 |
+  | selection randomness (§8.4) | `SELECTION_RANDOMNESS_V1` | `SE + 1 + D` | 8 | 1 | 16 | **2** |
+  | key nullifier (§8.4) | `KEY_NULLIFIER_V1` | `D` | 4 | 1 | 9 | 1 |
+
+  Against `SE` = 2 / 5 (before review D2), exactly one derivation per field costs one
+  more permutation (bold): the entropy contribution on Goldilocks (8 → 9 elements,
+  `R = 8`; PoL) and the selection randomness on KoalaBear (15 → 16, `R = 15`; PoQ).
+  `crates/statements/tests/permutations.rs` measures every row on the checkers.
 - **Output nonce.** The circom `Compression(seed, i)` compresses the seed with the
   field element `i`; here the right input is the digest `[i, 0, …, 0]`, `i` the output
   index (`0 ≤ i < 8` in ZKTransfer). Distinct indices `i < p` give distinct nonces (up
@@ -815,7 +873,7 @@ freeze. The circom checks `selector ∈ {0, 1, 2}` (`:72-75`); here `role` is on
 three values by type, and a circuit encodes it so that only these three are possible
 (with the AIR). `pow_nonce` has `SE` elements, as `core_sk` and `staking_sk`: the three
 keys share one input of the selection randomness (§8.4), so they have one length, and
-each has at least 128 bits. Every branch has the statement's shape whatever the role,
+each has `SE · log2 p` bits (§5.2 Key security). Every branch has the statement's shape whatever the role,
 as in the circuit, where every branch is computed: a witness of another shape in any
 branch (paths of other than 20 or 40 levels, digests or secrets of other lengths) is
 not a witness of the statement; the reference implementation panics on it.

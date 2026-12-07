@@ -8,6 +8,8 @@ mod lottery;
 mod merkle;
 mod sponge;
 mod suite;
+#[cfg(feature = "trace")]
+pub mod trace;
 
 pub use encode::{
     EncodeError, Limbs, bytes_to_elems, digest_lt, limb_layout, ticket_int, vrf_order,

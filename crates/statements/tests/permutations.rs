@@ -1,0 +1,176 @@
+//! Input length and permutation count of every derivation of spec §5–§8
+//! (§5.2 "Permutation counts"), measured on the reference checkers with the
+//! `trace` instrumentation of `pq-primitives`, for all four suites.
+//!
+//! Each row states the input length as a function of `(SE, D, L)` and the
+//! table of the spec for each field. The test checks, per suite: the formula
+//! gives the table; the table's permutation count is `max(1, ⌈len/R⌉)`;
+//! every hash and compression the checkers apply has the length and the
+//! permutation count of its row; every row is exercised; and, against
+//! `SE − 1` (`SECRET_LEN` 2 / 5 before review D2), exactly one derivation
+//! costs one more permutation: `NONCE_CONTRIB_V1` on Goldilocks and
+//! `SELECTION_RANDOMNESS_V1` on KoalaBear.
+
+use pq_primitives::trace::{self, Call};
+use pq_primitives::{Dst, GlP2, GlRpo, KbP2, KbRpo, Suite, limb_layout};
+use pq_statements::pol::{build_pol, check_pol};
+use pq_statements::poq::{QuotaRole, build_poq, check_poq};
+use pq_statements::transfer::{build_transfer, check_transfer};
+use rand::SeedableRng;
+use rand::rngs::SmallRng;
+
+/// A derivation: its DST (`None` for the compression), its input length
+/// `len(SE, D, L)`, and `(len, permutations)` on Goldilocks and KoalaBear.
+struct Row {
+    name: &'static str,
+    dst: Option<Dst>,
+    len: fn(usize, usize, usize) -> usize,
+    gl: (usize, u64),
+    kb: (usize, u64),
+}
+
+/// The spec table (§5.2 "Permutation counts").
+#[rustfmt::skip]
+const TABLE: [Row; 14] = [
+    Row { name: "nullifier key",        dst: Some(Dst::NfKdfV1),               len: |se, _, _| se,             gl: (3, 1),  kb: (6, 1) },
+    Row { name: "public key",           dst: Some(Dst::Kdf),                   len: |se, _, _| se,             gl: (3, 1),  kb: (6, 1) },
+    Row { name: "note commitment",      dst: Some(Dst::NoteCmV1),              len: |_, d, l| l + 3 * d,       gl: (14, 2), kb: (31, 3) },
+    Row { name: "note nullifier",       dst: Some(Dst::NoteNfV1),              len: |se, d, _| d + se,         gl: (7, 1),  kb: (15, 1) },
+    Row { name: "eligible set leaf",    dst: Some(Dst::EligibleSetLeafV1),     len: |_, d, _| 2 * d,           gl: (8, 1),  kb: (18, 2) },
+    Row { name: "nullifier IMT leaf",   dst: Some(Dst::NullifierImtLeafV1),    len: |_, d, _| 2 * d,           gl: (8, 1),  kb: (18, 2) },
+    Row { name: "nonce seed",           dst: Some(Dst::NonceSeedV1),           len: |se, d, _| 4 * d + se,     gl: (19, 3), kb: (42, 3) },
+    Row { name: "compression",          dst: None,                             len: |_, d, _| 2 * d,           gl: (8, 1),  kb: (18, 1) },
+    Row { name: "lottery ticket",       dst: Some(Dst::LeadV1),                len: |se, d, l| 2 * d + l + se, gl: (13, 2), kb: (28, 2) },
+    Row { name: "entropy contribution", dst: Some(Dst::NonceContribV1),        len: |se, d, l| l + d + se,     gl: (9, 2),  kb: (19, 2) },
+    Row { name: "reward nonce",         dst: Some(Dst::RewardNonceV1),         len: |se, _, l| l + se,         gl: (5, 1),  kb: (10, 1) },
+    Row { name: "PoW ticket",           dst: Some(Dst::Empty),                 len: |se, d, _| se + d,         gl: (7, 1),  kb: (15, 1) },
+    Row { name: "selection randomness", dst: Some(Dst::SelectionRandomnessV1), len: |se, d, _| se + 1 + d,     gl: (8, 1),  kb: (16, 2) },
+    Row { name: "key nullifier",        dst: Some(Dst::KeyNullifierV1),        len: |_, d, _| d,               gl: (4, 1),  kb: (9, 1) },
+];
+
+fn is_goldilocks<S: Suite>() -> bool {
+    S::WIDTH == 12
+}
+
+/// Permutations of a hash of `len` elements (§1.2); the compression is one.
+fn permutations<S: Suite>(row: &Row, len: usize) -> u64 {
+    let rate = S::WIDTH - S::DIGEST_LEN;
+    match row.dst {
+        None => 1,
+        Some(_) => len.div_ceil(rate).max(1) as u64,
+    }
+}
+
+/// `(len, permutations)` of `row` for `S`, from the table.
+fn expected<S: Suite>(row: &Row) -> (usize, u64) {
+    if is_goldilocks::<S>() { row.gl } else { row.kb }
+}
+
+/// Every call of the hash layer made by the three checkers on honest
+/// instances (PoQ: every role).
+fn checker_calls<S: Suite>() -> Vec<Call> {
+    let mut rng = SmallRng::seed_from_u64(0x5e);
+    let (_, tp, tw) = build_transfer::<S>(&mut rng, 4, 8);
+    let (_, pp, pw) = build_pol::<S>(&mut rng);
+    let poq: Vec<_> = [QuotaRole::Core, QuotaRole::Leader, QuotaRole::Pow]
+        .into_iter()
+        .map(|role| build_poq::<S>(&mut rng, role))
+        .collect();
+    // Builders' calls, and the one-time tag derivation, are not counted.
+    trace::take();
+    check_transfer::<S>(&tp, &tw).expect("honest transfer");
+    check_pol::<S>(&pp, &pw).expect("honest PoL");
+    for (p, w) in &poq {
+        check_poq::<S>(p, w).expect("honest PoQ");
+    }
+    trace::take()
+}
+
+fn permutation_counts<S: Suite>() {
+    let (se, d, l) = (S::SECRET_LEN, S::DIGEST_LEN, limb_layout::<S::F>().0);
+
+    // The formulas give the table, and the table's counts are ⌈len/R⌉.
+    for row in &TABLE {
+        let (len, perms) = expected::<S>(row);
+        assert_eq!(
+            (row.len)(se, d, l),
+            len,
+            "{}: {} input length",
+            S::NAME,
+            row.name
+        );
+        assert_eq!(
+            permutations::<S>(row, len),
+            perms,
+            "{}: {} permutations",
+            S::NAME,
+            row.name
+        );
+    }
+
+    // The checkers apply exactly these lengths and counts, and every row.
+    let calls = checker_calls::<S>();
+    let mut seen = [false; TABLE.len()];
+    for call in calls {
+        let (dst, len, perms) = match call {
+            Call::Hash {
+                dst,
+                len,
+                permutations,
+            } => (Some(dst), len, permutations),
+            Call::Compress { permutations } => (None, 2 * d, permutations),
+        };
+        let i = TABLE
+            .iter()
+            .position(|row| row.dst == dst)
+            .unwrap_or_else(|| panic!("{}: {dst:?} is not in the table", S::NAME));
+        assert_eq!(
+            (len, perms),
+            expected::<S>(&TABLE[i]),
+            "{}: {}",
+            S::NAME,
+            TABLE[i].name
+        );
+        seen[i] = true;
+    }
+    for (row, seen) in TABLE.iter().zip(seen) {
+        assert!(seen, "{}: {} not exercised", S::NAME, row.name);
+    }
+
+    // Against SE − 1 (SECRET_LEN 2 / 5): one extra permutation, in one row.
+    let grown: Vec<_> = TABLE
+        .iter()
+        .filter_map(|row| {
+            let before = permutations::<S>(row, (row.len)(se - 1, d, l));
+            let now = expected::<S>(row).1;
+            assert!(now - before <= 1, "{}: {}", S::NAME, row.name);
+            (now != before).then_some(row.dst)
+        })
+        .collect();
+    let expected_grown = if is_goldilocks::<S>() {
+        Dst::NonceContribV1
+    } else {
+        Dst::SelectionRandomnessV1
+    };
+    assert_eq!(grown, [Some(expected_grown)], "{}", S::NAME);
+}
+
+#[test]
+fn permutation_counts_gl_p2() {
+    permutation_counts::<GlP2>();
+}
+
+#[test]
+fn permutation_counts_gl_rpo() {
+    permutation_counts::<GlRpo>();
+}
+
+#[test]
+fn permutation_counts_kb_p2() {
+    permutation_counts::<KbP2>();
+}
+
+#[test]
+fn permutation_counts_kb_rpo() {
+    permutation_counts::<KbRpo>();
+}

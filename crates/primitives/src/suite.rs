@@ -34,7 +34,8 @@ pub trait Suite: private::Sealed + Clone + Copy + Send + Sync + 'static {
     const WIDTH: usize;
     /// Digest length in elements; also the sponge capacity.
     const DIGEST_LEN: usize;
-    /// Elements of a secret or of randomness (at least 128 bits).
+    /// Elements of a secret or of randomness: `SECRET_LEN · log2 p` bits, 192
+    /// (Goldilocks, 3) and 185.9 (KoalaBear, 6); spec §5.2 Key security.
     const SECRET_LEN: usize;
     /// `k` such that the lottery works modulo `VRF_order = p^k`.
     const TICKET_LIMBS: usize;
@@ -173,6 +174,8 @@ macro_rules! suite {
         const _: () = assert!(2 * $digest <= $width);
         // The ticket integer takes its limbs from one digest.
         const _: () = assert!($ticket <= $digest);
+        // The nullifier key is the first SECRET_LEN elements of a digest.
+        const _: () = assert!($secret <= $digest);
 
         impl private::Sealed for $suite {}
 
@@ -186,6 +189,8 @@ macro_rules! suite {
             const TICKET_LIMBS: usize = $ticket;
 
             fn permute(state: &mut [$field]) {
+                #[cfg(feature = "trace")]
+                crate::trace::count_permutation();
                 static PERM: OnceLock<$perm> = OnceLock::new();
                 let state: &mut [$field; $width] = state
                     .try_into()
@@ -203,23 +208,23 @@ macro_rules! suite {
 
 suite!(
     /// Goldilocks, Poseidon2 width 12, Plonky3 default constants.
-    GlP2, "gl-p2", Goldilocks, 12, 4, 2, 2,
+    GlP2, "gl-p2", Goldilocks, 12, 4, 3, 2,
     Poseidon2Goldilocks<12>, default_goldilocks_poseidon2_12()
 );
 suite!(
     /// Goldilocks, Rescue-Prime Optimized width 12 (eprint 2022/1577).
-    GlRpo, "gl-rpo", Goldilocks, 12, 4, 2, 2,
+    GlRpo, "gl-rpo", Goldilocks, 12, 4, 3, 2,
     RpoGoldilocks, RpoGoldilocks::from_standard_constants()
 );
 suite!(
     /// KoalaBear, Poseidon2 width 24, Plonky3 default constants.
-    KbP2, "kb-p2", KoalaBear, 24, 9, 5, 4,
+    KbP2, "kb-p2", KoalaBear, 24, 9, 6, 4,
     Poseidon2KoalaBear<24>, default_koalabear_poseidon2_24()
 );
 suite!(
     /// KoalaBear, Rescue-Prime Optimized width 24 (Plonky3 instance, built for
     /// capacity 8; used here at capacity 9, see spec §1.1).
-    KbRpo, "kb-rpo", KoalaBear, 24, 9, 5, 4,
+    KbRpo, "kb-rpo", KoalaBear, 24, 9, 6, 4,
     RpoKoalaBear, RpoKoalaBear::from_standard_constants()
 );
 
