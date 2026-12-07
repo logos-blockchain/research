@@ -16,10 +16,11 @@ p3-koala-bear = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b68
 p3-rescue = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
 p3-symmetric = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
 
-# Same major version as Plonky3 at the pinned revision.
+# Same major versions as Plonky3 at the pinned revision.
 num-bigint = "0.5.1"
 rand = { version = "0.10.1", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+shake = { version = "0.1.0", default-features = false }
 
 pq-primitives = { path = "crates/primitives" }

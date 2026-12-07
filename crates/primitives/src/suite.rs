@@ -8,11 +8,12 @@ use p3_koala_bear::{KoalaBear, Poseidon2KoalaBear, default_koalabear_poseidon2_2
 // p3-rescue is deprecated upstream (planned for removal); RPO is a required
 // family of the design, so the deprecation is allowed where RPO is named.
 #[allow(deprecated)]
-use p3_rescue::{RpoGoldilocks, RpoKoalaBear};
+use p3_rescue::RpoGoldilocks;
 use p3_symmetric::Permutation;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::rpo::KbRpoPermutation;
 use crate::sponge::{self, TagTable};
 
 /// Seals [`Suite`]: only the four suites of this crate implement it, so the
@@ -104,7 +105,9 @@ impl<F> Digest<F> {
     }
 }
 
-/// Domain separation tags, named after the circom constants (`misc/constants.circom`).
+/// Domain separation tags: the 13 statement tags, named after the circom constants
+/// (`misc/constants.circom`), then two reserved for proof-system hashing (spec §1.5),
+/// which no statement uses.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Dst {
     Empty,
@@ -120,11 +123,15 @@ pub enum Dst {
     NonceContribV1,
     SelectionRandomnessV1,
     KeyNullifierV1,
+    /// Reserved: Merkle leaves of the proof system's commitments (spec §1.5).
+    ProofLeafV1,
+    /// Reserved: the proof system's Fiat–Shamir sponge (spec §1.5).
+    ProofTranscriptV1,
 }
 
 impl Dst {
     /// Every tag, in declaration order: `Dst::ALL[d as usize] == d`.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Empty,
         Self::Kdf,
         Self::NfKdfV1,
@@ -138,9 +145,12 @@ impl Dst {
         Self::NonceContribV1,
         Self::SelectionRandomnessV1,
         Self::KeyNullifierV1,
+        Self::ProofLeafV1,
+        Self::ProofTranscriptV1,
     ];
 
-    /// The ASCII name, exactly as in the circom circuits (`b""` for `Empty`).
+    /// The ASCII name: exactly as in the circom circuits for the statement tags
+    /// (`b""` for `Empty`).
     pub const fn ascii(self) -> &'static [u8] {
         match self {
             Self::Empty => b"",
@@ -156,6 +166,8 @@ impl Dst {
             Self::NonceContribV1 => b"NONCE_CONTRIB_V1",
             Self::SelectionRandomnessV1 => b"SELECTION_RANDOMNESS_V1",
             Self::KeyNullifierV1 => b"KEY_NULLIFIER_V1",
+            Self::ProofLeafV1 => b"PROOF_LEAF_V1",
+            Self::ProofTranscriptV1 => b"PROOF_TRANSCRIPT_V1",
         }
     }
 }
@@ -222,10 +234,10 @@ suite!(
     Poseidon2KoalaBear<24>, default_koalabear_poseidon2_24()
 );
 suite!(
-    /// KoalaBear, Rescue-Prime Optimized width 24 (Plonky3 instance, built for
-    /// capacity 8; used here at capacity 9, see spec §1.1).
+    /// KoalaBear, Rescue-Prime Optimized width 24 with 8 rounds
+    /// ([`KbRpoPermutation`], spec §1.1).
     KbRpo, "kb-rpo", KoalaBear, 24, 9, 6, 4,
-    RpoKoalaBear, RpoKoalaBear::from_standard_constants()
+    KbRpoPermutation, KbRpoPermutation::new()
 );
 
 #[cfg(test)]

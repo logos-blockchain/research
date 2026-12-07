@@ -4,7 +4,7 @@
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use p3_goldilocks::Goldilocks;
 use p3_koala_bear::KoalaBear;
-use pq_primitives::{Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, Suite, dst_tag};
+use pq_primitives::{Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, KbRpoPermutation, Suite, dst_tag};
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 
@@ -82,7 +82,9 @@ fn hash_handles_multi_block_input<S: Suite>() {
 }
 
 fn tags_are_distinct_with_len_digest_minus_one<S: Suite>() {
+    // 13 statement tags and the 2 reserved for proof-system hashing (spec §1.5).
     let tags: Vec<_> = Dst::ALL.iter().map(|&d| dst_tag::<S>(d)).collect();
+    assert_eq!(tags.len(), 15);
     for t in &tags {
         assert_eq!(t.len(), S::DIGEST_LEN - 1);
         assert!(t.iter().any(|e| *e != S::F::ZERO), "all-zero tag");
@@ -168,9 +170,11 @@ fn suite_parameters() {
     assert_eq!(KoalaBear::ORDER_U64, <KbRpo as Suite>::F::ORDER_U64);
 }
 
+/// The 13 circom DST names (`misc/constants.circom`), then the two reserved for
+/// proof-system hashing (spec §1.5).
 #[test]
-fn dst_ascii_matches_circom_names() {
-    let expected: [(Dst, &[u8]); 13] = [
+fn dst_ascii_names() {
+    let expected: [(Dst, &[u8]); 15] = [
         (Dst::Empty, b""),
         (Dst::Kdf, b"KDF"),
         (Dst::NfKdfV1, b"NF_KDF_V1"),
@@ -184,6 +188,8 @@ fn dst_ascii_matches_circom_names() {
         (Dst::NonceContribV1, b"NONCE_CONTRIB_V1"),
         (Dst::SelectionRandomnessV1, b"SELECTION_RANDOMNESS_V1"),
         (Dst::KeyNullifierV1, b"KEY_NULLIFIER_V1"),
+        (Dst::ProofLeafV1, b"PROOF_LEAF_V1"),
+        (Dst::ProofTranscriptV1, b"PROOF_TRANSCRIPT_V1"),
     ];
     assert_eq!(Dst::ALL.to_vec(), expected.map(|(d, _)| d).to_vec());
     for (dst, ascii) in expected {
@@ -268,8 +274,11 @@ fn digest_serde_rejects_non_canonical() {
     assert!(gl.is_err());
 }
 
-// Known-answer tests: the suites wrap exactly the upstream Plonky3 instances.
-// Vectors copied from the Plonky3 unit tests at the pinned revision.
+// Known-answer tests. gl-p2, gl-rpo and kb-p2 wrap the upstream Plonky3 instances;
+// their vectors are copied from the Plonky3 unit tests at the pinned revision, so
+// they pin "unmodified upstream". The gl-rpo vector is the Miden-crypto one quoted
+// by Plonky3, and `scripts/rpo_kat.py` re-derives it independently. No HorizenLabs
+// Poseidon2 vector for these two instances is available offline (review H10).
 
 fn permute_vec<S: Suite>(input: Vec<S::F>) -> Vec<S::F> {
     let mut state = input;
@@ -383,38 +392,67 @@ fn kb_p2_permutation_kat() {
     assert_eq!(permute_vec::<KbP2>(input), expected);
 }
 
+/// kb-rpo: 8 rounds, seed `"RPO(2130706433,24,9,128)"` (spec §1.1). No upstream
+/// instance exists; the vector is computed by `scripts/rpo_kat.py`, an
+/// implementation of the RPO round function from its definition (Python integers,
+/// `hashlib` SHAKE-256) that shares no code with this crate or Plonky3, and that
+/// first reproduces the upstream 7-round `RpoKoalaBear` and Miden `gl-rpo` vectors.
+/// The script checks that this pin equals its output.
 #[test]
 fn kb_rpo_permutation_kat() {
     let input = (0..24).map(KoalaBear::from_u32).collect();
     let expected: Vec<_> = [
-        1_407_896_285u32,
-        1_062_342_513,
-        1_822_322_044,
-        864_303_338,
-        510_786_778,
-        1_251_794_877,
-        757_025_745,
-        547_176_545,
-        675_022_842,
-        1_465_657_099,
-        1_078_871_545,
-        1_998_725_156,
-        1_434_537_809,
-        1_874_670_136,
-        1_612_157_256,
-        891_444_931,
-        965_969_718,
-        275_772_368,
-        221_105_388,
-        770_314_268,
-        912_214_035,
-        63_895_892,
-        1_738_877_181,
-        1_622_784_127,
+        232_353_696u32,
+        377_019_207,
+        1_476_448_455,
+        874_739_368,
+        1_014_685_723,
+        1_970_133_177,
+        1_383_275_457,
+        1_288_201_098,
+        957_339_688,
+        15_836_706,
+        1_429_524_988,
+        1_190_745_666,
+        571_649_024,
+        1_104_490_390,
+        1_978_741_206,
+        1_434_562_588,
+        1_591_936_836,
+        1_366_504_100,
+        1_220_113_625,
+        1_148_440_001,
+        995_377_972,
+        1_178_731_896,
+        909_582_678,
+        1_091_859_070,
     ]
     .map(KoalaBear::from_u32)
     .to_vec();
     assert_eq!(permute_vec::<KbRpo>(input), expected);
+}
+
+/// kb-rpo is the 8-round instance (review D3), not Plonky3's 7-round one: the
+/// round count is read off the constants the permutation actually holds.
+#[test]
+fn kb_rpo_has_8_rounds() {
+    assert_eq!(KbRpoPermutation::ROUNDS, 8);
+    assert_eq!(KbRpoPermutation::new().rounds(), 8);
+    assert_eq!(
+        KbRpoPermutation::SEED,
+        format!("RPO({},24,9,128)", KoalaBear::ORDER_U64)
+    );
+}
+
+/// The upstream 7-round instance gives a different permutation.
+#[test]
+#[allow(deprecated)] // p3-rescue
+fn kb_rpo_differs_from_upstream_7_round_instance() {
+    use p3_rescue::RpoKoalaBear;
+    use p3_symmetric::Permutation;
+    let input: [KoalaBear; 24] = core::array::from_fn(KoalaBear::from_usize);
+    let upstream = RpoKoalaBear::from_standard_constants().permute(input);
+    assert_ne!(permute_vec::<KbRpo>(input.to_vec()), upstream.to_vec());
 }
 
 // Pin the sponge layout itself (not only the permutation): an independent

@@ -18,11 +18,17 @@ capacity. `R = W − D` is the sponge rate.
 | `gl-p2`  | Goldilocks, `2^64 − 2^32 + 1` | Poseidon2 | 7 | 12 | 8  | 4 | 3 | 2 | `R_F = 8`, `R_P = 22` | Plonky3 `default_goldilocks_poseidon2_12`. `R_P`: interpolation bound `⌈64/log2 7⌉ + ⌈log_7 12⌉ − 5 = 20`, `⌈1.075 · 20⌉ = 22`; `R_F`: statistical bound 6, +2. |
 | `gl-rpo` | Goldilocks, `2^64 − 2^32 + 1` | RPO       | 7 | 12 | 8  | 4 | 3 | 2 | 7 | Plonky3 `RpoGoldilocks::from_standard_constants` = RPO of eprint 2022/1577 with `(c = 4, λ = 128)`; interoperable with Miden-crypto. |
 | `kb-p2`  | KoalaBear, `2^31 − 2^24 + 1`  | Poseidon2 | 3 | 24 | 15 | 9 | 6 | 4 | `R_F = 8`, `R_P = 23` | Plonky3 `default_koalabear_poseidon2_24`. `R_P`: Gröbner bound `⌈20.23⌉ = 21`, `⌈1.075 · 21⌉ = 23`; `R_F`: statistical bound 6, +2. |
-| `kb-rpo` | KoalaBear, `2^31 − 2^24 + 1`  | RPO (with concluding linear step) | 3 | 24 | 15 | 9 | 6 | 4 | 7 | Plonky3 `RpoKoalaBear::from_standard_constants`, seed `"RPO-KB:p=2130706433,m=24,c=8,n=7"`, layout of RPO-M31 (eprint 2024/1635) with the smallest valid S-box of KoalaBear. Built for capacity 8; used at capacity 9 (argument below). |
+| `kb-rpo` | KoalaBear, `2^31 − 2^24 + 1`  | RPO (with concluding linear step) | 3 | 24 | 15 | 9 | 6 | 4 | 8 | `KbRpoPermutation` (`crates/primitives/src/rpo.rs`): the structure, MDS matrix and S-box of Plonky3 `RpoKoalaBear` (layout of RPO-M31, eprint 2024/1635, with the smallest valid S-box of KoalaBear), 8 rounds, constants from the seed `"RPO(2130706433,24,9,128)"` (derivation below). |
 
-All four instances are the upstream Plonky3 instances at revision
-`0d803737b681774186cd283b1fd2d8e493655c82`, unmodified; the test suite pins each to an
-upstream known-answer vector.
+`gl-p2`, `gl-rpo` and `kb-p2` are the upstream Plonky3 instances at revision
+`0d803737b681774186cd283b1fd2d8e493655c82`, unmodified; the test suite pins each to the
+upstream known-answer vector (for `gl-rpo`, the Miden-crypto vector that Plonky3
+quotes). `kb-rpo` is this specification's own instance. Its known-answer vector, and
+again the `gl-rpo` one, are computed by `scripts/rpo_kat.py`, an implementation of RPO
+from the round definition below that shares no code with Plonky3 or the reference
+implementation and first reproduces the upstream 7-round `RpoKoalaBear` vector. The two
+Poseidon2 vectors are Plonky3's own; no third-party (HorizenLabs) vector for these two
+instances was available to check them against.
 
 Sizes:
 
@@ -46,8 +52,8 @@ The capacity enters only through the rate `R`. For `kb-rpo`:
 
 | `R` (`c`) | `N = 2` | `N = 3` | `l1` | `max(5, l1)` |
 |---|---|---|---|---|
-| 16 (`c = 8`, as built) | `2^121.0` | `2^218.0` | 3 | 5 |
-| 15 (`c = 9`, as used)  | `2^119.6` | `2^216.4` | 3 | 5 |
+| 16 (`c = 8`, Plonky3 `RpoKoalaBear`) | `2^121.0` | `2^218.0` | 3 | 5 |
+| 15 (`c = 9`, `kb-rpo`)               | `2^119.6` | `2^216.4` | 3 | 5 |
 
 (squared binomials). A smaller rate lowers the Gröbner estimate slightly, but `l1`
 stays 3 and the 5-round floor is the binding term in both cases, so the capacity does
@@ -56,16 +62,48 @@ capacity 8 and at capacity 9. The same computation for `gl-rpo` (`W = 12`, `R = 
 `α = 7`) also gives `l1 = 3`, floor 5, formula 8. Meanwhile the generic sponge bound
 improves with the capacity (§1.2).
 
-Both RPO suites use 7 rounds, not 8. The 7 is RPO's own relaxation of the Rescue-Prime
-margin: eprint 2022/1577 fixes 7 rounds where the formula gives 8 (`7 = 1.4 · 5` over
-the 5-round floor). It is not an output of the formula above. For `gl-rpo` it is the
-published RPO instance. For `kb-rpo` Plonky3 carries the 7 over unchanged: its
-`rpo/koala_bear.rs` states that the parameters mirror the RPO-M31 layout (eprint
-2024/1635, which has `α = 5`) with KoalaBear's native S-box (`α = 3`). No separate round
-analysis for KoalaBear backs it.
+`kb-rpo` uses the formula's 8 rounds. `gl-rpo` keeps 7, RPO's own relaxation of the
+Rescue-Prime margin: eprint 2022/1577 fixes 7 rounds where the formula gives 8
+(`7 = 1.4 · 5` over the 5-round floor, against the formula's factor 1.5), and that
+instance is the published, interoperable one. The relaxation is published for
+Goldilocks (2022/1577) and for Mersenne-31 with `α = 5` (2024/1635) only. Plonky3's
+`RpoKoalaBear` carries the 7 over to KoalaBear with `α = 3`, but no analysis for
+KoalaBear backs it, so `kb-rpo` takes the unrelaxed `⌈1.5 · max(5, l1)⌉ = 8` (8/7 the
+permutation cost of the upstream instance).
+
+**`kb-rpo` permutation.** For each round `r < 8`: `MDS`, add `ARK[2r]`, `x ↦ x^3`,
+`MDS`, add `ARK[2r + 1]`, `x ↦ x^{1/3}`; then the concluding linear step: `MDS`, add
+`ARK[16]`. Here `x^{1/3} = x^{1420470955}` (`3 · 1420470955 = 2(p − 1) + 1`), `MDS` is
+the 24 × 24 circulant `M[i][j] = row[(j − i) mod 24]` with `row` the first row of
+Plonky3 `MdsMatrixKoalaBear` at width 24 (`koala-bear/src/mds.rs`,
+`MATRIX_CIRC_MDS_24`), and `ARK[s] ∈ F_p^{24}`. Round constants: the SHAKE-256 output
+of the ASCII seed `RPO(2130706433,24,9,128)` is read as `17 · 24 = 408` consecutive
+5-byte chunks (`⌈log2 p / 8⌉ + 1` bytes), each a little-endian integer reduced mod
+`p`; chunk `24s + i` is `ARK[s]_i`. The seed has the `"RPO(p,m,c,λ)"` form of eprint
+2022/1577, the form of the `gl-rpo` seed, with `m = 24`, the capacity `c = 9` of this
+suite and `λ = 128`. This is Plonky3's `RpoKoalaBear` with 8 rounds and these
+constants; with the Plonky3 seed `"RPO-KB:p=2130706433,m=24,c=8,n=7"` and 7 rounds the
+same definition gives the upstream permutation (checked by `scripts/rpo_kat.py` and by
+a unit test of `rpo.rs`).
 
 *Caveat*: no published third-party cryptanalysis of RPO over KoalaBear with `α = 3`
-exists; its parameters are Plonky3's, following RPO-M31.
+exists. The 8 rounds are the generic Rescue-Prime count for `λ = 128`, not the result
+of an analysis specific to KoalaBear.
+
+**Poseidon2 margins.** Minimum round numbers for 128 bits (bounds of the Poseidon2
+paper, as in its round-number script) against the deployed ones:
+
+| Suite | Binding term | Minimum `(R_F, R_P)` | `R_P` minimum at `R_F = 8` | Deployed | Margin |
+|---|---|---|---|---|---|
+| `gl-p2` | interpolation: `R_F + R_P ≥ 26` | (6, 20) | 18 | (8, 22) | +2 `R_F`, +4 `R_P` |
+| `kb-p2` | Gröbner (second bound): `R_F + R_P ≥ 26.23` | (6, 21) | 19 | (8, 23) | +2 `R_F`, +4 `R_P` |
+
+The deployed numbers add 2 full rounds to the statistical minimum 6 and take
+`⌈1.075 · R_P⌉` of the minimum at `R_F = 6`. The binding term bounds `R_F + R_P`, so the
+two extra full rounds lower the partial-round minimum by 2 (all five bounds of the
+script re-evaluated at `R_F = 8`), and the effective partial-round margin is 4. No
+published attack known at the time of writing reaches either full instance or the
+CICO-`k` problems (`k ≤ D`) this sponge relies on.
 
 ### 1.2 Tagged sponge
 
@@ -86,19 +124,38 @@ fixed `n` the zero-filled blocks determine `x`, and `n` is fixed by the capacity
 
 **Security.** For each pair `(n, dst)` the sponge is a sponge with a fixed initial
 capacity; distinct pairs give distinct initial capacities (`n < p` is encoded exactly
-and the 13 tags are pairwise distinct, §1.3). In the ideal-permutation model the sponge
-is indifferentiable from a random oracle up to `≈ q²/p^D` for `q` permutation queries
-(Bertoni et al., EUROCRYPT 2008), i.e. `≈ 2^-256` and `2^-278.9` per query pair, giving
-128-bit (Goldilocks) and 139-bit (KoalaBear) collision security; preimage security is
-higher. Collisions across `(n, dst)` pairs are inner collisions of the same bound.
+and the 13 statement tags are pairwise distinct, §1.3). In the ideal-permutation model
+the sponge is indifferentiable from a random oracle up to `≈ q²/p^D` for `q`
+permutation queries (Bertoni et al., EUROCRYPT 2008), i.e. `≈ 2^-256` and `2^-278.9`
+per query pair. With `c = D · log2 p` the capacity in bits (256 and 278.9), the generic
+bounds are:
+
+- collision: `2^{c/2}`, 128 bits (Goldilocks) and 139.4 bits (KoalaBear);
+- preimage and second preimage: also `2^{c/2}`, not `2^c`. A multi-block
+  meet-in-the-middle matches on the capacity, and the attacker chooses `n`; only a
+  single-block preimage of fixed length costs `2^c`.
+
+The KoalaBear figures are generic: both KoalaBear permutations have round numbers
+derived for 128 bits (§1.1), so algebraic attacks are excluded only up to `2^128`. The
+KoalaBear claim is therefore 128 bits (generic 139.4; the permutation's design level is
+128), here and wherever a KoalaBear figure exceeds 128.
+
+Collisions across `(n, dst)` pairs are inner collisions of the same bound, plus an
+IV-hit term. There are `13 · p` valid initial capacities (any `n`, 13 tags), and a
+query whose output capacity is one of them restarts a valid hash of some `(n, dst)`:
+probability `13/p^{D−1}` per query. The cross-`(n, dst)` advantage is
+`≲ q²/p^D + 13q/p^{D−1}`; the second term is `2^-188.3 · q` (Goldilocks) and
+`2^-244.2 · q` (KoalaBear), `2^-60.3` at `q = 2^128` on Goldilocks: negligible, but a
+separate term.
 
 ### 1.3 DST tags
 
-`Dst` lists the circom domain-separation constants by their ASCII names
+`Dst` lists the 13 circom domain-separation constants by their ASCII names
 (`misc/constants.circom`): `""` (`Empty`), `KDF`, `NF_KDF_V1`, `NOTE_CM_V1`,
 `NOTE_NF_V1`, `ELIGIBLE_SET_LEAF_V1`, `NULLIFIER_IMT_LEAF_V1`, `NONCE_SEED_V1`,
 `REWARD_NONCE_V1`, `LEAD_V1`, `NONCE_CONTRIB_V1`, `SELECTION_RANDOMNESS_V1`,
-`KEY_NULLIFIER_V1`.
+`KEY_NULLIFIER_V1` (the *statement tags*), then two tags reserved for proof-system
+hashing (§1.5), `PROOF_LEAF_V1` and `PROOF_TRANSCRIPT_V1`, which no statement uses.
 
 `tag(dst) ∈ F_p^{D−1}`:
 
@@ -110,8 +167,8 @@ higher. Collisions across `(n, dst)` pairs are inner collisions of the same boun
 3. The tag is `state[D..2D−1]`, the first `D − 1` squeezed elements.
 
 The tags are constants of the suite (computed once). The derivation has no length
-encoding; it is only applied to the 13 fixed names, none of which ends in a NUL byte,
-and the resulting tags are checked pairwise distinct and non-zero for every suite. A
+encoding; it is only applied to the 15 fixed names, none of which ends in a NUL byte,
+and the resulting 15 tags are checked pairwise distinct and non-zero for every suite. A
 non-zero tag also separates the main sponge (capacity `[n, tag]`) from the tag
 derivation itself (capacity zero).
 
@@ -138,13 +195,62 @@ discarded on output. With `P` an ideal permutation and `q` forward/inverse queri
   with probability `≤ 1/(p^{W−2D} − q)`.
 
 Collision advantage `≲ q²/(2p^D) + q/p^{W−2D} + q²/p^W`: 128 bits (Goldilocks,
-`p^{W−2D} ≈ 2^256`) and 139 bits (KoalaBear, `p^{W−2D} ≈ 2^186`); preimage advantage
-`≲ q/p^D + q/p^{W−2D}`.
+`p^{W−2D} ≈ 2^256`) and, on KoalaBear (`p^{W−2D} ≈ 2^186`), generic 139.4 bits, claimed
+at the 128-bit design level (§1.2); preimage advantage `≲ q/p^D + q/p^{W−2D}`.
+
+**Keyed use (output nonces).** The output nonces (§5.2) are `compress(seed, [i, 0, …,
+0])`: Jive used as a PRF keyed by the secret `seed`, so that a holder of some nonces
+cannot predict the others. In the ideal-permutation model, for distinct indices `i`
+the inputs `seed ‖ [i, 0, …, 0] ‖ 0^{W−2D}` are distinct, so as long as no query of the
+adversary is on one of them (forward) or returns one (inverse), the outputs are
+uniform up to `Q²/p^W` for `Q` outputs, as in the collision argument above. Such a
+query needs the seed: probability `≤ q/2^H` for a seed of min-entropy `H` bits. The
+seed hashes the public input nullifiers and the secret `nonce_randomness`
+(`SE` elements); with `nonce_randomness` uniform and secret, `H = SE · log2 p` and the
+PRF advantage is `≲ q/p^{SE} + Q²/p^W`: 192 bits (Goldilocks) and 185.9 bits
+(KoalaBear), claimed at the 128-bit design level.
 
 **Separation from the sponge.** Both modes use `P`. For the same permutation input `x`
 the sponge outputs `y[D..2D]` and the compression `l + r + y[0..D] + y[D..2D]`; they
 agree only if `y[0..D] = −(l + r)`, probability `p^{−D}` per query. Cross-mode
 collisions on different inputs are generic collisions with the bounds above.
+
+### 1.5 Domain separation from proof-system hashing
+
+The proof systems that prove these statements (plan 2) hash with the same permutation
+`P`: Merkle commitments (leaves and 2-to-1 nodes) and the Fiat–Shamir sponge. Generic
+collision and preimage bounds would survive a shared input space, but a zero-knowledge
+proof in the random-oracle model programs the Fiat–Shamir oracle, and a simulator
+cannot program `P` on inputs that the relation also evaluates. The two uses must
+therefore start from disjoint permutation inputs.
+
+**Requirement (normative).** Statement hashing starts `P` from three kinds of input:
+a sponge input with capacity `[n, tag(dst)]`, `dst` one of the 13 statement tags
+(§1.2); the tag derivation, capacity zero (§1.3); and Jive, `l ‖ r ‖ 0^{W−2D}` (§1.4).
+Proof-system hashing must start from none of them:
+
+- *Sponges.* A proof-system sponge starts from a capacity whose lanes `1..D` are
+  `tag(PROOF_LEAF_V1)` (Merkle leaves; lane 0 the leaf length) or
+  `tag(PROOF_TRANSCRIPT_V1)` (the Fiat–Shamir sponge; lane 0 zero). The two tags are
+  derived as in §1.3, and all 15 tags are pairwise distinct and non-zero (checked for
+  every suite), so these capacities differ from every statement capacity and from the
+  zero capacity. A sponge that starts from the zero capacity (Plonky3's
+  `PaddingFreeSponge` as is) is excluded.
+- *2-to-1 compression.* A proof-system compression of `l, r ∈ F_p^D` applies `P` to
+  `l ‖ r ‖ c ‖ 0^{W−2D−1}` with `c` a reserved non-zero constant in lane `2D`, whatever
+  its output map. Statement Jive has lane `2D` zero (`W − 2D ≥ 4`, so the lane exists in
+  every suite). Plonky3's `TruncatedPermutation` as is (`P(l ‖ r ‖ 0)[0..D]`, the very
+  inputs of statement Jive) is excluded.
+
+After the first permutation, an input of either use carries a permutation output (the
+capacity of a sponge state, the digests of a Merkle node), and it equals an input of
+the other use only if that output hits a value the other use fixes: `≤ 15/p^{D−1}` per
+query against the reserved starting capacities (the IV-hit term of §1.2, over all 15
+tags), and `≤ E/p^D` per query against `E` other evaluated inputs (a generic
+collision). The zero-knowledge proof (plan 2) assumes this separation,
+disjoint starting inputs by reserved capacities and a reserved compression lane,
+rather than an independent permutation instance. The value of `c` and the exact
+wiring into the prover are plan 2's.
 
 ## 2. Encodings
 
@@ -503,10 +609,10 @@ panics).
     staking keys with one `stake_pk` double the win probability; two core keys with one
     `zk_id` double the quota. The domain `p^{SE}` exceeds the birthday bound in both
     fields, so the generic bound is the birthday bound on the digest, `p^{D/2}`:
-    127.9999999993 ≈ 128 bits (Goldilocks) and 139.4 bits (KoalaBear), claimed at 128. `nullifier_key` needs no
-    collision resistance: two spending keys with one nullifier key give one public key
-    and the same nullifiers, which affects only their holder, who can already spend
-    with either.
+    127.9999999993 ≈ 128 bits (Goldilocks) and 139.4 bits (KoalaBear, generic), claimed
+    at 128. `nullifier_key` needs no collision resistance: two spending keys with one
+    nullifier key give one public key and the same nullifiers, which affects only their
+    holder, who can already spend with either.
 - **Permutation counts.** A hash of `n` elements costs `max(1, ⌈n/R⌉)` permutations
   (§1.2), a compression one (§1.4). With `L` the limbs of a 64-bit integer (§2.1: 2 on
   Goldilocks, 4 on KoalaBear), every derivation of §3–§8:
@@ -873,10 +979,11 @@ freeze. The circom checks `selector ∈ {0, 1, 2}` (`:72-75`); here `role` is on
 three values by type, and a circuit encodes it so that only these three are possible
 (with the AIR). `pow_nonce` has `SE` elements, as `core_sk` and `staking_sk`: the three
 keys share one input of the selection randomness (§8.4), so they have one length, and
-each has `SE · log2 p` bits (§5.2 Key security). Every branch has the statement's shape whatever the role,
-as in the circuit, where every branch is computed: a witness of another shape in any
-branch (paths of other than 20 or 40 levels, digests or secrets of other lengths) is
-not a witness of the statement; the reference implementation panics on it.
+each has `SE · log2 p` bits (§5.2 Key security). Every branch has the statement's
+shape whatever the role, as in the circuit, where every branch is computed: a witness
+of another shape in any branch (paths of other than 20 or 40 levels, digests or
+secrets of other lengths) is not a witness of the statement; the reference
+implementation panics on it.
 
 ### 8.3 Outputs
 
