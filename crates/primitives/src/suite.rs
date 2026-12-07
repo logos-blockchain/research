@@ -38,7 +38,10 @@ pub trait Suite: private::Sealed + Clone + Copy + Send + Sync + 'static {
     /// Elements of a secret or of randomness: `SECRET_LEN · log2 p` bits, 192
     /// (Goldilocks, 3) and 185.9 (KoalaBear, 6); spec §5.2 Key security.
     const SECRET_LEN: usize;
-    /// `k` such that the lottery works modulo `VRF_order = p^k`.
+    /// `k` such that the lottery works modulo `VRF_order = p^k`: 3 (Goldilocks,
+    /// `≈ 2^192.0`) and 5 (KoalaBear, `≈ 2^154.9`), so that the order-2 term
+    /// `⌊t1_constant / S²⌋` stays non-zero for every 64-bit stake `S` in LEPTA
+    /// (spec §2.4, §4.3).
     const TICKET_LIMBS: usize;
 
     /// Applies the permutation in place. Panics unless `state.len() == WIDTH`.
@@ -220,23 +223,23 @@ macro_rules! suite {
 
 suite!(
     /// Goldilocks, Poseidon2 width 12, Plonky3 default constants.
-    GlP2, "gl-p2", Goldilocks, 12, 4, 3, 2,
+    GlP2, "gl-p2", Goldilocks, 12, 4, 3, 3,
     Poseidon2Goldilocks<12>, default_goldilocks_poseidon2_12()
 );
 suite!(
     /// Goldilocks, Rescue-Prime Optimized width 12 (eprint 2022/1577).
-    GlRpo, "gl-rpo", Goldilocks, 12, 4, 3, 2,
+    GlRpo, "gl-rpo", Goldilocks, 12, 4, 3, 3,
     RpoGoldilocks, RpoGoldilocks::from_standard_constants()
 );
 suite!(
     /// KoalaBear, Poseidon2 width 24, Plonky3 default constants.
-    KbP2, "kb-p2", KoalaBear, 24, 9, 6, 4,
+    KbP2, "kb-p2", KoalaBear, 24, 9, 6, 5,
     Poseidon2KoalaBear<24>, default_koalabear_poseidon2_24()
 );
 suite!(
     /// KoalaBear, Rescue-Prime Optimized width 24 with 8 rounds
     /// ([`KbRpoPermutation`], spec §1.1).
-    KbRpo, "kb-rpo", KoalaBear, 24, 9, 6, 4,
+    KbRpo, "kb-rpo", KoalaBear, 24, 9, 6, 5,
     KbRpoPermutation, KbRpoPermutation::new()
 );
 

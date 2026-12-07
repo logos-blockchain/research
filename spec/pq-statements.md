@@ -15,10 +15,10 @@ capacity. `R = W − D` is the sponge rate.
 
 | Suite | Field, `p` | Permutation | `α` | `W` | `R` | `D` | `SECRET_LEN` | `TICKET_LIMBS` | Rounds | Instance and source of the rounds |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `gl-p2`  | Goldilocks, `2^64 − 2^32 + 1` | Poseidon2 | 7 | 12 | 8  | 4 | 3 | 2 | `R_F = 8`, `R_P = 22` | Plonky3 `default_goldilocks_poseidon2_12`. `R_P`: interpolation bound `⌈64/log2 7⌉ + ⌈log_7 12⌉ − 5 = 20`, `⌈1.075 · 20⌉ = 22`; `R_F`: statistical bound 6, +2. |
-| `gl-rpo` | Goldilocks, `2^64 − 2^32 + 1` | RPO       | 7 | 12 | 8  | 4 | 3 | 2 | 7 | Plonky3 `RpoGoldilocks::from_standard_constants` = RPO of eprint 2022/1577 with `(c = 4, λ = 128)`; interoperable with Miden-crypto. |
-| `kb-p2`  | KoalaBear, `2^31 − 2^24 + 1`  | Poseidon2 | 3 | 24 | 15 | 9 | 6 | 4 | `R_F = 8`, `R_P = 23` | Plonky3 `default_koalabear_poseidon2_24`. `R_P`: Gröbner bound `⌈20.23⌉ = 21`, `⌈1.075 · 21⌉ = 23`; `R_F`: statistical bound 6, +2. |
-| `kb-rpo` | KoalaBear, `2^31 − 2^24 + 1`  | RPO (with concluding linear step) | 3 | 24 | 15 | 9 | 6 | 4 | 8 | `KbRpoPermutation` (`crates/primitives/src/rpo.rs`): the structure, MDS matrix and S-box of Plonky3 `RpoKoalaBear` (layout of RPO-M31, eprint 2024/1635, with the smallest valid S-box of KoalaBear), 8 rounds, constants from the seed `"RPO(2130706433,24,9,128)"` (derivation below). |
+| `gl-p2`  | Goldilocks, `2^64 − 2^32 + 1` | Poseidon2 | 7 | 12 | 8  | 4 | 3 | 3 | `R_F = 8`, `R_P = 22` | Plonky3 `default_goldilocks_poseidon2_12`. `R_P`: interpolation bound `⌈64/log2 7⌉ + ⌈log_7 12⌉ − 5 = 20`, `⌈1.075 · 20⌉ = 22`; `R_F`: statistical bound 6, +2. |
+| `gl-rpo` | Goldilocks, `2^64 − 2^32 + 1` | RPO       | 7 | 12 | 8  | 4 | 3 | 3 | 7 | Plonky3 `RpoGoldilocks::from_standard_constants` = RPO of eprint 2022/1577 with `(c = 4, λ = 128)`; interoperable with Miden-crypto. |
+| `kb-p2`  | KoalaBear, `2^31 − 2^24 + 1`  | Poseidon2 | 3 | 24 | 15 | 9 | 6 | 5 | `R_F = 8`, `R_P = 23` | Plonky3 `default_koalabear_poseidon2_24`. `R_P`: Gröbner bound `⌈20.23⌉ = 21`, `⌈1.075 · 21⌉ = 23`; `R_F`: statistical bound 6, +2. |
+| `kb-rpo` | KoalaBear, `2^31 − 2^24 + 1`  | RPO (with concluding linear step) | 3 | 24 | 15 | 9 | 6 | 5 | 8 | `KbRpoPermutation` (`crates/primitives/src/rpo.rs`): the structure, MDS matrix and S-box of Plonky3 `RpoKoalaBear` (layout of RPO-M31, eprint 2024/1635, with the smallest valid S-box of KoalaBear), 8 rounds, constants from the seed `"RPO(2130706433,24,9,128)"` (derivation below). |
 
 `gl-p2`, `gl-rpo` and `kb-p2` are the upstream Plonky3 instances at revision
 `0d803737b681774186cd283b1fd2d8e493655c82`, unmodified; the test suite pins each to the
@@ -38,7 +38,9 @@ Sizes:
   `3 · log2 p = 191.999999999` bits (Goldilocks), 6 elements, `6 · log2 p = 185.93` bits
   (KoalaBear). The single-target claim is 128 bits, the design level of the
   permutations; the margin is for multi-target search (§5.2 Key security).
-- `TICKET_LIMBS = k`: the lottery works modulo `VRF_order = p^k` (§2.4).
+- `TICKET_LIMBS = k`: the lottery works modulo `VRF_order = p^k`, `k = 3` on Goldilocks
+  (`≈ 2^192.0`) and `k = 5` on KoalaBear (`≈ 2^154.9`), so that the lottery keeps its
+  order-2 term at every 64-bit stake (§2.4, §4.3).
 
 **Round numbers and the capacity.** The Poseidon2 round numbers depend on the
 security level, `p`, `W` and `α` only (statistical, interpolation and Gröbner-basis
@@ -263,8 +265,12 @@ The remaining coincidences need a permutation output (a sponge capacity after a
 block, or a digest `l`, `r` of a node) to hit a value the other use fixes: a proof
 sponge's later capacity or a node's `l` hitting an S1/S2 capacity, or a statement
 sponge's later capacity hitting a proof starting capacity, has probability
-`≤ 15/p^{D−1}` per query (the IV-hit term of §1.2, over all 15 tags: `2^-188.1` on
-Goldilocks, `2^-244.0` on KoalaBear); a later input of one use equal to one of `E`
+`≤ 15/p^{D−1}` per query (the IV-hit term of §1.2): of the `p^D` capacities, the
+statement starting capacities number `13p + 1` (`[n, tag]` for the 13 statement tags
+and any `n`, and the zero capacity of S2, which is not a tag) and the proof starting
+capacities `p + 1` (`[len, tag(PROOF_LEAF_V1)]` for any `len`, and
+`[0, tag(PROOF_TRANSCRIPT_V1)]`), both `≤ 15p`; `15/p^{D−1}` is `2^-188.1` on
+Goldilocks, `2^-244.0` on KoalaBear. A later input of one use equal to one of `E`
 inputs evaluated by the other has probability `≤ E/p^D` (a generic collision on the
 `D` output lanes). The zero-knowledge proof (plan 2) assumes this separation, with
 these terms (reserved capacities, a reserved sponge lane and a reserved compression
@@ -337,17 +343,32 @@ is decomposed canonically (§2): its integer `[a_i]` is the canonical one, not `
 
 ### 2.4 Ticket integer and `VRF_order`
 
-With `k = TICKET_LIMBS` (2 for Goldilocks, 4 for KoalaBear, §1.1):
+With `k = TICKET_LIMBS` (3 for Goldilocks, 5 for KoalaBear, §1.1):
 
-- `VRF_order = p^k`: `≈ 2^128.0` (Goldilocks), `≈ 2^123.95` (KoalaBear).
+- `VRF_order = p^k`: `≈ 2^192.0` (Goldilocks), `≈ 2^154.94` (KoalaBear).
 - `ticket_int(d) = Σ_{i<k} [d_i] · p^i` for a digest `d ∈ F_p^D`.
 
-`ticket_int` takes only the first `k` elements of the digest (`k ≤ D` in every suite).
-It is a bijection from `F_p^k` onto `[0, VRF_order)`, so a uniform digest gives a
-uniform ticket in `[0, VRF_order)`. The lottery threshold modulo `VRF_order` is defined
-in §4. In a circuit, each `[d_i]` is decomposed canonically (§2); read as `[d_i] + p`,
-an element would give another integer than the ticket integer, possibly not below
-`VRF_order`.
+`ticket_int` takes only the first `k` elements of the digest: `k ≤ D` in every suite
+(`3 ≤ 4` on Goldilocks, `5 ≤ 9` on KoalaBear), a compile-time check of the reference
+implementation (`crates/primitives/src/suite.rs`). It is a bijection from `F_p^k` onto
+`[0, VRF_order)`, so a uniform digest gives a uniform ticket in `[0, VRF_order)`. The
+lottery threshold modulo `VRF_order` is defined in §4. In a circuit, each `[d_i]` is
+decomposed canonically (§2); read as `[d_i] + p`, an element would give another integer
+than the ticket integer, possibly not below `VRF_order`.
+
+*Choice of `k`.* The stake `S` and every value count LEPTA, the indivisible unit:
+1 LOGOS is `10^9` LEPTA, the hard cap `10^19` LEPTA `≈ 2^63.1`, the staking target
+`3 · 10^18` LEPTA `≈ 2^61.4` (logos-lips, branch `tl/unique_commitments`,
+`docs/blockchain/raw/overview-cryptoeconomics.md`, "Token Units and Precision";
+`block-rewards.md`, `STAKE_TARGET`; `cryptarchia-total-stake-inference.md` 1.1.1, the
+estimate in LEPTA). The order-2 lottery term is `⌊t1_constant / S²⌋` (§4.2), with
+`t1_constant ≈ 2^{−10.76} · VRF_order`. It must stay far from 0 for every 64-bit `S`.
+With `k = 2` / `4` (`VRF_order ≈ 2^128` / `2^124`) it was 0 above `S = 2^58.6` (GL) /
+`2^56.6` (KB), below the staking target, and the lottery fell back to the order-1
+approximation (+0.085 % relative at `α = 1/20`). `k = 3` / `5` is the least `k` with
+`⌊t1_constant / S²⌋ > 0` for all `S < 2^64`: `t1_constant ≈ 2^181.2` (GL) and `2^144.2`
+(KB) exceed `2^128`, and up to the hard cap the relative floor loss of the term is below
+`S² / t1_constant`: `< 2.8 · 10^-17` (GL), `< 4.0 · 10^-6` (KB) (§4.3).
 
 ### 2.5 Public value encoding
 
@@ -361,7 +382,7 @@ element is read as an integer). With `b = 32` on Goldilocks and `b = 16` on Koal
 | 64-bit integers: slots, `reward_value` | limbs of §2.1 | every limb `< 2^b` |
 | `excess_value` (ZKTransfer output, `≤ 4 · (2^64 − 1) < 2^66`) | little-endian base-`2^b` limbs: 3 × 32-bit (Goldilocks), 5 × 16-bit (KoalaBear) | every limb `< 2^b` |
 | quotas `core_quota`, `leader_quota`, `pow_quota` (and the witness `index`) | one element each | the selected quota and `index` `< 2^20` (§8.5 Q2) |
-| `t0`, `t1`, `pol_t0`, `pol_t1`, `pow_blend_difficulty` | little-endian base-`2^b` limbs, `⌈log2(VRF_order) / b⌉` of them: 4 (Goldilocks), 8 (KoalaBear) | every limb `< 2^b`, and the value `< VRF_order` (else `PublicOutOfRange`) |
+| `t0`, `t1`, `pol_t0`, `pol_t1`, `pow_blend_difficulty` | little-endian base-`2^b` limbs, `⌈log2(VRF_order) / b⌉` of them: 6 (Goldilocks, `⌈192.0 / 32⌉`), 10 (KoalaBear, `⌈154.94 / 16⌉`) | every limb `< 2^b`, and the value `< VRF_order` (else `PublicOutOfRange`) |
 | digests | `D` elements | canonical by type |
 | flags | one element each | a bit |
 | `msg` (32 bytes), `k_part_one`, `k_part_two` (16 bytes each) | bytes, absorbed into the Fiat–Shamir transcript with `bytes_to_elems` (§2.2) | none: in no constraint |
@@ -437,7 +458,8 @@ Reference implementation: `crates/primitives/src/lottery.rs`; constants:
 
 A note of value `v` (a 64-bit integer) wins a slot with probability
 `φ_f(α) = 1 − (1−f)^α`, `α = v / S`, where `f = 1/30` and `S = inferred_total_stake`
-(a positive 64-bit integer). Since `φ_f(α) = 1 − e^{α·ln(1−f)}`, its order-2 Taylor
+(a positive 64-bit integer). Values and `S` count LEPTA (§2.4): realistic stakes are
+`10^17` to `10^19`. Since `φ_f(α) = 1 − e^{α·ln(1−f)}`, its order-2 Taylor
 expansion at `α = 0` is
 
     φ_f(α) ≈ α · (−ln(1−f) − ½ · ln²(1−f) · α)
@@ -456,8 +478,8 @@ computed with 512-bit reals (mpmath), `f = 1/30`. Output of
 
 | Field | `VRF_order` | `t0_constant` | `t1_constant` |
 |---|---|---|---|
-| Goldilocks | `p^2 = 0xfffffffe00000002fffffffe00000001` | `0x8adc5a7a9b3f6d61d4b54a3f6fec7b5` | `0x25a9279c345d22a12c3cc8bce04928` |
-| KoalaBear | `p^4 = 0xf817e017d05fc017a060001fc000001` | `0x86926b01ae8c9d021bed293c776e28` | `0x247f6189ae44740e560e6bd398c8d` |
+| Goldilocks | `p^3 = 0xfffffffd00000005fffffff900000005fffffffd00000001` | `0x8adc5a7a106312e7c452375836769e7ca39841ddcd70943` | `0x25a9279c0eb3fb051d88cdb7e86982d43c6846b4addde6` |
+| KoalaBear | `p^5 = 0x7b13d82cc877606388ef602760a00027b000001` | `0x42c2a3165c2a2ce5ba6744771b2ccf66ab16d3` | `0x121b316371f3571ccaf59b8c4eda12b774f35` |
 
 The script asserts that both rows equal the constants pinned in
 `crates/primitives/src/lottery.rs`. The constants depend on the field only, so both
@@ -471,11 +493,11 @@ For a given `S > 0`, computed outside the circuit with exact integers:
     t1_pub = (VRF_order − ⌊t1_constant / S²⌋) mod VRF_order
 
 `t1_pub` is `−⌊t1_constant / S²⌋` in `Z/VRF_order`, so that the threshold below needs
-only additions and multiplications. The reduction matters only when
-`⌊t1_constant / S²⌋ = 0`, i.e. `S² > t1_constant` (`S > 2^58.6` on Goldilocks,
-`S > 2^56.6` on KoalaBear); then `t1_pub = 0`. Both constants are in
-`[0, VRF_order)`. `t0` and `t1_pub` are public inputs of the PoL statement. For the
-note value `v`:
+only additions and multiplications. The reduction would matter only if
+`⌊t1_constant / S²⌋ = 0`, i.e. `S² > t1_constant`; no 64-bit `S` gives it
+(`t1_constant > 2^128` in both fields, §2.4), so
+`t1_pub = VRF_order − ⌊t1_constant / S²⌋`. Both constants are in `[0, VRF_order)`. `t0`
+and `t1_pub` are public inputs of the PoL statement. For the note value `v`:
 
     threshold = v · (t0 + t1_pub · v) mod VRF_order
               = (v · t0 − v² · ⌊t1_constant / S²⌋) mod VRF_order
@@ -484,16 +506,16 @@ note value `v`:
 with `ticket_int` of §2.4 and the comparison of integers in `[0, VRF_order)`. `v = 0`
 gives `threshold = 0`, which no ticket is below. The threshold is an element of
 `Z/VRF_order`, the ring the ticket integer lives in (§2.4), and is not clamped: it
-wraps once the integer `v · t0 − v² · ⌊t1_constant / S²⌋` becomes negative (`α ≳ 59`,
-far outside the approximation's domain `α ≪ 1`; §4.4). `VRF_order = p^k` is not the
-order of the circuit field, so a circuit computes it with multi-limb arithmetic
-(specified with the AIR).
+wraps once the integer `v · t0 − v² · ⌊t1_constant / S²⌋` becomes negative (at
+`v ≈ 59.0 · S` for every 64-bit `S`, far outside the approximation's domain `α ≪ 1`;
+§4.4). `VRF_order = p^k` is not the order of the circuit field, so a circuit computes it
+with multi-limb arithmetic (specified with the AIR).
 
 ### 4.3 Error
 
 Relative error `100 · (estimation − real) / real` of the order-1 (`α · −ln(1−f)`) and
 order-2 (`α · (−ln(1−f) − ½ ln²(1−f) α)`) approximations of `φ_f(α)`, real-valued
-(independent of `VRF_order`), `f = 1/30`, `S = 23.5 · 10^9`; output of the script:
+(it depends on `α` only, not on `S` or `VRF_order`), `f = 1/30`; output of the script:
 
 | stake (%) | order 1 error | order 2 error |
 | --- | --- | --- |
@@ -518,29 +540,64 @@ order-2 (`α · (−ln(1−f) − ½ ln²(1−f) α)`) approximations of `φ_f(�
 | 95% | 1.62% | -0.01743% |
 | 100% | 1.70% | -0.01932% |
 
-The integer floors of §4.1–§4.2 add, for `S = 23.5 · 10^9`, a relative error below
-`2^-84` on `t0` and below `2^-44` on the `t1` term (`S / t0_constant`,
-`S² / t1_constant`), far below the approximation error. At `v = S/20` the integer
-threshold over `VRF_order` is within a relative `10^-6` of `φ_f(1/20)` in every suite
-(test).
+The statement computes the integer threshold of §4.2, whose floors depend on `S`.
+Relative error `(threshold / VRF_order − φ_f(α)) / φ_f(α)` of the integer threshold at
+`v = ⌊α · S⌋`, at realistic stakes in LEPTA (§2.4: `3 · 10^18` is the staking target,
+`10^19` the hard cap), with `⌊t1_constant / S²⌋` and the wrap point
+`t0 / ⌊t1_constant / S²⌋` (§4.4); output of the script:
+
+| field | `S` | `⌊t1_constant / S²⌋` | wrap point | `α = 1/20` | `α = 1/10` | `α = 1` |
+| --- | --- | --- | --- | --- | --- | --- |
+| Goldilocks | `10^17` | 360718423458415727217 | 58.994350 S | -4.7908e-07 | -1.9171e-06 | -1.9318e-04 |
+| Goldilocks | `10^18` | 3607184234584157272 | 58.994350 S | -4.7908e-07 | -1.9171e-06 | -1.9318e-04 |
+| Goldilocks | `3 · 10^18` | 400798248287128585 | 58.994350 S | -4.7908e-07 | -1.9171e-06 | -1.9318e-04 |
+| Goldilocks | `10^19` | 36071842345841572 | 58.994350 S | -4.7908e-07 | -1.9171e-06 | -1.9318e-04 |
+| KoalaBear | `10^17` | 2523639070 | 58.994350 S | -4.7908e-07 | -1.9171e-06 | -1.9318e-04 |
+| KoalaBear | `10^18` | 25236390 | 58.994352 S | -4.7906e-07 | -1.9171e-06 | -1.9318e-04 |
+| KoalaBear | `3 · 10^18` | 2804043 | 58.994359 S | -4.7896e-07 | -1.9169e-06 | -1.9318e-04 |
+| KoalaBear | `10^19` | 252363 | 58.994562 S | -4.7604e-07 | -1.9110e-06 | -1.9312e-04 |
+
+The order-2 approximation error dominates. In the table the floors move the error by at
+most `3.1 · 10^-9` at `α = 1/20` and `6.2 · 10^-8` at `α = 1` (KoalaBear, `S = 10^19`;
+`≤ 3.5 · 10^-19` on Goldilocks): the relative floor loss is below `S / t0_constant` on
+`t0` (`< 2^-86` on KoalaBear, `< 2^-123` on Goldilocks, for every 64-bit `S`) and below
+`S² / t1_constant` on the `t1` term (§2.4). At `v = S/20` the integer threshold over
+`VRF_order` is within a relative `10^-6` of `φ_f(1/20)` in every suite, at
+`S = 23.5 · 10^9` and at each `S` of the table (test; the script asserts it too). With
+`k = 2` / `4` the `t1` term was 0 from `S ≈ 4.4 · 10^17` (GL) / `1.1 · 10^17` (KB) and
+the error at `α = 1/20` was `+8.5 · 10^-4`.
 
 ### 4.4 Corner case: value above the inferred total stake
 
-The approximation holds for `α = v/S ≪ 1`. Over the reals,
-`v·t0 − v²·⌊t1_constant / S²⌋` is a downward parabola in `v`, with its peak at
-`v = S / −ln(1−f) ≈ 29.5 · S` and its second zero at `v ≈ 59.0 · S`. Past that zero,
-the real threshold is negative and wraps modulo `VRF_order` to `VRF_order` minus the
-deficit. Only just past the zero is the wrapped threshold close to `VRF_order`, so that
-the note wins nearly every slot: the win probability (threshold over `VRF_order`) is
-≈ 0.965 at `v = 60 · S`, 0.78 at `65 · S` and 0.56 at `70 · S`. Further out the deficit
-keeps growing and the threshold keeps wrapping, so the win probability oscillates
-between 0 and 1 with `v/S`. No mitigation is applied: the PoL specification
-(logos-lips `master`, `docs/blockchain/raw/cryptarchia-proof-of-leadership.md`,
-§ "Lottery Approximation", "Corner Case") analyses this regime (chain halt and partial
-restart, mass unstaking, early bootstrap, estimation failure), finds that large notes
-winning aggressively helps liveness until `S` catches up, and concludes that no
-circuit-level mitigation is needed. The reference implementation computes the wrap
-exactly (no panic, no saturation), for every `v < 2^64`.
+The approximation holds for `α = v/S ≪ 1`. Over the integers,
+`g(v) = v·t0 − v²·⌊t1_constant / S²⌋` is a downward parabola in `v`, with its peak at
+`v = t0 / (2⌊t1_constant / S²⌋)` and its second zero, the *wrap point*, at
+`v* = t0 / ⌊t1_constant / S²⌋`. Both depend on `S` through the floors of §4.2. With the
+orders of §2.4, `v* ≈ 2S / −ln(1−f) ≈ 58.9944 · S`: the floor losses (§2.4, §4.3) move
+it by a relative `< 4.0 · 10^-6` up to the hard cap (§4.3 table) and `< 1.4 · 10^-5` for
+every 64-bit `S`. The peak is at `≈ 29.5 · S`. (With `k = 2` / `4` the wrap point moved
+with `S`: 60.7·S on Goldilocks and 69.9·S on KoalaBear at `S = 10^17`, and 29.5·S once
+`⌊t1_constant / S²⌋ = 0`.) No note holds more than the supply, `10^19` LEPTA (§2.4), so
+the wrap is reachable only for `S ≤ 10^19 / 58.9944 ≈ 1.7 · 10^17`.
+
+Past `v*`, `g(v)` is negative and the threshold wraps modulo `VRF_order` to `VRF_order`
+minus the deficit `−g(v)`. Only just past `v*` is the wrapped threshold close to
+`VRF_order`: at the least integer `v > v*`, the deficit is `δ·t0 + δ²·⌊t1_constant / S²⌋`
+with `δ = v − v* ∈ (0, 1]`, so a holder of at least `v*` who tunes one note's value to it
+wins each slot with probability `≥ 1 − (t0 + ⌊t1_constant / S²⌋) / VRF_order`, which is
+`1 − O(c/S)` with `c = −ln(1−f) ≈ 0.034`. Further past `v*` the probability falls: it is
+≈ 0.965 at `v = 60 · S`, 0.78 at `65 · S` and 0.56 at `70 · S` (sample points), and as
+the deficit keeps growing the threshold keeps wrapping, so the win probability
+oscillates between 0 and 1 with `v/S`. No mitigation is applied, as upstream: the PoL
+specification (logos-lips, branch `tl/unique_commitments`,
+`docs/blockchain/raw/cryptarchia-proof-of-leadership.md`, § "Lottery Approximation",
+"Corner Case") analyses this regime (chain halt and partial restart, mass unstaking,
+early bootstrap, estimation failure), finds that large notes winning aggressively helps
+liveness until `S` catches up, and concludes that no circuit-level mitigation is needed.
+A clamp (a win also requiring `v·t0 ≥ v²·⌊t1_constant / S²⌋`) would remove the regime;
+it is not part of the statement, which stays equal to upstream and to the circom. The
+reference implementation computes the wrap exactly (no panic, no saturation), for every
+`v < 2^64`.
 
 ## 5. Notes
 
@@ -958,7 +1015,8 @@ In this order, as the circom `public` list (`:212`):
    `pol_sl` must lie in.
 7. `pol_eligible_aged`: a digest, the eligible root when the stake distribution was
    frozen (§5.3).
-8. `pow_blend_difficulty`: an integer, the PoW threshold.
+8. `pow_blend_difficulty`: an integer, the PoW threshold against `VRF_order`: a PoW
+   ticket wins with probability `pow_blend_difficulty / VRF_order` (§8.4).
 
 `pol_t0`, `pol_t1` and `pow_blend_difficulty` are in `[0, VRF_order)`; a statement with
 any of them `≥ VRF_order` is rejected (Q0 below), whatever the role. As in §7.1, the
@@ -971,6 +1029,25 @@ quota is one element (§2.5). The quotas are range-checked to 20 bits only throu
 comparison of the selected role (Q2), as in the circom; a quota of another role is only
 required to be an element, `< p` (Q0; it matters on KoalaBear only, where a `u32` can
 exceed `p`).
+
+*Difficulty against `VRF_order` (normative).* Upstream states the Blend difficulty as a
+target against the BN254 scalar field order `r`, the range of its ticket: logos-lips
+(branch `tl/unique_commitments`) `docs/blockchain/raw/proof-of-work.md`, "Puzzle
+Target" and `BLEND_DIFFICULTY_BASE = p // 2**19` (its `p` is `r`). Here the PoW ticket
+is uniform in `[0, VRF_order)` (§2.4), so `pow_blend_difficulty` is a target against
+`VRF_order`. A target `d` stated against another order `N` (upstream: `N = r`) is
+re-based proportionally, rounding down:
+
+    pow_blend_difficulty = ⌊d · VRF_order / N⌋
+
+which keeps the win probability `d / N` up to less than `1 / VRF_order`, rounded toward a
+harder puzzle, never an easier one. The PQ ledger states its difficulty constants and
+clamps against `VRF_order` in the same way (`BLEND_DIFFICULTY_BASE = VRF_order // 2^19`,
+the upper clamp `VRF_order − 1` in place of `p − 1`), and re-scales them if `k` changes.
+A value not re-based is rejected, not misread: upstream `r // 2^19 ≈ 2^234.6` exceeds
+`VRF_order` (`2^192.0`, `2^154.9`), so Q0 fails with `PublicOutOfRange`, as for every
+value `≥ VRF_order` (`crates/statements/tests/poq.rs`,
+`upstream_difficulty_must_be_rebased`).
 
 ### 8.2 Witness
 

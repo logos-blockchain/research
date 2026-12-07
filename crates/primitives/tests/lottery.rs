@@ -8,8 +8,19 @@ use pq_primitives::{
     threshold, vrf_order, wins,
 };
 
-/// `inferred_total_stake` of the spec §4.3 error table (23.5e9).
+/// A small `inferred_total_stake` (23.5e9 LEPTA, 23.5 LOGOS), at which the wrap
+/// point `≈ 59·S` and `1000·S` are 64-bit values.
 const STAKE: u64 = 23_500_000_000;
+
+/// Realistic `inferred_total_stake`s in LEPTA (1 LOGOS = 10^9 LEPTA, hard cap
+/// 10^19, staking target 3·10^18; logos-lips `overview-cryptoeconomics.md`,
+/// `block-rewards.md`): spec §4.3.
+const REALISTIC_STAKES: [u64; 4] = [
+    100_000_000_000_000_000,
+    1_000_000_000_000_000_000,
+    3_000_000_000_000_000_000,
+    10_000_000_000_000_000_000,
+];
 
 fn hex(s: &str) -> BigUint {
     BigUint::parse_bytes(s.as_bytes(), 16).expect("hex")
@@ -31,10 +42,11 @@ fn mod_floor(x: &BigInt, m: &BigUint) -> BigUint {
 // ---------------------------------------------------------------- constants
 
 /// Pinned hex: the output of `python3 scripts/lottery_constants.py`.
-const GL_T0: &str = "8adc5a7a9b3f6d61d4b54a3f6fec7b5";
-const GL_T1: &str = "25a9279c345d22a12c3cc8bce04928";
-const KB_T0: &str = "86926b01ae8c9d021bed293c776e28";
-const KB_T1: &str = "247f6189ae44740e560e6bd398c8d";
+/// Goldilocks `VRF_order = p^3`, KoalaBear `p^5` (review D1).
+const GL_T0: &str = "8adc5a7a106312e7c452375836769e7ca39841ddcd70943";
+const GL_T1: &str = "25a9279c0eb3fb051d88cdb7e86982d43c6846b4addde6";
+const KB_T0: &str = "42c2a3165c2a2ce5ba6744771b2ccf66ab16d3";
+const KB_T1: &str = "121b316371f3571ccaf59b8c4eda12b774f35";
 
 #[test]
 fn constants_equal_script_output() {
@@ -88,18 +100,26 @@ fn lottery_constants_formula_all_suites() {
     lottery_constants_formula::<KbRpo>();
 }
 
-/// When `⌊t1_constant / S²⌋ = 0`, `t1_pub = VRF_order − 0` is reduced to 0, its
-/// value in `Z/VRF_order` (`t1_pub = −⌊t1_constant / S²⌋ mod VRF_order`).
-fn t1_pub_reduced<S: Suite>() {
-    let (_, t1_pub) = lottery_constants::<S>(u64::MAX);
-    assert!(t1_constant::<S>() < BigUint::from(u64::MAX).pow(2));
-    assert_eq!(t1_pub, BigUint::ZERO);
+/// `⌊t1_constant / S²⌋ > 0` for every 64-bit `S` (`t1_constant > (2^64 − 1)²`),
+/// so the order-2 term never vanishes (review E-1): at the hard cap 10^19 and at
+/// `u64::MAX`, `t1_pub = VRF_order − ⌊t1_constant / S²⌋` is not reduced to 0.
+fn t1_never_floors_to_zero<S: Suite>() {
+    assert!(t1_constant::<S>() > BigUint::from(u64::MAX).pow(2));
+    for stake in [10_000_000_000_000_000_000, u64::MAX] {
+        let s = BigUint::from(stake);
+        let t1 = t1_constant::<S>() / (&s * &s);
+        assert!(t1 > BigUint::ZERO, "{}: t1 = 0 at S = {stake}", S::NAME);
+        let (_, t1_pub) = lottery_constants::<S>(stake);
+        assert_eq!(t1_pub, vrf_order::<S>() - t1);
+    }
 }
 
 #[test]
-fn t1_pub_reduced_all_suites() {
-    t1_pub_reduced::<GlP2>();
-    t1_pub_reduced::<KbP2>();
+fn t1_never_floors_to_zero_all_suites() {
+    t1_never_floors_to_zero::<GlP2>();
+    t1_never_floors_to_zero::<GlRpo>();
+    t1_never_floors_to_zero::<KbP2>();
+    t1_never_floors_to_zero::<KbRpo>();
 }
 
 #[test]
@@ -124,15 +144,23 @@ fn threshold_of_zero_is_zero_all_suites() {
 }
 
 /// For `v = S/20`, `threshold / VRF_order` is within a relative `1e-6` of
-/// `φ_f(1/20) = 1 − (1−f)^(1/20)`. Reference in `f64`, as
-/// `−expm1(ln_1p(−f) / 20)` (no cancellation); the order-2 Taylor error at
-/// `α = 1/20` is about `−4.8e-7` relative.
+/// `φ_f(1/20) = 1 − (1−f)^(1/20)`, at the small `STAKE` and at every realistic
+/// stake in LEPTA (review E-1: with `VRF_order = p^2 / p^4` it was `8.5e-4` from
+/// `S = 10^18`). Reference in `f64`, as `−expm1(ln_1p(−f) / 20)` (no
+/// cancellation); the order-2 Taylor error at `α = 1/20` is about `−4.8e-7`
+/// relative, and the integer floors add at most `3.1e-9` (KoalaBear, `S = 10^19`).
 fn threshold_approximates_phi<S: Suite>() {
-    let (t0, t1_pub) = lottery_constants::<S>(STAKE);
-    let got = ratio::<S>(&threshold::<S>(STAKE / 20, &t0, &t1_pub));
     let want = -((-1.0f64 / 30.0).ln_1p() / 20.0).exp_m1();
-    let rel = ((got - want) / want).abs();
-    assert!(rel < 1e-6, "{}: relative error {rel:e}", S::NAME);
+    for stake in std::iter::once(STAKE).chain(REALISTIC_STAKES) {
+        let (t0, t1_pub) = lottery_constants::<S>(stake);
+        let got = ratio::<S>(&threshold::<S>(stake / 20, &t0, &t1_pub));
+        let rel = ((got - want) / want).abs();
+        assert!(
+            rel < 1e-6,
+            "{}: S = {stake}: relative error {rel:e}",
+            S::NAME
+        );
+    }
 }
 
 #[test]
@@ -145,24 +173,52 @@ fn threshold_approximates_phi_all_suites() {
 
 /// Wrap: for `v ≫ S`, `v·t0 < v²·⌊t1_constant/S²⌋` and the threshold is
 /// `(v·t0 − v²·⌊t1_constant/S²⌋) mod VRF_order`, computed here with signed
-/// integers. Also for `v = u64::MAX`.
+/// integers. At `S = STAKE` and `S = 10^17` (the wrap point `≈ 59·S` is below
+/// the hard cap 10^19 only for `S ≤ 1.7·10^17`); also for `v = u64::MAX`.
 fn threshold_wraps<S: Suite>() {
-    let (t0, t1_pub) = lottery_constants::<S>(STAKE);
-    let s = BigUint::from(STAKE);
-    let t1 = BigInt::from(t1_constant::<S>() / (&s * &s));
-    let t0_signed = BigInt::from(t0.clone());
-    for v in [60 * STAKE, 1000 * STAKE, u64::MAX] {
-        let vi = BigInt::from(v);
-        let signed = &vi * &t0_signed - &vi * &vi * &t1;
-        assert_eq!(signed.sign(), Sign::Minus, "{}: v = {v} must wrap", S::NAME);
-        let got = threshold::<S>(v, &t0, &t1_pub);
-        assert_eq!(
-            got,
-            mod_floor(&signed, &vrf_order::<S>()),
-            "{}: v = {v}",
-            S::NAME
-        );
+    for stake in [STAKE, 100_000_000_000_000_000] {
+        let (t0, t1_pub) = lottery_constants::<S>(stake);
+        let s = BigUint::from(stake);
+        let t1 = BigInt::from(t1_constant::<S>() / (&s * &s));
+        let t0_signed = BigInt::from(t0.clone());
+        let vs = [Some(60 * stake), stake.checked_mul(1000), Some(u64::MAX)];
+        for v in vs.into_iter().flatten() {
+            let vi = BigInt::from(v);
+            let signed = &vi * &t0_signed - &vi * &vi * &t1;
+            assert_eq!(signed.sign(), Sign::Minus, "{}: v = {v} must wrap", S::NAME);
+            let got = threshold::<S>(v, &t0, &t1_pub);
+            assert_eq!(
+                got,
+                mod_floor(&signed, &vrf_order::<S>()),
+                "{}: S = {stake}, v = {v}",
+                S::NAME
+            );
+        }
     }
+}
+
+/// The wrap point, the second zero `t0 / ⌊t1_constant/S²⌋` of
+/// `v·t0 − v²·⌊t1_constant/S²⌋`, is `2/−ln(1−f) · S ≈ 59.0·S` within a relative
+/// `1e-5` for every stake tested, up to the hard cap (review E-3: with
+/// `VRF_order = p^2 / p^4` it moved with `S`, to 69.9·S on KoalaBear at 10^17).
+fn wrap_point_is_59_s<S: Suite>() {
+    let want = 2.0 / -(-1.0f64 / 30.0).ln_1p();
+    for stake in std::iter::once(STAKE).chain(REALISTIC_STAKES) {
+        let (t0, _) = lottery_constants::<S>(stake);
+        let s = BigUint::from(stake);
+        let t1 = t1_constant::<S>() / (&s * &s);
+        // (t0 / t1) / S, scaled by 2^32 and read as an integer.
+        let scaled = (t0 << 32u32) / (t1 * &s);
+        let got = u64::try_from(&scaled).expect("≈ 59·2^32") as f64 / 2f64.powi(32);
+        let rel = ((got - want) / want).abs();
+        assert!(rel < 1e-5, "{}: S = {stake}: wrap at {got}·S", S::NAME);
+    }
+}
+
+#[test]
+fn wrap_point_is_59_s_all_suites() {
+    wrap_point_is_59_s::<GlP2>();
+    wrap_point_is_59_s::<KbP2>();
 }
 
 #[test]

@@ -542,6 +542,42 @@ fn pow_not_winning_fails<S: Suite>() {
     assert_eq!(check_poq::<S>(&p2, &w), Err(PowNotWinning));
 }
 
+/// The BN254 scalar field order `r`, the order upstream PoW targets are stated
+/// against (logos-lips `proof-of-work.md`, "Puzzle Target").
+const BN254_R: &str =
+    "21888242871839275222246405745257275088548364400416034343698204186575808495617";
+
+/// Review E-8: an upstream difficulty is a target below `r`. Unscaled, upstream
+/// `BLEND_DIFFICULTY_BASE = r // 2^19` (≈ 2^234.6) is not below `VRF_order` and
+/// is rejected (Q0, fails safe); re-based as `⌊d · VRF_order / r⌋` (spec §8.1)
+/// it is in range.
+fn upstream_difficulty_must_be_rebased<S: Suite>() {
+    let r = BigUint::parse_bytes(BN254_R.as_bytes(), 10).expect("decimal");
+    let base = &r >> 19u32;
+    let order = vrf_order::<S>();
+    for role in ROLES {
+        let (p, w) = build::<S>(role);
+        let unscaled = Public::<S> {
+            pow_blend_difficulty: base.clone(),
+            ..p.clone()
+        };
+        assert_eq!(
+            check_poq::<S>(&unscaled, &w),
+            Err(PoqViolation::PublicOutOfRange),
+            "{role:?}"
+        );
+        let rebased = Public::<S> {
+            pow_blend_difficulty: &base * &order / &r,
+            ..p
+        };
+        assert_ne!(
+            check_poq::<S>(&rebased, &w),
+            Err(PoqViolation::PublicOutOfRange),
+            "{role:?}"
+        );
+    }
+}
+
 /// The greatest quota with an encoding as one element: `min(p − 1, 2^32 − 1)`.
 fn max_quota<S: Suite>() -> u32 {
     (S::F::ORDER_U64 - 1).min(u64::from(u32::MAX)) as u32
@@ -651,6 +687,7 @@ macro_rules! suite_tests {
             #[test] fn low_leaf_not_around_nf_fails() { super::low_leaf_not_around_nf_fails::<$S>() }
             #[test] fn pow_not_winning_fails() { super::pow_not_winning_fails::<$S>() }
             #[test] fn public_out_of_range_fails() { super::public_out_of_range_fails::<$S>() }
+            #[test] fn upstream_difficulty_must_be_rebased() { super::upstream_difficulty_must_be_rebased::<$S>() }
             #[test] fn violations_in_order() { super::violations_in_order::<$S>() }
         }
     )*};

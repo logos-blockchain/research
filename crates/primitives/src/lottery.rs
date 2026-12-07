@@ -13,15 +13,15 @@ use crate::suite::{Digest, Suite};
 
 /// `(t0_constant, t1_constant)` in hex: the output of
 /// `python3 scripts/lottery_constants.py` (512-bit reals, `f = 1/30`).
-/// Goldilocks, `VRF_order = p^2`.
+/// Goldilocks, `VRF_order = p^3`.
 const GOLDILOCKS_HEX: (&str, &str) = (
-    "8adc5a7a9b3f6d61d4b54a3f6fec7b5",
-    "25a9279c345d22a12c3cc8bce04928",
+    "8adc5a7a106312e7c452375836769e7ca39841ddcd70943",
+    "25a9279c0eb3fb051d88cdb7e86982d43c6846b4addde6",
 );
-/// KoalaBear, `VRF_order = p^4`.
+/// KoalaBear, `VRF_order = p^5`.
 const KOALA_BEAR_HEX: (&str, &str) = (
-    "86926b01ae8c9d021bed293c776e28",
-    "247f6189ae44740e560e6bd398c8d",
+    "42c2a3165c2a2ce5ba6744771b2ccf66ab16d3",
+    "121b316371f3571ccaf59b8c4eda12b774f35",
 );
 
 const GOLDILOCKS_P: u64 = 0xffff_ffff_0000_0001;
@@ -30,8 +30,8 @@ const KOALA_BEAR_P: u64 = 0x7f00_0001;
 /// The pinned hex pair of the suite's `VRF_order`.
 fn constants_hex<S: Suite>() -> (&'static str, &'static str) {
     match (S::F::ORDER_U64, S::TICKET_LIMBS) {
-        (GOLDILOCKS_P, 2) => GOLDILOCKS_HEX,
-        (KOALA_BEAR_P, 4) => KOALA_BEAR_HEX,
+        (GOLDILOCKS_P, 3) => GOLDILOCKS_HEX,
+        (KOALA_BEAR_P, 5) => KOALA_BEAR_HEX,
         _ => unreachable!("no lottery constants for suite {}", S::NAME),
     }
 }
@@ -53,8 +53,9 @@ pub fn t1_constant<S: Suite>() -> BigUint {
 /// The public lottery constants `(t0, t1_pub)` for `inferred_total_stake = S`:
 /// `t0 = ⌊t0_constant / S⌋` and
 /// `t1_pub = (VRF_order − ⌊t1_constant / S²⌋) mod VRF_order`, i.e.
-/// `−⌊t1_constant / S²⌋` modulo `VRF_order` (the reduction matters only when
-/// the floor is 0). Both are in `[0, VRF_order)`. Panics if `S = 0`.
+/// `−⌊t1_constant / S²⌋` modulo `VRF_order`. Both are in `[0, VRF_order)`. The
+/// reduction would matter only if the floor were 0, which no 64-bit `S` gives
+/// (`t1_constant > (2^64 − 1)²` for both orders). Panics if `S = 0`.
 pub fn lottery_constants<S: Suite>(inferred_total_stake: u64) -> (BigUint, BigUint) {
     assert!(
         inferred_total_stake > 0,
@@ -71,8 +72,9 @@ pub fn lottery_constants<S: Suite>(inferred_total_stake: u64) -> (BigUint, BigUi
 /// The threshold `v · (t0 + t1_pub · v) mod VRF_order`. For `t1_pub` from
 /// [`lottery_constants`] this is `(v·t0 − v²·⌊t1_constant/S²⌋) mod VRF_order`:
 /// arithmetic modulo `VRF_order`, so it wraps rather than saturating once the
-/// integer `v·t0 − v²·⌊t1_constant/S²⌋` becomes negative (`α ≳ 59`, far outside
-/// the approximation's domain `α ≪ 1`; spec §4.4).
+/// integer `v·t0 − v²·⌊t1_constant/S²⌋` becomes negative, at `v ≈ 59.0·S` for
+/// every 64-bit `S` (far outside the approximation's domain `α ≪ 1`, and above
+/// the supply cap 10^19 unless `S ≤ 1.7·10^17`; spec §4.4).
 pub fn threshold<S: Suite>(value: u64, t0: &BigUint, t1_pub: &BigUint) -> BigUint {
     let v = BigUint::from(value);
     (&v * (t0 + t1_pub * &v)) % vrf_order::<S>()

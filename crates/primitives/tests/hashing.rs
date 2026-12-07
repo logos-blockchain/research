@@ -162,10 +162,10 @@ fn suite_parameters() {
             S::TICKET_LIMBS,
         )
     }
-    assert_eq!(params::<GlP2>(), ("gl-p2", 12, 4, 3, 2));
-    assert_eq!(params::<GlRpo>(), ("gl-rpo", 12, 4, 3, 2));
-    assert_eq!(params::<KbP2>(), ("kb-p2", 24, 9, 6, 4));
-    assert_eq!(params::<KbRpo>(), ("kb-rpo", 24, 9, 6, 4));
+    assert_eq!(params::<GlP2>(), ("gl-p2", 12, 4, 3, 3));
+    assert_eq!(params::<GlRpo>(), ("gl-rpo", 12, 4, 3, 3));
+    assert_eq!(params::<KbP2>(), ("kb-p2", 24, 9, 6, 5));
+    assert_eq!(params::<KbRpo>(), ("kb-rpo", 24, 9, 6, 5));
     assert_eq!(Goldilocks::ORDER_U64, <GlP2 as Suite>::F::ORDER_U64);
     assert_eq!(KoalaBear::ORDER_U64, <KbRpo as Suite>::F::ORDER_U64);
 }

@@ -337,21 +337,27 @@ fn p_big<S: Suite>() -> BigUint {
 fn vrf_order_is_p_to_the_ticket_limbs() {
     let gl = p_big::<GlP2>();
     let kb = p_big::<KbP2>();
-    assert_eq!(vrf_order::<GlP2>(), &gl * &gl);
-    assert_eq!(vrf_order::<GlRpo>(), &gl * &gl);
-    assert_eq!(vrf_order::<KbP2>(), &kb * &kb * &kb * &kb);
-    assert_eq!(vrf_order::<KbRpo>(), &kb * &kb * &kb * &kb);
+    // Review D1: k = 3 (Goldilocks, ≈ 2^192.0), 5 (KoalaBear, ≈ 2^154.9).
+    assert_eq!(vrf_order::<GlP2>(), gl.pow(3));
+    assert_eq!(vrf_order::<GlRpo>(), gl.pow(3));
+    assert_eq!(vrf_order::<KbP2>(), kb.pow(5));
+    assert_eq!(vrf_order::<KbRpo>(), kb.pow(5));
+    assert_eq!(vrf_order::<GlP2>().bits(), 192);
+    assert_eq!(vrf_order::<KbP2>().bits(), 155);
 }
 
 #[test]
 fn ticket_int_is_base_p_of_first_limbs() {
     let gl = p_big::<GlP2>();
     let d = Digest::new::<GlP2>(elems(&[1, 2, 3, 4]));
-    assert_eq!(ticket_int::<GlP2>(&d), BigUint::from(1u32) + 2u32 * &gl);
+    assert_eq!(
+        ticket_int::<GlP2>(&d),
+        BigUint::from(1u32) + 2u32 * &gl + 3u32 * gl.pow(2)
+    );
 
     let kb = p_big::<KbP2>();
     let d = Digest::new::<KbP2>(elems(&[1, 2, 3, 4, 5, 6, 7, 8, 9]));
-    let expected = BigUint::from(1u32) + 2u32 * &kb + 3u32 * &kb * &kb + 4u32 * &kb * &kb * &kb;
+    let expected = (0..5u32).fold(BigUint::ZERO, |acc, i| acc + (i + 1) * kb.pow(i));
     assert_eq!(ticket_int::<KbP2>(&d), expected);
 }
 
