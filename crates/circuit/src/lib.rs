@@ -10,10 +10,13 @@
 //! row-0 tuples. Merkle levels are chained by adjacency (`Link`), not by the
 //! bus. The layout is described in the `layout` module, the constraints and
 //! interactions in the `air` module, the hash calls in the `hash` module.
+//! The integer and digest gadgets (limbs, canonical decompositions, borrow
+//! chains, digest order and distinctness) are in [`gadgets`].
 //! Normative description: `spec/pq-statements.md` §2.6.
 
 mod air;
 mod builder;
+pub mod gadgets;
 mod hash;
 mod layout;
 mod prove;

@@ -11,7 +11,7 @@ use pq_air::{AirSuite, HashAir, HashCall, PermutationWitness};
 use pq_primitives::Digest;
 
 use crate::Circuit;
-use crate::builder::{Program, WireDef};
+use crate::builder::{Program, Wire, WireDef};
 use crate::hash::CallKind;
 use crate::layout::{BYTE_BUS, BYTE_TABLE, MAIN, WIRE_BUS};
 
@@ -77,7 +77,24 @@ impl<S: AirSuite> Circuit<S> {
     /// `0..256` has no table entry to count it: the trace is produced and
     /// [`Self::check`] reports [`CheckError::Byte`].
     pub fn trace(&self, publics: &[S::F], witness: &[S::F]) -> Result<Trace<S::F>, WitnessError> {
-        self.trace_edited(publics, witness, |_| {})
+        self.trace_edited(publics, witness, &[], |_| {})
+    }
+
+    /// [`Self::trace`] with the values of some wires replaced, as a cheating
+    /// prover would choose them (negative tests only): each `(wire, value)`
+    /// is assigned right after `wire` is evaluated, so every later hint,
+    /// gate cell and byte multiplicity follows the replaced value. Meant for
+    /// hint outputs and witnesses, the values a prover chooses; nothing
+    /// binds a hint output but the gates and range checks on it.
+    #[cfg(feature = "test-config")]
+    #[doc(hidden)]
+    pub fn trace_with_overrides(
+        &self,
+        publics: &[S::F],
+        witness: &[S::F],
+        overrides: &[(Wire, S::F)],
+    ) -> Result<Trace<S::F>, WitnessError> {
+        self.trace_edited(publics, witness, overrides, |_| {})
     }
 
     /// [`Self::trace`] with the hash permutations' witness (input and
@@ -93,16 +110,19 @@ impl<S: AirSuite> Circuit<S> {
         witness: &[S::F],
         edit: impl FnOnce(&mut PermWitness<S::F>),
     ) -> Result<Trace<S::F>, WitnessError> {
-        self.trace_edited(publics, witness, edit)
+        self.trace_edited(publics, witness, &[], edit)
     }
 
     fn trace_edited(
         &self,
         publics: &[S::F],
         witness: &[S::F],
+        overrides: &[(Wire, S::F)],
         edit: impl FnOnce(&mut PermWitness<S::F>),
     ) -> Result<Trace<S::F>, WitnessError> {
         let program = &self.program;
+        let overrides: HashMap<usize, S::F> =
+            overrides.iter().map(|&(w, v)| (w.index(), v)).collect();
         if publics.len() != program.n_public {
             return Err(WitnessError::PublicLength {
                 expected: program.n_public,
@@ -118,7 +138,7 @@ impl<S: AirSuite> Circuit<S> {
 
         let mut values: Vec<S::F> = Vec::with_capacity(program.wires.len());
         let mut calls = CallValues::default();
-        for def in &program.wires {
+        for (index, def) in program.wires.iter().enumerate() {
             match *def {
                 WireDef::Public { index, .. } => values.push(publics[index]),
                 WireDef::Constant(c) => values.push(c),
@@ -146,6 +166,11 @@ impl<S: AirSuite> Circuit<S> {
                     calls.eval_until::<S>(program, call, &values);
                     values.push(calls.digests[call][elem]);
                 }
+            }
+            // Wire `index` is evaluated (a hint's later outputs with its
+            // first) and no later wire has read it yet.
+            if let Some(&v) = overrides.get(&index) {
+                values[index] = v;
             }
         }
         calls.eval_until::<S>(program, program.calls.len().saturating_sub(1), &values);

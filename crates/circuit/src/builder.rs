@@ -242,6 +242,15 @@ impl<S: AirSuite> CircuitBuilder<S> {
         w
     }
 
+    /// The value of `w` if it is a [`Self::constant`] wire.
+    pub(crate) fn constant_value(&self, w: Wire) -> Option<S::F> {
+        self.assert_wire(w);
+        match self.program.wires[w.index()] {
+            WireDef::Constant(c) => Some(c),
+            _ => None,
+        }
+    }
+
     /// `n_out` wires computed by the prover as `f(inputs)`. Unconstrained
     /// until a gate binds them. `f` must return exactly `n_out` values.
     pub fn hint(&mut self, inputs: &[Wire], n_out: usize, f: HintFn<S::F>) -> Vec<Wire> {
@@ -261,7 +270,7 @@ impl<S: AirSuite> CircuitBuilder<S> {
     }
 
     /// One output computed by the prover as `f(inputs)`.
-    fn hint1(
+    pub(crate) fn hint1(
         &mut self,
         inputs: &[Wire],
         f: impl Fn(&[S::F]) -> S::F + Send + Sync + 'static,
@@ -284,7 +293,7 @@ impl<S: AirSuite> CircuitBuilder<S> {
 
     /// Constrains `Σ c_i·w_i + c = 0`, over as many chained gates as needed
     /// (four terms per gate; a chain carries its partial sum in a hint).
-    fn assert_lin(&mut self, terms: &[(S::F, Wire)], c: S::F) {
+    pub(crate) fn assert_lin(&mut self, terms: &[(S::F, Wire)], c: S::F) {
         let mut terms = terms.to_vec();
         let mut c = c;
         while terms.len() > 4 {
