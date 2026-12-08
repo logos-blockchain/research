@@ -3,7 +3,10 @@
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use pq_air::AirSuite;
 
-use super::{assert_lin, byte_terms, bytes_below, gate, lin, mul_limb_bits, pow2};
+use super::{
+    GOLDILOCKS_ORDER, KOALABEAR_ORDER, assert_lin, byte_terms, bytes_below, gate, lin,
+    mul_limb_bits, pow2,
+};
 use crate::{CircuitBuilder, Wire};
 
 /// The number of canonical limbs of an element: 4 of `m` bits (16 on
@@ -38,12 +41,18 @@ pub const CANONICAL_LIMBS: usize = 4;
 ///
 /// Gate rows: 17 (Goldilocks), 11 (KoalaBear).
 ///
+/// # Panics
+///
+/// For a field other than Goldilocks and KoalaBear: each decomposition's
+/// soundness rests on its field's exact `p − 1` (checked when the circuit
+/// is built, in every build profile; free at proving time).
+///
 /// [`mul_limb_bits`]: super::mul_limb_bits
 pub fn canonical_limbs<S: AirSuite>(b: &mut CircuitBuilder<S>, x: Wire) -> Vec<Wire> {
-    if S::F::ORDER_U64 > 1 << 63 {
-        canonical_goldilocks(b, x)
-    } else {
-        canonical_koalabear(b, x)
+    match S::F::ORDER_U64 {
+        GOLDILOCKS_ORDER => canonical_goldilocks(b, x),
+        KOALABEAR_ORDER => canonical_koalabear(b, x),
+        p => panic!("canonical_limbs: no canonical decomposition for p = {p:#x}"),
     }
 }
 
@@ -68,8 +77,9 @@ fn zero_if_equal<S: AirSuite>(b: &mut CircuitBuilder<S>, top: Wire, k: S::F, lo:
 }
 
 fn canonical_goldilocks<S: AirSuite>(b: &mut CircuitBuilder<S>, x: Wire) -> Vec<Wire> {
+    assert_eq!(S::F::ORDER_U64, GOLDILOCKS_ORDER);
     let m = mul_limb_bits::<S::F>();
-    debug_assert_eq!(m, 16);
+    assert_eq!(m, 16);
     let limbs = b.hint(
         &[x],
         CANONICAL_LIMBS,
@@ -95,12 +105,12 @@ fn canonical_goldilocks<S: AirSuite>(b: &mut CircuitBuilder<S>, x: Wire) -> Vec<
 }
 
 fn canonical_koalabear<S: AirSuite>(b: &mut CircuitBuilder<S>, x: Wire) -> Vec<Wire> {
-    debug_assert_eq!(S::F::ORDER_U64, 0x7f00_0001);
-    debug_assert_eq!(mul_limb_bits::<S::F>(), 8);
+    assert_eq!(S::F::ORDER_U64, KOALABEAR_ORDER);
+    assert_eq!(mul_limb_bits::<S::F>(), 8);
     // `range_bits(x, 31)` with `2^31 > p`: the bytes' sum is below
     // `2^31 < 2p`, an integer `X ≡ x` in `{[x], [x] + p}`.
     let bytes = bytes_below(b, &[x], 31, |v| v[0]);
-    debug_assert_eq!(bytes.len(), CANONICAL_LIMBS);
+    assert_eq!(bytes.len(), CANONICAL_LIMBS);
     let mut terms = byte_terms(&bytes, S::F::ONE);
     terms.push((S::F::NEG_ONE, x));
     assert_lin(b, &terms, S::F::ZERO);

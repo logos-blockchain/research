@@ -57,11 +57,24 @@ use pq_air::AirSuite;
 
 use crate::{CircuitBuilder, Gate, Wire};
 
+/// `p` of Goldilocks, `2^64 − 2^32 + 1`.
+pub(crate) const GOLDILOCKS_ORDER: u64 = 0xffff_ffff_0000_0001;
+/// `p` of KoalaBear, `2^31 − 2^24 + 1`.
+pub(crate) const KOALABEAR_ORDER: u64 = 0x7f00_0001;
+
 /// The multiplication-limb width `m` of field `F` (spec §2.6 O3): 16 bits on
-/// Goldilocks (`p > 2^63`), 8 on KoalaBear. It divides the encoding width
-/// `b` (32 / 16), and it is the width of [`canonical_limbs`].
+/// Goldilocks, 8 on KoalaBear. It divides the encoding width `b` (32 / 16),
+/// and it is the width of [`canonical_limbs`].
+///
+/// # Panics
+///
+/// For any other field (the gadgets' bounds are those of these two `p`).
 pub fn mul_limb_bits<F: PrimeField64>() -> usize {
-    if F::ORDER_U64 > 1 << 63 { 16 } else { 8 }
+    match F::ORDER_U64 {
+        GOLDILOCKS_ORDER => 16,
+        KOALABEAR_ORDER => 8,
+        p => panic!("mul_limb_bits: no limb width for p = {p:#x}"),
+    }
 }
 
 /// `v` as a field element (`−|v|` for a negative `v`).

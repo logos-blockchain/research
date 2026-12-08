@@ -2,7 +2,7 @@
 //! `<out>/2026-12-08-statement-air-costs.md` and `.csv`.
 //!
 //! ```text
-//! cargo run --release -p pq-circuit --features parallel --bin statement_costs -- \
+//! cargo run --release -p pq-circuit --features costs,parallel --bin statement_costs -- \
 //!     [--reps 3] [--out docs/benchmarks]
 //! ```
 //!

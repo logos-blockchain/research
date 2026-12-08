@@ -324,10 +324,14 @@ impl<S: AirSuite> Circuit<S> {
 /// A circuit with its prover data under one configuration, computed once
 /// ([`Circuit::setup`]) and reused by every proof and verification: the
 /// circuit build and the preprocessed commitment are paid once, not per
-/// proof. The verifier key is the `common` part of that data, derived from
-/// the circuit and the configuration alone (handover 6); one key shared by
-/// prover and verifier also holds under the ZK smoke configuration, whose
-/// hiding commitment of the preprocessed trace is salted at random.
+/// proof. The verifier key is the `common` part of that data. With a
+/// non-hiding configuration it is derived from the circuit and the
+/// configuration alone (handover 6): a fresh [`Circuit::setup`] gives the
+/// same key. **Under a hiding configuration it is not**: the preprocessed
+/// commitment carries the prover's random salts, so this key is the
+/// prover's, and a verifier using it trusts the prover's setup. That is
+/// acceptable for tests only (the ZK smoke configuration), until plan 2c
+/// commits the preprocessed trace without salts (R2).
 pub struct Prepared<S: AirSuite, SC: CircuitConfig<S>> {
     circuit: Circuit<S>,
     config: SC,

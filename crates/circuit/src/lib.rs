@@ -16,6 +16,7 @@
 
 mod air;
 mod builder;
+#[cfg(feature = "costs")]
 pub mod costs;
 pub mod gadgets;
 mod hash;

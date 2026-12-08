@@ -238,3 +238,28 @@ fn proof_bytes_before_carries_its_parameters() {
         assert_ne!(other, CURRENT_PARAMETERS, "{other:?}");
     }
 }
+
+/// `PLONKY3_REV` is the revision the workspace builds with: every Plonky3
+/// dependency of the workspace manifest is pinned to it (so the guard on
+/// `PROOF_BYTES_BEFORE` fires when Plonky3 is bumped).
+#[test]
+fn plonky3_rev_is_the_workspace_pin() {
+    use pq_air::costs::PLONKY3_REV;
+
+    let manifest = include_str!("../../../Cargo.toml");
+    let revs: Vec<&str> = manifest
+        .lines()
+        .filter(|l| l.contains("github.com/Plonky3/Plonky3"))
+        .map(|l| {
+            let rest = l
+                .split("rev = \"")
+                .nth(1)
+                .unwrap_or_else(|| panic!("a Plonky3 dependency without rev: {l}"));
+            &rest[..rest.find('"').expect("a closing quote")]
+        })
+        .collect();
+    assert!(revs.len() >= 10, "the Plonky3 dependencies: {revs:?}");
+    for rev in revs {
+        assert_eq!(rev, PLONKY3_REV, "the workspace pins Plonky3 to {rev}");
+    }
+}

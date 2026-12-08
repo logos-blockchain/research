@@ -23,7 +23,10 @@ use pq_primitives::{Dst, GlP2, GlRpo, KbP2, KbRpo, Suite};
 use crate::config::{LOG_BLOWUP, NUM_QUERIES, ProofHashSuite, QUERY_POW_BITS};
 use crate::{AirSuite, HashAir, HashCallShape, PermutationAir};
 
-/// The Plonky3 revision the measurements are made with (workspace manifest).
+/// The Plonky3 revision the measurements are made with: the workspace
+/// manifest's pin (test `plonky3_rev_is_the_workspace_pin` reads the manifest
+/// and fails when they differ, so a Plonky3 bump updates this constant and
+/// the [`proof_bytes_before`] guard fires).
 pub const PLONKY3_REV: &str = "0d803737b681774186cd283b1fd2d8e493655c82";
 
 /// The parameters a historical measurement was made at: every parameter the
@@ -564,11 +567,13 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
             bytes are deterministic). The column is empty (—) when this \
             build's Plonky3 revision or FRI parameters differ from those it \
             was measured at (`PROOF_BYTES_BEFORE_AT`).\n\n\
-            **Prove times at 2^8 since the periodic columns (measured, not \
-            noise).** At 2^10 and 2^12 the prove times of commit `cd9943b` \
-            are within ±5 % of commit `d0e5a66`'s (preprocessed constants); \
-            at 2^8 some rose. Two re-runs of 2^8 alone (plan 2b Task 9, same \
-            machine, median of 3 each) reproduce it, so it is not noise:\n\n\
+            **Prove times at 2^8 since the periodic columns (historical \
+            records, not this run's).** The numbers below are fixed records \
+            of commits `d0e5a66` (preprocessed constants) and `cd9943b`, and \
+            of two re-runs of 2^8 during plan 2b Task 9 (same machine, median \
+            of 3 each); regenerating this table does not re-measure them. At \
+            2^10 and 2^12 the prove times of `cd9943b` are within ±5 % of \
+            `d0e5a66`'s; at 2^8 some rose:\n\n\
             | suite | threads | prove ms at `d0e5a66` | at `cd9943b` | re-run 1 | re-run 2 |\n\
             |---|---:|---:|---:|---:|---:|\n\
             | gl-p2 | 1 | 847.4 | 829.2 | 762.2 | 787.3 |\n\
@@ -578,12 +583,22 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
             | kb-p2 | 1 | 721.4 | 819.2 | 795.8 | 822.8 |\n\
             | kb-p2 | 32 | 61.7 | 70.2 | 74.2 | 75.2 |\n\n\
             One thread: gl-rpo +10–14 %, kb-p2 +10–14 %, gl-p2 −2–10 %; the \
-            pool: +11–22 %. kb-rpo is not comparable (32 → 16 rows per \
-            permutation, half the height). The Keccak reference times at \
-            2^8 did not rise (gl-rpo 98.4 → 78.7–81.5 ms, kb-p2 173.4 → \
-            155.2–160.9 ms, one thread), so the AIR's own evaluation is not \
-            the cause; the cause is not identified. The height and the \
-            committed columns did not change on these suites.\n\n\
+            pool: +11–22 %. The re-runs are not independent samples: the \
+            prover is deterministic and replays one transcript. **The cause \
+            is the query proof-of-work grinding.** Its witness is the \
+            smallest passing candidate, so it counts the candidates tried, \
+            one scalar suite permutation each; it depends on the transcript, \
+            which changed with the AIR. At 2^8 it went from 30 914 to 3 497 \
+            on gl-p2, from 18 235 to 79 506 on gl-rpo and from 74 151 to \
+            214 849 on kb-p2 (`d0e5a66` against plan 2b Task 9, the same \
+            instances, one proof each): the direction of every change. The \
+            Keccak reference times at 2^8 did not rise (gl-rpo 98.4 → \
+            78.7–81.5 ms, kb-p2 173.4 → 155.2–160.9 ms, one thread). kb-rpo \
+            is not comparable (18 → 16 rows per permutation, height 8192 → \
+            4096). Between these commits the round constants and selectors \
+            moved from preprocessed to periodic columns (fewer committed \
+            columns: the proof-byte change below); the main columns and the \
+            height did not change on gl-p2, gl-rpo and kb-p2.\n\n\
             | suite | permutations | trace rows | threads | proof bytes | proof bytes before \
             (preprocessed constants) | prove ms | verify ms | \
             prove ms (Keccak proof hash, reference only) |\n\

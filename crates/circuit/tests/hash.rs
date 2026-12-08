@@ -22,6 +22,9 @@ use p3_air::BaseAir;
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use p3_matrix::Matrix;
 use pq_air::{AirSuite, HashAir, HashCallShape, ModeSelector, PermutationAir};
+use pq_circuit::statements::pol::pol_circuit;
+use pq_circuit::statements::poq::poq_circuit;
+use pq_circuit::statements::transfer::transfer_circuit;
 use pq_circuit::{
     CheckError, Circuit, CircuitBuilder, HashOut, LaneBinding, Wire, suite_config, test_config,
 };
@@ -636,8 +639,56 @@ fn no_unbound_lane<S: AirSuite>() {
     expose(&mut b, &root);
     let circuit = b.build();
 
+    assert_eq!(circuit.hash_schedule().len(), 6);
+    let _ = assert_lanes_bound(&circuit);
+    let cols = circuit.hash_columns().expect("hash part");
+    let prep = circuit.air().preprocessed_trace().expect("preprocessed");
+    let periodic = circuit.air().periodic_columns();
+    let rpp = PermutationAir::<S>::rows_per_permutation();
+    // Every Merkle level's bit (port-bound: `assert_bool`) has its port too.
+    assert_eq!(cols.pin_sel.len(), input_ports::<S>());
+    for level in 0..3 {
+        let call = root.call() - 2 + level;
+        let start = circuit.hash_call_rows(call).start;
+        let (row, port, sel) = port_of::<S>(HashCallShape::Jive, start, 2 * d);
+        assert_eq!(sel, S::WIDTH);
+        let selector = periodic[cols.pin_sel[port].start + sel][row % rpp];
+        let id = prep.get(row, cols.pin_id[port]).expect("cell");
+        assert!(
+            selector == S::F::ONE && !id.is_zero(),
+            "level {level}: no bit port {port} on row {row}"
+        );
+    }
+    use LaneBinding::{Link, Port, Witness};
+    assert_eq!(circuit.lane_binding(pk.call(), 0), Some(Witness(sk[0])));
+    assert_eq!(
+        circuit.lane_binding(nonce.call(), 0),
+        Some(Witness(nonce_in[0]))
+    );
+    assert_eq!(circuit.lane_binding(nonce.call(), d), Some(Port));
+    assert_eq!(circuit.lane_binding(nonce.call(), 2 * d - 1), Some(Port));
+    for lane in 0..cm_in.len() {
+        assert_eq!(circuit.lane_binding(cm.call(), lane), Some(Port));
+    }
+    for (level, sibling) in siblings.iter().enumerate() {
+        let call = root.call() - 2 + level;
+        for (e, &s) in sibling.iter().enumerate() {
+            assert_eq!(circuit.lane_binding(call, e), Some(Link));
+            assert_eq!(circuit.lane_binding(call, d + e), Some(Witness(s)));
+        }
+    }
+}
+
+/// Every data lane of every call of `circuit` is bound: the mask's data
+/// lanes of each call are exactly its input lanes, each has a binding, and
+/// every `Port` lane has its port in the compiled AIR (the lane's periodic
+/// selector and a preprocessed bus id on the row that exposes it, whichever
+/// input port reads it: kb-rpo's second port included). Returns the number
+/// of `Port` lanes read by each input port.
+fn assert_lanes_bound<S: AirSuite>(circuit: &Circuit<S>) -> Vec<usize> {
+    let d = S::DIGEST_LEN;
+    let mut per_port = vec![0; input_ports::<S>()];
     let schedule = circuit.hash_schedule().to_vec();
-    assert_eq!(schedule.len(), 6);
     let cols = circuit.hash_columns().expect("hash part");
     let prep = circuit.air().preprocessed_trace().expect("preprocessed");
     let rpp = PermutationAir::<S>::rows_per_permutation();
@@ -684,40 +735,29 @@ fn no_unbound_lane<S: AirSuite>() {
                 selector == S::F::ONE && !id.is_zero(),
                 "call {call}, lane {lane}: no port {port} on row {row}"
             );
+            per_port[port] += 1;
         }
     }
-    // Every Merkle level's bit (port-bound: `assert_bool`) has its port too.
-    assert_eq!(cols.pin_sel.len(), input_ports::<S>());
-    for level in 0..3 {
-        let call = root.call() - 2 + level;
-        let start = circuit.hash_call_rows(call).start;
-        let (row, port, sel) = port_of::<S>(HashCallShape::Jive, start, 2 * d);
-        assert_eq!(sel, S::WIDTH);
-        let selector = periodic[cols.pin_sel[port].start + sel][row % rpp];
-        let id = prep.get(row, cols.pin_id[port]).expect("cell");
-        assert!(
-            selector == S::F::ONE && !id.is_zero(),
-            "level {level}: no bit port {port} on row {row}"
-        );
-    }
-    use LaneBinding::{Link, Port, Witness};
-    assert_eq!(circuit.lane_binding(pk.call(), 0), Some(Witness(sk[0])));
-    assert_eq!(
-        circuit.lane_binding(nonce.call(), 0),
-        Some(Witness(nonce_in[0]))
-    );
-    assert_eq!(circuit.lane_binding(nonce.call(), d), Some(Port));
-    assert_eq!(circuit.lane_binding(nonce.call(), 2 * d - 1), Some(Port));
-    for lane in 0..cm_in.len() {
-        assert_eq!(circuit.lane_binding(cm.call(), lane), Some(Port));
-    }
-    for (level, sibling) in siblings.iter().enumerate() {
-        let call = root.call() - 2 + level;
-        for (e, &s) in sibling.iter().enumerate() {
-            assert_eq!(circuit.lane_binding(call, e), Some(Link));
-            assert_eq!(circuit.lane_binding(call, d + e), Some(Witness(s)));
+    per_port
+}
+
+/// Handover 3, per statement: [`assert_lanes_bound`] on the ZKTransfer, PoL
+/// and PoQ circuits. Every input port reads some data lane in some statement:
+/// on kb-rpo the second port reads Jive lanes `1..D` (slots `16..24`), which
+/// only ZKTransfer's output-nonce compressions bind to ports (a Merkle
+/// level's are `Link`; a sponge's data lanes are rate lanes, port 0).
+fn statement_lanes_bound<S: AirSuite>() {
+    let mut per_port = vec![0; input_ports::<S>()];
+    for circuit in [
+        transfer_circuit::<S>(),
+        pol_circuit::<S>(),
+        poq_circuit::<S>(),
+    ] {
+        for (total, n) in per_port.iter_mut().zip(assert_lanes_bound(&circuit)) {
+            *total += n;
         }
     }
+    assert!(per_port.iter().all(|&n| n > 0), "{}: {per_port:?}", S::NAME);
 }
 
 /// The shape of a circuit with hash calls: the AIR's degree stays 3 with the
@@ -825,6 +865,11 @@ macro_rules! suite_tests {
             #[test]
             fn port_tamper_rejected() {
                 super::port_tamper_rejected::<S>();
+            }
+
+            #[test]
+            fn statement_lanes_bound() {
+                super::statement_lanes_bound::<S>();
             }
 
             #[test]
