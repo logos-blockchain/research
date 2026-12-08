@@ -3,10 +3,13 @@
 //!
 //! - The Plonky3 types match the native reference of `pq-primitives`:
 //!   leaves (`leaf_matches_native`), nodes (`node_matches_native`), packed
-//!   and scalar alike, and the transcript on random sequences of
-//!   observations, samples and proofs of work (`transcript_matches_native`).
+//!   and scalar alike (the packed tests at the target's packing width,
+//!   above 1 with SIMD target features), and the transcript on random
+//!   sequences of observations, samples and proofs of work
+//!   (`transcript_matches_native`).
 //! - An instrumented permutation records every permutation input: lane
-//!   `W − 1` is `1` before every proof-sponge permutation, lane `2D` is `1`
+//!   `W − 1` is `1` before every proof-sponge permutation (absorbs,
+//!   squeezes and proofs of work each checked), lane `2D` is `1`
 //!   and lanes `2D + 1..W` zero in every node, the leaf capacity is
 //!   `[len, tag(PROOF_LEAF_V1)]` and the transcript's
 //!   `[0, tag(PROOF_TRANSCRIPT_V1)]`; a proof of work of `0` bits touches
@@ -22,7 +25,9 @@
 //!     challenger operations of a prove and of its verify are identical,
 //!     with proof of work at every site, one of them at `0` bits;
 //!   - `nonzero_witness_rejected_at_zero_bits`: a proof whose out-of-domain
-//!     or lookup proof-of-work witness (`0` bits) is `1` is rejected.
+//!     or lookup proof-of-work witness (`0` bits) is `1` is rejected;
+//!   - `nonzero_fri_witness_rejected_at_zero_bits`: likewise the FRI batch,
+//!     commit (each round) and query witnesses.
 
 use std::any::TypeId;
 use std::fmt::Debug;
@@ -32,22 +37,22 @@ use std::sync::{Arc, Mutex};
 
 use p3_batch_stark::Val;
 use p3_challenger::{CanObserve, CanSample, CanSampleBits, FieldChallenger, GrindingChallenger};
-use p3_commit::ExtensionMmcs;
+use p3_commit::{ExtensionMmcs, Mmcs, Pcs};
 use p3_dft::Radix2DitParallel;
 use p3_field::{BasedVectorSpace, Field, PackedValue, PrimeCharacteristicRing, PrimeField64};
-use p3_fri::{FriParameters, HidingFriPcs, TwoAdicFriPcs};
+use p3_fri::{FriParameters, FriProof, HidingFriPcs, TwoAdicFriPcs};
 use p3_merkle_tree::{MerkleTreeHidingMmcs, MerkleTreeMmcs};
 use p3_symmetric::{
     CryptographicHasher, CryptographicPermutation, MerkleCap, Permutation,
     PseudoCompressionFunction,
 };
-use p3_uni_stark::StarkConfig;
+use p3_uni_stark::{StarkConfig, StarkGenericConfig};
 use pq_air::AirSuite;
 use pq_air::config::{GlChallenge, KbChallenge, SuitePermutation};
 use pq_circuit::statements::pol::PreparedPol;
 use pq_circuit::statements::poq::PreparedPoq;
 use pq_circuit::statements::transfer::PreparedTransfer;
-use pq_circuit::{Circuit, CircuitBuilder, CircuitConfig, Wire};
+use pq_circuit::{Circuit, CircuitBuilder, CircuitConfig, Proof, Wire};
 use pq_primitives::{
     Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, MerklePath, ProofTranscript, Suite, dst_tag, path_root,
     proof_compress, proof_leaf_hash,
@@ -114,6 +119,24 @@ fn random_elems<S: Suite>(rng: &mut SmallRng, n: usize) -> Vec<S::F> {
 
 type Packed<S> = <<S as Suite>::F as Field>::Packing;
 
+/// The width of the field's packing for this target's vector features
+/// (`RUSTFLAGS="-C target-cpu=native"` on AVX2 / AVX-512 / NEON machines),
+/// `1` without them: the packed tests below run at that width.
+const fn target_packing_width<S: Suite>() -> usize {
+    let (gl, kb) = if cfg!(all(target_arch = "x86_64", target_feature = "avx512f")) {
+        (8, 16)
+    } else if cfg!(all(target_arch = "x86_64", target_feature = "avx2")) {
+        (4, 8)
+    } else if cfg!(all(target_arch = "aarch64", target_feature = "neon")) {
+        (2, 4)
+    } else if cfg!(all(target_arch = "wasm32", target_feature = "simd128")) {
+        (2, 1)
+    } else {
+        (1, 1)
+    };
+    if S::WIDTH == 12 { gl } else { kb }
+}
+
 /// `R − 1`.
 const fn rate(w: usize, d: usize) -> usize {
     w - d - 1
@@ -140,7 +163,9 @@ fn leaf_packed_matches_scalar<S: Suite, const W: usize, const D: usize>() {
     let mut rng = SmallRng::seed_from_u64(2);
     let hasher = ProofLeafHasher::<S, W, D>::new();
     let lanes = Packed::<S>::WIDTH;
-    for n in [0, 1, rate(W, D) + 2] {
+    assert_eq!(lanes, target_packing_width::<S>(), "{}", S::NAME);
+    eprintln!("{}: leaf packed at width {lanes}", S::NAME);
+    for n in [0, 1, rate(W, D) + 2, 3 * rate(W, D)] {
         let rows: Vec<Vec<S::F>> = (0..lanes).map(|_| random_elems::<S>(&mut rng, n)).collect();
         let packed: Vec<Packed<S>> = (0..n)
             .map(|i| Packed::<S>::from_fn(|lane| rows[lane][i]))
@@ -170,6 +195,8 @@ fn node_packed_matches_scalar<S: Suite, const W: usize, const D: usize>() {
     let mut rng = SmallRng::seed_from_u64(4);
     let c = ProofCompression::<S, W, D>::new();
     let lanes = Packed::<S>::WIDTH;
+    assert_eq!(lanes, target_packing_width::<S>(), "{}", S::NAME);
+    eprintln!("{}: node packed at width {lanes}", S::NAME);
     let ls: Vec<Vec<S::F>> = (0..lanes).map(|_| random_elems::<S>(&mut rng, D)).collect();
     let rs: Vec<Vec<S::F>> = (0..lanes).map(|_| random_elems::<S>(&mut rng, D)).collect();
     let pl: [Packed<S>; D] = core::array::from_fn(|i| Packed::<S>::from_fn(|k| ls[k][i]));
@@ -258,36 +285,67 @@ where
 // ---------------------------------------------------------------------------
 // Instrumented
 
+/// Every recorded input has `1` in lane `W − 1`; there is at least one.
+fn assert_lane_w_minus_1<F: PrimeCharacteristicRing + PartialEq + Debug>(
+    inputs: &[Vec<F>],
+    w: usize,
+    what: &str,
+) {
+    assert!(!inputs.is_empty(), "{what}: no permutation recorded");
+    for x in inputs {
+        assert_eq!(x.len(), w, "{what}");
+        assert_eq!(x[w - 1], F::ONE, "{what}: {x:?}");
+    }
+}
+
+/// Lane `W − 1` is `1` before every permutation of the proof sponges, each
+/// kind of permutation checked on its own: leaf absorptions (scalar and
+/// packed), transcript absorptions (a full queue), squeezes (samples past
+/// the output queue, the rate left as the last output), and proofs of work
+/// (the packed search of `grind`, then `check_witness`).
 fn lane_w_minus_1_is_one_before_every_permutation<S: Suite, const W: usize, const D: usize>() {
     let mut rng = SmallRng::seed_from_u64(6);
     let (rec, log) = recorder::<S>();
+    let r = rate(W, D);
+
     let hasher = ProofLeafHasher::<S, W, D, _>::with_permutation(rec.clone());
-    for n in 0..3 * rate(W, D) + 2 {
+    for n in 0..3 * r + 2 {
         let x = random_elems::<S>(&mut rng, n);
         let _: [S::F; D] = hasher.hash_slice(&x);
         let packed: Vec<Packed<S>> = x.iter().map(|&e| Packed::<S>::from(e)).collect();
         let _: [Packed<S>; D] = hasher.hash_slice(&packed);
     }
-    let binding = random_elems::<S>(&mut rng, 2 * W + 1);
-    let mut ch = ProofChallenger::<S, W, D, _>::with_permutation(rec, &binding);
-    for i in 0..40 {
-        ch.observe(S::F::from_u64(i));
-        if i % 3 == 0 {
-            let _: S::F = ch.sample();
-        }
-        if i % 7 == 0 {
-            ch.grind(6);
-        }
-        if i % 11 == 0 {
-            let w = ch.clone().grind(5);
-            assert!(ch.check_witness(5, w));
-        }
+    assert_lane_w_minus_1(&take(&log), W, "leaf");
+
+    let mut ch = ProofChallenger::<S, W, D, _>::with_permutation(rec, &[]);
+    for x in random_elems::<S>(&mut rng, 3 * r) {
+        ch.observe(x);
     }
-    let inputs = take(&log);
-    assert!(inputs.len() > 100);
-    for x in &inputs {
-        assert_eq!(x.len(), W);
-        assert_eq!(x[W - 1], S::F::ONE, "{x:?}");
+    let absorbs = take(&log);
+    assert_eq!(absorbs.len(), 3, "a duplex per full queue");
+    assert_lane_w_minus_1(&absorbs, W, "absorb");
+
+    // The input queue is empty and the output queue full (the last absorb):
+    // the first `r` samples read it, the next `2r + 1` squeeze three times.
+    for _ in 0..3 * r + 1 {
+        let _: S::F = ch.sample();
+    }
+    let squeezes = take(&log);
+    assert_eq!(squeezes.len(), 3, "squeezes");
+    assert_lane_w_minus_1(&squeezes, W, "squeeze");
+
+    for bits in [1, 4, 7] {
+        ch.observe(S::F::from_u64(bits as u64));
+        let _ = take(&log);
+        let w = ch.clone().grind(bits);
+        let search = take(&log);
+        assert!(
+            search.len() >= Packed::<S>::WIDTH,
+            "grind {bits}: a packed batch at least"
+        );
+        assert_lane_w_minus_1(&search, W, "grind");
+        assert!(ch.check_witness(bits, w));
+        assert_lane_w_minus_1(&take(&log), W, "check_witness");
     }
 }
 
@@ -673,6 +731,83 @@ fn nonzero_witness_rejected<S: AirSuite, SC: CircuitConfig<S>>(config: &SC, pow:
     assert_eq!(tampered, 1);
 }
 
+/// The proof-of-work witnesses of a FRI proof, `(batch, commit, query)`:
+/// the PCS proof itself (`TwoAdicFriPcs`) or its second item (`HidingFriPcs`).
+trait FriPow<F> {
+    fn fri_pow(&mut self) -> (&mut F, &mut Vec<F>, &mut F);
+}
+
+impl<EF: Field, M: Mmcs<EF>, F, I> FriPow<F> for FriProof<EF, M, F, I> {
+    fn fri_pow(&mut self) -> (&mut F, &mut Vec<F>, &mut F) {
+        (
+            &mut self.batch_pow_witness,
+            &mut self.commit_pow_witnesses,
+            &mut self.query_pow_witness,
+        )
+    }
+}
+
+impl<O, F, T: FriPow<F>> FriPow<F> for (O, T) {
+    fn fri_pow(&mut self) -> (&mut F, &mut Vec<F>, &mut F) {
+        self.1.fri_pow()
+    }
+}
+
+type PcsProofOf<SC> = <<SC as StarkGenericConfig>::Pcs as Pcs<
+    <SC as StarkGenericConfig>::Challenge,
+    <SC as StarkGenericConfig>::Challenger,
+>>::Proof;
+
+/// Proofs of the smoke circuit with the FRI batch, commit and query proofs
+/// of work at `0` bits (`pow`): each of these witnesses, set to `1` (every
+/// commit round in turn), makes the proof fail; Plonky3's FRI verifier pins
+/// them itself (`fri/src/verifier.rs`, `check_canonical_pow_witnesses`), as
+/// spec §1.5 requires.
+fn nonzero_fri_witness_rejected<S: AirSuite, SC: CircuitConfig<S>>(config: &SC, pow: PowBits)
+where
+    PcsProofOf<SC>: FriPow<Val<SC>>,
+{
+    assert_eq!(pow[2..], [0, 0, 0]);
+    let (circuit, publics, witness) = hash_path::<S>();
+    let data = circuit.setup(config).expect("setup");
+    let mut proof = circuit
+        .prove_with(config, &data, &publics, &witness)
+        .expect("prove");
+    circuit
+        .verify_with(config, &data.common, &publics, &proof)
+        .expect("honest proof verifies");
+    let zero = Val::<SC>::ZERO;
+    let one = Val::<SC>::ONE;
+    let rounds = {
+        let (batch, commit, query) = proof.opening_proof.fri_pow();
+        assert_eq!((*batch, *query), (zero, zero));
+        assert!(!commit.is_empty() && commit.iter().all(|w| *w == zero));
+        commit.len()
+    };
+    let rejected = |proof: &Proof<SC>, what: &str| {
+        assert!(
+            circuit
+                .verify_with(config, &data.common, &publics, proof)
+                .is_err(),
+            "{what} witness 1 accepted"
+        );
+    };
+    *proof.opening_proof.fri_pow().0 = one;
+    rejected(&proof, "batch");
+    *proof.opening_proof.fri_pow().0 = zero;
+    for round in 0..rounds {
+        proof.opening_proof.fri_pow().1[round] = one;
+        rejected(&proof, &format!("commit round {round}"));
+        proof.opening_proof.fri_pow().1[round] = zero;
+    }
+    *proof.opening_proof.fri_pow().2 = one;
+    rejected(&proof, "query");
+    *proof.opening_proof.fri_pow().2 = zero;
+    circuit
+        .verify_with(config, &data.common, &publics, &proof)
+        .expect("restored proof verifies");
+}
+
 /// Counts permutation inputs of the shape of a statement input: S1 (the
 /// capacity lanes `1..D` a statement or the wallet tag), S2 (capacity
 /// zero), J (lanes `2D..W` zero).
@@ -917,6 +1052,13 @@ macro_rules! suite_tests {
                     let (config, log) = zk_config(&plain(), pow);
                     transcripts_equal::<S, ZkConfig>(&config, &log, pow);
                 }
+            }
+
+            #[test]
+            #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
+            fn nonzero_fri_witness_rejected_at_zero_bits() {
+                nonzero_fri_witness_rejected::<S, Config>(&config(&plain(), POW_B).0, POW_B);
+                nonzero_fri_witness_rejected::<S, ZkConfig>(&zk_config(&plain(), POW_B).0, POW_B);
             }
 
             #[test]
