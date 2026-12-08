@@ -97,50 +97,59 @@ fn honest_trace<S: AirSuite>(n: usize) {
     }
 }
 
-/// One row per round, kb-rpo's concluding row, idle rows up to a power of
-/// two, then the output row: gl-p2 has 30 rounds (one idle row, 32), kb-p2
-/// 31 (32, none idle), gl-rpo 14 half-rounds (one idle row, 16), kb-rpo 16
-/// half-rounds and the concluding step (14 idle rows, 32: a statement
-/// circuit's one-lane-per-row ports need more than `W = 24` rows).
+/// One row per round, idle rows up to a power of two, then the output row:
+/// gl-p2 has 30 rounds (one idle row, 32), kb-p2 31 (32, none idle), gl-rpo
+/// 14 half-rounds (one idle row, 16). kb-rpo is paired: its 16 half-rounds
+/// are 8 rounds of two rows each, the concluding step folded into the last
+/// pair (16 rows, none idle).
 #[test]
 fn rows_per_permutation() {
     assert_eq!(PermutationAir::<GlP2>::rows_per_permutation(), 32);
     assert_eq!(PermutationAir::<KbP2>::rows_per_permutation(), 32);
     assert_eq!(PermutationAir::<GlRpo>::rows_per_permutation(), 16);
-    assert_eq!(PermutationAir::<KbRpo>::rows_per_permutation(), 32);
+    assert_eq!(PermutationAir::<KbRpo>::rows_per_permutation(), 16);
     assert_eq!(PermutationAir::<GlP2>::concluding_row(), None);
     assert_eq!(PermutationAir::<GlRpo>::concluding_row(), None);
-    assert_eq!(PermutationAir::<KbRpo>::concluding_row(), Some(16));
+    // kb-rpo's concluding step is folded into its last pair of rows.
+    assert_eq!(PermutationAir::<KbRpo>::concluding_row(), None);
+    assert!(PermutationAir::<KbRpo>::paired());
+    assert!(!PermutationAir::<GlRpo>::paired() && !PermutationAir::<KbP2>::paired());
     assert_eq!(PermutationAir::<GlP2>::idle_rows(), 30..31);
     assert_eq!(PermutationAir::<KbP2>::idle_rows(), 31..31);
     assert_eq!(PermutationAir::<GlRpo>::idle_rows(), 14..15);
-    assert_eq!(PermutationAir::<KbRpo>::idle_rows(), 17..31);
+    assert!(PermutationAir::<KbRpo>::idle_rows().is_empty());
     // kb-p2 fills a power of two exactly: no padding row, so the last row is
     // an output row and the wrap-around transition to row 0 is exercised.
     assert_eq!(PermutationAir::<KbP2>::new(4).height(), 128);
     assert_eq!(PermutationAir::<GlP2>::new(3).height(), 128);
     assert_eq!(PermutationAir::<GlRpo>::new(3).height(), 64);
-    assert_eq!(PermutationAir::<KbRpo>::new(3).height(), 128);
+    assert_eq!(PermutationAir::<KbRpo>::new(3).height(), 64);
 }
 
 /// A periodic column's period must divide the trace height: every suite's
 /// rows per permutation are a power of two, so every power-of-two height of
 /// whole permutations is a multiple of it; the idle rows lie between the
-/// last round (or kb-rpo's concluding row) and the output row.
+/// last round (or a concluding row) and the output row; kb-rpo's paired
+/// layout has none.
 fn rows_per_permutation_is_power_of_two<S: AirSuite>() {
     let rpp = PermutationAir::<S>::rows_per_permutation();
     assert!(rpp.is_power_of_two(), "{}: {rpp}", S::NAME);
-    let used = S::ROUND_KINDS.len() + usize::from(S::concluding_constants().is_some());
-    assert_eq!(
-        PermutationAir::<S>::idle_rows(),
-        used..rpp - 1,
-        "{}",
-        S::NAME
-    );
+    if PermutationAir::<S>::paired() {
+        assert_eq!(rpp, S::ROUND_KINDS.len(), "{}: two rows per round", S::NAME);
+        assert!(PermutationAir::<S>::idle_rows().is_empty(), "{}", S::NAME);
+    } else {
+        let used = S::ROUND_KINDS.len() + usize::from(S::concluding_constants().is_some());
+        assert_eq!(
+            PermutationAir::<S>::idle_rows(),
+            used..rpp - 1,
+            "{}",
+            S::NAME
+        );
+    }
     for n in [1, 3, 17] {
         assert!(PermutationAir::<S>::new(n).height().is_multiple_of(rpp));
     }
-    for column in PermutationAir::<S>::periodic_columns() {
+    for column in PermutationAir::<S>::periodic_table() {
         assert_eq!(
             column.len(),
             rpp,
@@ -152,7 +161,8 @@ fn rows_per_permutation_is_power_of_two<S: AirSuite>() {
 
 /// Changing any single cell of a middle-permutation row makes the constraints
 /// fail: the first row of each round kind after row 0, the last round row,
-/// kb-rpo's concluding row and the output row. A flipped auxiliary (chain)
+/// a concluding row, the idle rows and the output row (kb-rpo's paired rows
+/// among them). A flipped auxiliary (chain)
 /// cell breaks its defining step and the next step that reads it, so this
 /// test does not show that each chain step is constrained: a single dropped
 /// step would still be caught by the next one. `adversarial_chain` checks
@@ -275,10 +285,13 @@ fn periodic_shape<S: AirSuite>() {
         vec![RoundKind::Full, RoundKind::Partial]
     };
     assert_eq!(kinds, expected_kinds, "{}", S::NAME);
+    if PermutationAir::<S>::paired() {
+        return paired_periodic_shape::<S>(&air);
+    }
     let concluding = S::concluding_constants();
     let idle = PermutationAir::<S>::idle_rows();
     let sel_count = kinds.len() + usize::from(concluding.is_some()) + usize::from(!idle.is_empty());
-    let columns = PermutationAir::<S>::periodic_columns();
+    let columns = PermutationAir::<S>::periodic_table();
     assert_eq!(columns.len(), S::WIDTH + sel_count, "{}", S::NAME);
     assert_eq!(air.num_periodic_columns(), columns.len(), "{}", S::NAME);
     assert_eq!(&*air.periodic_columns(), &columns[..], "{}", S::NAME);
@@ -306,11 +319,44 @@ fn periodic_shape<S: AirSuite>() {
     }
 }
 
+/// The paired layout's periodic columns (kb-rpo): on even row `2k` the
+/// constants of half-rounds `2k` (forward) and `2k + 1` (inverse) and the
+/// `pair` selector (`pair_last` on the last pair); on odd rows zero
+/// constants and the `odd` selector (`last` on the output row).
+fn paired_periodic_shape<S: AirSuite>(air: &PermutationAir<S>) {
+    let (w, rpp) = (S::WIDTH, PermutationAir::<S>::rows_per_permutation());
+    assert_eq!(rpp, S::ROUND_KINDS.len(), "{}: two rows per round", S::NAME);
+    let columns = PermutationAir::<S>::periodic_table();
+    assert_eq!(columns.len(), 2 * w + 4, "{}", S::NAME);
+    assert_eq!(air.num_periodic_columns(), columns.len(), "{}", S::NAME);
+    assert_eq!(&*air.periodic_columns(), &columns[..], "{}", S::NAME);
+    for r in 0..rpp {
+        let values: Vec<S::F> = columns.iter().map(|col| col[r]).collect();
+        let (c, sel) = values.split_at(2 * w);
+        let last = rpp - 1;
+        if r.is_multiple_of(2) {
+            assert_eq!(&c[..w], S::round_constants(r), "{} row {r}", S::NAME);
+            assert_eq!(&c[w..], S::round_constants(r + 1), "{} row {r}", S::NAME);
+        } else {
+            assert!(c.iter().all(|v| v.is_zero()), "{} row {r}", S::NAME);
+        }
+        let expected = [
+            r.is_multiple_of(2) && r + 1 < last,
+            r + 1 == last,
+            r % 2 == 1 && r < last,
+            r == last,
+        ]
+        .map(S::F::from_bool);
+        assert_eq!(sel, expected, "{} row {r}: selectors", S::NAME);
+    }
+}
+
 /// A trace computed with one changed round constant (as a prover holding
 /// other constants would compute it: that round's S-box cells and the rest
 /// of the permutation from them) is rejected at that round's row and nowhere
 /// else: the constants are the verifier's periodic columns, not the
-/// prover's. Every round and kb-rpo's concluding step, lanes 0 and `W − 1`.
+/// prover's. Every row with constants (each round, a concluding row; paired:
+/// each even row, both halves), lanes 0 and `W − 1` of each half.
 fn tampered_round_constant_row_rejected<S: AirSuite>() {
     let n = 3;
     let air = PermutationAir::<S>::new(n);
@@ -318,9 +364,14 @@ fn tampered_round_constant_row_rejected<S: AirSuite>() {
     let rpp = PermutationAir::<S>::rows_per_permutation();
     let w = PermutationAir::<S>::main_width();
     let honest = PermutationAir::<S>::row_constants();
-    let rows = S::ROUND_KINDS.len() + usize::from(S::concluding_constants().is_some());
-    for r in 0..rows {
-        for lane in [0, S::WIDTH - 1] {
+    let rows = (0..rpp).filter(|&r| honest[r].iter().any(|c| !c.is_zero()));
+    let lanes: Vec<usize> = (0..PermutationAir::<S>::constants_per_row() / S::WIDTH)
+        .flat_map(|half| [half * S::WIDTH, (half + 1) * S::WIDTH - 1])
+        .collect();
+    let mut tested = 0;
+    for r in rows {
+        tested += 1;
+        for &lane in &lanes {
             let mut constants = honest.clone();
             constants[r][lane] += S::F::ONE;
             let states = PermutationAir::<S>::row_states_with(&inputs[1], &constants);
@@ -345,10 +396,16 @@ fn tampered_round_constant_row_rejected<S: AirSuite>() {
             );
         }
     }
+    let expected = if PermutationAir::<S>::paired() {
+        S::ROUND_KINDS.len() / 2
+    } else {
+        S::ROUND_KINDS.len() + usize::from(S::concluding_constants().is_some())
+    };
+    assert_eq!(tested, expected, "{}: rows with constants", S::NAME);
 }
 
 /// The trace of `n = 3` permutations whose middle one is computed with round
-/// 1's constant on lane 0 changed.
+/// 1's constant on lane 0 changed (on the row that checks round 1).
 fn tampered_constant_trace<S: AirSuite>() -> (PermutationAir<S>, RowMajorMatrix<S::F>) {
     let n = 3;
     let air = PermutationAir::<S>::new(n);
@@ -358,7 +415,14 @@ fn tampered_constant_trace<S: AirSuite>() -> (PermutationAir<S>, RowMajorMatrix<
         PermutationAir::<S>::main_width(),
     );
     let mut constants = PermutationAir::<S>::row_constants();
-    constants[1][0] += S::F::ONE;
+    let (row, _) = PermutationAir::<S>::half_round_rows(1);
+    // Paired: round 1 is the inverse half of row 0, its constants after W.
+    let lane = if PermutationAir::<S>::paired() {
+        S::WIDTH
+    } else {
+        0
+    };
+    constants[row][lane] += S::F::ONE;
     let states = PermutationAir::<S>::row_states_with(&inputs[1], &constants);
     let mut trace = air.generate_trace(&inputs);
     PermutationAir::<S>::fill_rows_with(
@@ -411,7 +475,8 @@ type Swapped<F> = Vec<(usize, RowMajorMatrix<F>)>;
 /// The traces of `n = 3` permutations where the middle permutation's row `r`
 /// (`tail = false`) or rows `r..` (`tail = true`) are replaced by the same
 /// rows of another honest trace, for every `r` in `1..rows_per_permutation()`
-/// (round rows, kb-rpo's concluding row and the output row).
+/// (round rows, a concluding row, the idle rows and the output row; kb-rpo:
+/// both rows of every pair).
 fn swapped_traces<S: AirSuite>(tail: bool) -> (PermutationAir<S>, Swapped<S::F>) {
     let n = 3;
     let air = PermutationAir::<S>::new(n);
@@ -431,8 +496,8 @@ fn swapped_traces<S: AirSuite>(tail: bool) -> (PermutationAir<S>, Swapped<S::F>)
 }
 
 /// A consistent whole row replaced at any row `1..rows_per_permutation()` of
-/// a permutation (round rows, kb-rpo's concluding row, the output row) is
-/// caught.
+/// a permutation (round rows, a concluding row, the idle rows, the output
+/// row; kb-rpo: both rows of every pair) is caught.
 fn row_swap_fails<S: AirSuite>() {
     let (air, traces) = swapped_traces::<S>(false);
     assert_eq!(
@@ -450,8 +515,10 @@ fn row_swap_fails<S: AirSuite>() {
 
 /// The tail `r..` of a permutation replaced by another honest permutation's
 /// tail is caught by the transition into row `r` alone: the only failing row
-/// is `r − 1`. Every transition class (each round kind, kb-rpo's concluding
-/// step) is so exercised on its own: an AIR that dropped one would accept.
+/// is `r − 1`. Every transition class (each round kind, a concluding step,
+/// an idle row; kb-rpo: the pair check and the odd-row copy, the last pair
+/// with the folded concluding step) is so exercised on its own: an AIR that
+/// dropped one would accept.
 fn tail_swap_fails<S: AirSuite>() {
     let (air, traces) = swapped_traces::<S>(true);
     let rpp = PermutationAir::<S>::rows_per_permutation();
@@ -676,11 +743,16 @@ fn inverse_sbox_root_unique<S: AirSuite>() {
         .collect();
     assert_eq!(inverse_rows.len(), S::ROUND_KINDS.len() / 2, "{}", S::NAME);
     for &r in &inverse_rows {
+        // The row checking half-round r and the row holding its output
+        // (paired: the pair's even and odd rows; on the last pair the odd row
+        // holds the permutation output, from which the AIR reads y back).
+        let (check, out) = PermutationAir::<S>::half_round_rows(r);
+        let out = out.expect("an inverse half-round's output is a row state");
         for lane in [0, S::WIDTH - 1] {
             for delta in [S::F::ZERO, S::F::ONE] {
                 let mut st = states.clone();
-                st[r + 1][lane] += delta;
-                for k in r + 1..rpp - 1 {
+                st[out][lane] += delta;
+                for k in out..rpp - 1 {
                     let mut next = st[k].clone();
                     PermutationAir::<S>::next_state(k, &mut next);
                     st[k + 1] = next;
@@ -696,8 +768,8 @@ fn inverse_sbox_root_unique<S: AirSuite>() {
                 } else {
                     assert_eq!(
                         failing,
-                        BTreeSet::from([rpp + r]),
-                        "{}: inverse row {r}, lane {lane}: y + 1 not caught (only) there",
+                        BTreeSet::from([rpp + check]),
+                        "{}: inverse half-round {r}, lane {lane}: y + 1 not caught (only) there",
                         S::NAME
                     );
                 }
@@ -864,6 +936,9 @@ fn forged_round<S: AirSuite>(round: usize, j: usize, state: &[S::F]) -> (Vec<S::
 /// rejects at that row and nowhere else. A dropped step would accept a forged
 /// round output.
 fn adversarial_chain<S: AirSuite>() {
+    if PermutationAir::<S>::paired() {
+        return adversarial_pairs::<S>();
+    }
     let n = 3;
     let air = PermutationAir::<S>::new(n);
     let inputs = random_inputs::<S>(n, 51);
@@ -913,6 +988,110 @@ fn adversarial_chain<S: AirSuite>() {
                 "{}: round {round} ({:?}), S-box step {j} broken alone",
                 S::NAME,
                 S::ROUND_KINDS[round]
+            );
+        }
+    }
+}
+
+/// `y` with `y^α = x` (`gcd(α, p − 1) = 1`).
+fn sbox_root<S: AirSuite>(x: S::F) -> S::F {
+    let n = i128::from(S::F::ORDER_U64 - 1);
+    let (mut r0, mut r1, mut t0, mut t1) = (n, i128::from(S::ALPHA), 0i128, 1i128);
+    while r1 != 0 {
+        let q = r0 / r1;
+        (r0, r1) = (r1, r0 - q * r1);
+        (t0, t1) = (t1, t0 - q * t1);
+    }
+    x.exp_u64(t0.rem_euclid(n) as u64)
+}
+
+/// The paired layout (kb-rpo): every S-box step of every round is
+/// constrained on its own. A round `k` is checked on rows `e = 2k` (`s = x`,
+/// `A = u²`, `u = M·x + c_fwd`) and `o = 2k + 1` (`s` the round output `t`,
+/// or on the last pair the permutation output `o = M·t + c_fin`; `A = t²`),
+/// with the pair check `A_o·t = w`, `w = M·(A_e ⊙ u) + c_inv`. For each
+/// step a prover forges lane 0 so that that step alone fails — the even
+/// square (`A_e,0 = u₀² + 1`, the round output recomputed from it), the pair
+/// check (`t₀ + 1`, its square honest), the odd square (`A_o,0 = t₀² + 1`,
+/// `t₀ = w₀ / A_o,0`) — the rest of the permutation recomputed honestly, and
+/// the AIR rejects at that step's row (`e`, `e`, `o`) and nowhere else.
+fn adversarial_pairs<S: AirSuite>() {
+    let n = 3;
+    let air = PermutationAir::<S>::new(n);
+    let inputs = random_inputs::<S>(n, 52);
+    let rpp = PermutationAir::<S>::rows_per_permutation();
+    let (mw, w) = (PermutationAir::<S>::main_width(), S::WIDTH);
+    let states = PermutationAir::<S>::row_states(&inputs[1]);
+    let conclude = |t: &[S::F]| -> Vec<S::F> {
+        let mut o = t.to_vec();
+        if let Some(c_fin) = S::concluding_constants() {
+            S::linear_layer(RoundKind::RpoForward, &mut o);
+            o.iter_mut().zip(c_fin).for_each(|(o, c)| *o += *c);
+        }
+        o
+    };
+    for k in 0..rpp / 2 {
+        let (e, o) = (2 * k, 2 * k + 1);
+        let last = o + 1 == rpp;
+        let mut u = states[e].clone();
+        S::linear_layer(RoundKind::RpoForward, &mut u);
+        u.iter_mut()
+            .zip(S::round_constants(e))
+            .for_each(|(u, c)| *u += *c);
+        let w_of = |a: &[S::F]| -> Vec<S::F> {
+            let mut x: Vec<S::F> = a.iter().zip(&u).map(|(&a, &u)| a * u).collect();
+            S::linear_layer(RoundKind::RpoForward, &mut x);
+            x.iter_mut()
+                .zip(S::round_constants(o))
+                .for_each(|(x, c)| *x += *c);
+            x
+        };
+        let a_even: Vec<S::F> = u.iter().map(|u| u.square()).collect();
+        let t: Vec<S::F> = w_of(&a_even).into_iter().map(sbox_root::<S>).collect();
+        assert_eq!(
+            if last { conclude(&t) } else { t.clone() },
+            states[o],
+            "{} round {k}: the honest pair",
+            S::NAME
+        );
+        for step in 0..3 {
+            let (mut a_e, mut t_f, mut a_o0) = (a_even.clone(), t.clone(), None);
+            match step {
+                0 => {
+                    a_e[0] += S::F::ONE;
+                    t_f = w_of(&a_e).into_iter().map(sbox_root::<S>).collect();
+                }
+                1 => t_f[0] += S::F::ONE,
+                _ => {
+                    let a = t[0].square() + S::F::ONE;
+                    t_f[0] = w_of(&a_e)[0] * a.inverse();
+                    a_o0 = Some(a);
+                }
+            }
+            let s_o = if last { conclude(&t_f) } else { t_f.clone() };
+            assert_ne!(s_o, states[o], "{} round {k}: a forged output", S::NAME);
+            let mut st = states.clone();
+            st[o] = s_o;
+            for r in o..rpp - 1 {
+                let mut next = st[r].clone();
+                PermutationAir::<S>::next_state(r, &mut next);
+                st[r + 1] = next;
+            }
+            let mut trace = air.generate_trace(&inputs);
+            PermutationAir::<S>::fill_rows_from_states(
+                &mut trace.values[rpp * mw..2 * rpp * mw],
+                &st,
+            );
+            trace.values[(rpp + e) * mw + w] = a_e[0];
+            if let Some(a) = a_o0 {
+                trace.values[(rpp + o) * mw + w] = a;
+            }
+            let row = rpp + if step == 2 { o } else { e };
+            assert_eq!(
+                failing_rows(&air, &trace),
+                BTreeSet::from([row]),
+                "{}: round {k}, step {step} broken alone",
+                S::NAME
             );
         }
     }

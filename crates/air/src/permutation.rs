@@ -40,7 +40,8 @@
 //! commits an addition chain of `v` in the same auxiliary columns for both
 //! kinds, every step selected by the row's kind with an inner degree 2:
 //!
-//! - `α = 3` (kb-rpo), one cell: `p₂ = v²`, then `w = p₂·v`;
+//! - `α = 3`, one cell: `p₂ = v²`, then `w = p₂·v` (kb-rpo uses the paired
+//!   layout below instead);
 //! - `α = 7` (gl-rpo), three cells: `p₂ = v²`, `p₃ = p₂·v`, `p₆ = p₃²`, then
 //!   `w = p₆·v`.
 //!
@@ -57,21 +58,46 @@
 //!
 //! Every chain cell is constrained on every row: on a round row the selected
 //! chain fixes it from `v`, which is fixed by the row and the next row's
-//! state; off round rows (kb-rpo's concluding row, idle and output rows)
+//! state; off round rows (a concluding row, idle and output rows)
 //! `(1 − sel_fwd − sel_inv)·p = 0` (degree 2) forces it to zero.
 //!
-//! **The concluding step** (kb-rpo only, `M·s + c_fin` after the last
-//! half-round, exactly as `rpo.rs`): one more row between the last half-round
+//! **A concluding step** (`M·s + c_fin` after the last half-round, exactly as
+//! `rpo.rs`) in this layout takes one more row between the last half-round
 //! and the output, whose state is the last half-round's output, whose
 //! constants are `c_fin` and whose concluding selector checks
-//! `sel_fin·(next − u) = 0` (linear, degree 2).
+//! `sel_fin·(next − u) = 0` (linear, degree 2). No suite uses it now: kb-rpo,
+//! the only suite with a concluding step, is paired.
 //!
-//! **Idle rows** (every suite but kb-p2): a periodic column's period must
-//! divide the trace height, so a permutation takes a power-of-two number of
-//! rows; the rows between the last round (kb-rpo: the concluding row) and
-//! the output row are idle, `sel_idle·(next − s) = 0` (degree 2): the state
-//! is carried unchanged to the output row. Their constants are zero; the
-//! Poseidon2 S-box cells hold `s^α` there, the RPO chain cells zero.
+//! **Idle rows** (gl-p2, gl-rpo): a periodic column's period must divide the
+//! trace height, so a permutation takes a power-of-two number of rows; the
+//! rows between the last round and the output row are idle,
+//! `sel_idle·(next − s) = 0` (degree 2): the state is carried unchanged to
+//! the output row. Their constants are zero; the Poseidon2 S-box cells hold
+//! `s^α` there, the RPO chain cells zero.
+//!
+//! ## kb-rpo: two rows per round (the paired layout)
+//!
+//! One S-box layer per row, kb-rpo's 16 half-rounds need 17 rows (with the
+//! concluding step folded in), so 32 with idle rows. The paired layout
+//! ([`PermutationAir::paired`], RPO with `α = 3`) checks both half-rounds of
+//! round `k` across rows `2k` and `2k + 1`, in 16 rows and the same 48
+//! columns. With `A` the row's S-box block, primes the next row's,
+//! `u = M·x + c_fwd` and `w = M·(A ⊙ u) + c_inv`:
+//!
+//! - even row `2k`: state `x` (the round's input), `A = u²`; the pair check
+//!   `A'·t' = w` (degree 3), with `t'` the next row's state;
+//! - odd row `2k + 1`: state `t`, the round's output, `A = t²`, and the copy
+//!   `s' = s` into the next round's even row.
+//!
+//! With `A' = t'²` the pair check is `t'³ = M·u³ + c_inv`: the forward
+//! half-round `u³` (`A·u`) feeds the inverse one, whose root `t'` is unique
+//! (`gcd(3, p − 1) = 1`). The concluding step folds into the last pair: its
+//! odd row (the output row) holds the permutation output `o = M·t + c_fin`,
+//! and the checks read `t = M⁻¹·(o − c_fin)` there (linear,
+//! [`AirSuite::concluding_inverse`](crate::AirSuite::concluding_inverse)).
+//! Periodic columns: `c_fwd`, `c_inv` on even rows (`2W`) and four
+//! selectors (`pair`, `pair_last`, `odd`, `last`). The pair check reads the
+//! next row's S-box block: [`PermutationAir::next_row_columns`] lists it.
 //!
 //! # Layout
 //!
@@ -84,33 +110,28 @@
 //! | gl-p2  | 2   | `x3 = u³`, `y = x3²·u`      | 36    |
 //! | kb-p2  | 1   | `y = u³`                    | 48    |
 //! | gl-rpo | 3   | `p₂`, `p₃`, `p₆` of `v`     | 48    |
-//! | kb-rpo | 1   | `p₂` of `v`                 | 48    |
+//! | kb-rpo | 1   | paired: `u²` (even rows), `t²` (odd rows) | 48 |
 //!
-//! Preprocessed columns: none. Periodic columns ([`PermutationAir::periodic_columns`],
+//! Preprocessed columns: none. Periodic columns ([`PermutationAir::periodic_table`],
 //! period `n`): the round constants `c` (`W`), one selector per round kind
 //! of the suite in [`PermutationAir::selector_kinds`] order (Poseidon2:
-//! full, partial; RPO: forward, inverse), kb-rpo's concluding selector, then
-//! the idle selector (suites with idle rows): 15 (gl-p2, gl-rpo), 26
-//! (kb-p2), 28 (kb-rpo).
+//! full, partial; RPO: forward, inverse), a concluding selector, then the
+//! idle selector (suites with idle rows): 15 (gl-p2, gl-rpo), 26 (kb-p2);
+//! kb-rpo (paired) `2W + 4 = 52`.
 //!
 //! Rows: permutation `p` occupies rows `p·n .. (p + 1)·n`, with `n` the
-//! next power of two of `R + 1` (`R = ROUND_KINDS.len()`; kb-rpo: `R + 2`):
-//! gl-p2 30 rounds, 32 rows (one idle); kb-p2 31 rounds, 32 rows; gl-rpo 14
-//! half-rounds, 16 rows (one idle); kb-rpo 16 half-rounds and the
-//! concluding step, 32 rows (14 idle). One S-box layer per row, kb-rpo
-//! needs 17 rows (its concluding step folded into the last half-round). A
-//! layout with both half-rounds of a round checked across two rows would
-//! fit 16 rows at degree 3, but a statement circuit exposes one hash lane
-//! per row (`pq-circuit` layout: rows `0..W` and the bit's row `W`), which
-//! needs more than `W = 24` rows: 32.
+//! next power of two of `R + 1` (`R = ROUND_KINDS.len()`): gl-p2 30 rounds,
+//! 32 rows (one idle); kb-p2 31 rounds, 32 rows; gl-rpo 14 half-rounds, 16
+//! rows (one idle); kb-rpo (paired) `R = 16` rows, two per round.
 //!
 //! | row     | state                               | `c`          | selector of |
 //! |---------|-------------------------------------|--------------|-------------|
 //! | `0`     | Poseidon2: `E(x)`, the input after the initial layer; RPO: `x` | round 0's | round 0's kind |
 //! | `r < R` | the input of round `r`              | round `r`'s  | round `r`'s kind |
-//! | `R` (kb-rpo) | the last half-round's output   | `c_fin`      | concluding  |
 //! | idle    | the output `P(x)`                   | `0`          | idle        |
 //! | `n − 1` | the output `P(x)`                   | `0`          | none        |
+//!
+//! (kb-rpo: the paired rows above, its last odd row the output row.)
 //!
 //! then padding permutations up to the next power of two: permutations of
 //! the zero state (the periodic constraints hold on every row; a padding
@@ -153,6 +174,9 @@ use p3_matrix::dense::RowMajorMatrix;
 
 use crate::rounds::{AirSuite, RoundKind, apply_round_with};
 
+/// The selectors of the paired layout: `pair`, `pair_last`, `odd`, `last`.
+const PAIR_SELECTORS: usize = 4;
+
 /// The two permutation families, laid out differently (module documentation).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Family {
@@ -165,13 +189,13 @@ enum Family {
 pub struct PermutationAir<S: AirSuite> {
     /// The number of permutations.
     pub num_perms: usize,
-    /// [`Self::periodic_columns`], computed once.
+    /// [`Self::periodic_table`], computed once.
     periodic: Vec<Vec<S::F>>,
     _suite: PhantomData<fn() -> S>,
 }
 
 /// The periodic selectors of one row (module documentation): one per round
-/// kind, then kb-rpo's concluding and the idle selector where the suite has
+/// kind, then the concluding and the idle selector where the suite has
 /// them.
 struct Selectors<'a, E> {
     kinds: &'a [E],
@@ -204,11 +228,36 @@ impl<S: AirSuite> PermutationAir<S> {
         );
         // Rejects an exponent without a decomposition.
         let _ = Self::sbox_columns_per_lane();
+        if Self::paired() {
+            let n = S::ROUND_KINDS.len();
+            assert!(
+                n.is_power_of_two()
+                    && (0..n).all(|r| {
+                        let kind = [RoundKind::RpoForward, RoundKind::RpoInverse][r % 2];
+                        S::ROUND_KINDS[r] == kind
+                    }),
+                "{}: the paired layout takes forward/inverse pairs, a power of two of half-rounds",
+                S::NAME
+            );
+            assert_eq!(
+                S::concluding_constants().is_some(),
+                S::concluding_inverse().is_some(),
+                "{}: the concluding step and its inverse",
+                S::NAME
+            );
+        }
         Self {
             num_perms,
-            periodic: Self::periodic_columns(),
+            periodic: Self::periodic_table(),
             _suite: PhantomData,
         }
+    }
+
+    /// The paired layout (module documentation): RPO with `α = 3`
+    /// (kb-rpo), the two half-rounds of a round checked across two rows, the
+    /// concluding step folded into the last pair.
+    pub fn paired() -> bool {
+        Self::family() == Family::Rpo && S::ALPHA == 3
     }
 
     fn family() -> Family {
@@ -218,19 +267,40 @@ impl<S: AirSuite> PermutationAir<S> {
         }
     }
 
-    /// The row of a permutation holding the state before kb-rpo's concluding
-    /// step (`ROUND_KINDS.len()`), `None` for the suites without one.
+    /// The row of a permutation holding the state before a concluding step
+    /// of its own (`ROUND_KINDS.len()`); `None` for the suites without a
+    /// concluding step and for the paired layout, which folds it into the
+    /// last pair (kb-rpo).
     pub fn concluding_row() -> Option<usize> {
+        if Self::paired() {
+            return None;
+        }
         S::concluding_constants().map(|_| S::ROUND_KINDS.len())
     }
 
-    /// The rows a permutation needs: one per round, kb-rpo's concluding row
-    /// and the output row.
+    /// The rows a permutation needs: one per round, a concluding row and the
+    /// output row; paired, two per round (the last one the output row).
     fn needed_rows() -> usize {
+        if Self::paired() {
+            return S::ROUND_KINDS.len();
+        }
         S::ROUND_KINDS.len() + usize::from(Self::concluding_row().is_some()) + 1
     }
 
-    /// Rows per permutation: the rows it needs (rounds, kb-rpo's concluding
+    /// The rows of a permutation whose transition checks half-round `round`
+    /// and whose state is its output: `(round, round + 1)`; paired, the
+    /// pair's even row, and its odd row for an inverse half-round (the
+    /// forward one's output is not a row state: `None`).
+    pub fn half_round_rows(round: usize) -> (usize, Option<usize>) {
+        if Self::paired() {
+            let even = round - round % 2;
+            (even, (round % 2 == 1).then_some(even + 1))
+        } else {
+            (round, Some(round + 1))
+        }
+    }
+
+    /// Rows per permutation: the rows it needs (rounds, a concluding
     /// row, the output row) up to a power of two with idle rows, so that a
     /// periodic column of one period per permutation divides every
     /// power-of-two height of whole permutations.
@@ -238,7 +308,7 @@ impl<S: AirSuite> PermutationAir<S> {
         Self::needed_rows().next_power_of_two()
     }
 
-    /// The idle rows of a permutation: after the last round (kb-rpo: the
+    /// The idle rows of a permutation: after the last round (or a
     /// concluding row), before the output row, each with an identity
     /// transition (the idle selector). Empty for kb-p2, whose 32 rows need
     /// none.
@@ -282,25 +352,47 @@ impl<S: AirSuite> PermutationAir<S> {
     }
 
     /// Preprocessed columns: none. The round constants and selectors are
-    /// periodic ([`Self::periodic_columns`]).
+    /// periodic ([`Self::periodic_table`]).
     pub fn prep_width() -> usize {
         0
     }
 
     /// Periodic columns: the round constants (`W`), one selector per round
-    /// kind, kb-rpo's concluding selector, the idle selector (suites with
-    /// idle rows).
+    /// kind, the concluding selector, the idle selector (suites with idle
+    /// rows); paired, the forward and inverse constants (`2W`) and the four
+    /// pair selectors.
     pub fn periodic_width() -> usize {
+        if Self::paired() {
+            return 2 * S::WIDTH + PAIR_SELECTORS;
+        }
         S::WIDTH
             + Self::selector_kinds().len()
             + usize::from(Self::concluding_row().is_some())
             + usize::from(!Self::idle_rows().is_empty())
     }
 
-    /// The constants `c` of row `row` of a permutation: round `row`'s,
-    /// kb-rpo's concluding constants on its concluding row, zero on the idle
-    /// and output rows.
+    /// The constants each row carries: `W`; paired, `2W` (forward and
+    /// inverse).
+    pub fn constants_per_row() -> usize {
+        if Self::paired() {
+            2 * S::WIDTH
+        } else {
+            S::WIDTH
+        }
+    }
+
+    /// The constants `c` of row `row` of a permutation: round `row`'s, the
+    /// concluding constants on a concluding row, zero on the idle and output
+    /// rows; paired, half-rounds `row` and `row + 1`'s on an even row, zero
+    /// on an odd row.
     fn row_constant(row: usize) -> Vec<S::F> {
+        if Self::paired() {
+            return if row.is_multiple_of(2) {
+                [S::round_constants(row), S::round_constants(row + 1)].concat()
+            } else {
+                vec![S::F::ZERO; 2 * S::WIDTH]
+            };
+        }
         if row < S::ROUND_KINDS.len() {
             S::round_constants(row).to_vec()
         } else if Some(row) == Self::concluding_row() {
@@ -313,8 +405,8 @@ impl<S: AirSuite> PermutationAir<S> {
     }
 
     /// The constants `c` of every row of a permutation
-    /// (`rows_per_permutation()` rows of `WIDTH`): the periodic constant
-    /// columns, row by row.
+    /// (`rows_per_permutation()` rows of [`Self::constants_per_row`]): the
+    /// periodic constant columns, row by row.
     pub fn row_constants() -> Vec<Vec<S::F>> {
         (0..Self::rows_per_permutation())
             .map(Self::row_constant)
@@ -324,15 +416,24 @@ impl<S: AirSuite> PermutationAir<S> {
     /// The periodic columns (module documentation), each one period long:
     /// `rows_per_permutation()` values, one per row of a permutation. The
     /// verifier evaluates them itself; nothing of them is committed.
-    pub fn periodic_columns() -> Vec<Vec<S::F>> {
+    pub fn periodic_table() -> Vec<Vec<S::F>> {
         let rpp = Self::rows_per_permutation();
         let constants = Self::row_constants();
-        let mut columns: Vec<Vec<S::F>> = (0..S::WIDTH)
+        let mut columns: Vec<Vec<S::F>> = (0..Self::constants_per_row())
             .map(|i| constants.iter().map(|c| c[i]).collect())
             .collect();
         let selector = |set: &dyn Fn(usize) -> bool| -> Vec<S::F> {
             (0..rpp).map(|r| S::F::from_bool(set(r))).collect()
         };
+        if Self::paired() {
+            let last = rpp - 1;
+            columns.push(selector(&|r| r.is_multiple_of(2) && r + 1 < last));
+            columns.push(selector(&|r| r + 1 == last));
+            columns.push(selector(&|r| r % 2 == 1 && r < last));
+            columns.push(selector(&|r| r == last));
+            debug_assert_eq!(columns.len(), Self::periodic_width());
+            return columns;
+        }
         for kind in Self::selector_kinds() {
             columns.push(selector(&|r| S::ROUND_KINDS.get(r) == Some(&kind)));
         }
@@ -414,8 +515,9 @@ impl<S: AirSuite> PermutationAir<S> {
     }
 
     /// The state of row `row + 1` of a permutation from that of row `row`:
-    /// round `row`, kb-rpo's concluding step `M·s + c_fin`, or the identity
-    /// of an idle row. Panics for the output row and beyond, or unless
+    /// round `row`, a concluding step `M·s + c_fin`, or the identity of an
+    /// idle row; paired, the round of an even row (and the concluding step
+    /// on the last pair), the identity of an odd row. Panics for the output row and beyond, or unless
     /// `state.len() == WIDTH`.
     pub fn next_state(row: usize, state: &mut [S::F]) {
         Self::next_state_with(row, state, &Self::row_constant(row));
@@ -423,6 +525,22 @@ impl<S: AirSuite> PermutationAir<S> {
 
     /// [`Self::next_state`] with the constants `c` of row `row`.
     fn next_state_with(row: usize, state: &mut [S::F], c: &[S::F]) {
+        if Self::paired() {
+            let last = Self::rows_per_permutation() - 1;
+            assert!(row < last, "{}: no transition out of row {row}", S::NAME);
+            if row.is_multiple_of(2) {
+                let w = S::WIDTH;
+                apply_round_with::<S>(RoundKind::RpoForward, &c[..w], state);
+                apply_round_with::<S>(RoundKind::RpoInverse, &c[w..], state);
+                if row + 1 == last
+                    && let Some(c_fin) = S::concluding_constants()
+                {
+                    S::linear_layer(RoundKind::RpoForward, state);
+                    state.iter_mut().zip(c_fin).for_each(|(x, c)| *x += *c);
+                }
+            }
+            return;
+        }
         if let Some(&kind) = S::ROUND_KINDS.get(row) {
             apply_round_with::<S>(kind, c, state);
         } else if Some(row) == Self::concluding_row() {
@@ -460,6 +578,22 @@ impl<S: AirSuite> PermutationAir<S> {
             let (state, aux) = row.split_at_mut(w);
             state.copy_from_slice(&states[r]);
             let c = &constants[r];
+            if Self::paired() {
+                // Even row: (M·s + c_fwd)²; odd row: t², `t` the round's
+                // output (the last: read back from the permutation output).
+                let v = if r.is_multiple_of(2) {
+                    let mut u = states[r].clone();
+                    S::linear_layer(RoundKind::RpoForward, &mut u);
+                    u.iter_mut().zip(c).for_each(|(u, &c)| *u += c);
+                    u
+                } else if r + 1 == rpp {
+                    Self::unconclude(&states[r])
+                } else {
+                    states[r].clone()
+                };
+                Self::write_lanes(aux, &v, |v| vec![v.square()]);
+                continue;
+            }
             match (Self::family(), S::ROUND_KINDS.get(r)) {
                 (Family::Poseidon2, _) => {
                     let u: Vec<S::F> = states[r].iter().zip(c).map(|(&s, &c)| s + c).collect();
@@ -477,6 +611,31 @@ impl<S: AirSuite> PermutationAir<S> {
                 (Family::Rpo, Some(_)) => Self::write_lanes(aux, &states[r + 1], Self::rpo_chain),
                 (Family::Rpo, None) => aux.fill(S::F::ZERO),
             }
+        }
+    }
+
+    /// The last round's output `t = M⁻¹·(o − c_fin)` from a permutation
+    /// output `o` (paired layout); `o` itself without a concluding step.
+    fn unconclude(o: &[S::F]) -> Vec<S::F> {
+        let (Some(c_fin), Some(m_inv)) = (S::concluding_constants(), S::concluding_inverse())
+        else {
+            return o.to_vec();
+        };
+        let x: Vec<S::F> = o.iter().zip(c_fin).map(|(&o, &c)| o - c).collect();
+        m_inv
+            .chunks_exact(S::WIDTH)
+            .map(|row| row.iter().zip(&x).map(|(&m, &x)| m * x).sum())
+            .collect()
+    }
+
+    /// The main columns the constraints read on the next row: the state;
+    /// paired, also the S-box cells (the pair check reads the odd row's).
+    pub fn next_row_columns() -> Vec<usize> {
+        let w = S::WIDTH;
+        if Self::paired() {
+            (0..2 * w).collect()
+        } else {
+            (0..w).collect()
         }
     }
 
@@ -541,7 +700,7 @@ impl<S: AirSuite> PermutationAir<S> {
     /// The constraints of one row against the next (module documentation):
     /// `local` and `next` are the `main_width()` permutation columns of the
     /// two rows, `periodic` the `periodic_width()` periodic values of the
-    /// current row ([`Self::periodic_columns`] order). For reuse by AIRs that
+    /// current row ([`Self::periodic_table`] order). For reuse by AIRs that
     /// embed permutation rows.
     pub fn eval_rows<AB: AirBuilder<F = S::F>>(
         builder: &mut AB,
@@ -554,6 +713,9 @@ impl<S: AirSuite> PermutationAir<S> {
         assert_eq!(next.len(), Self::main_width(), "permutation columns");
         assert_eq!(periodic.len(), Self::periodic_width(), "periodic columns");
         let periodic: Vec<AB::Expr> = periodic.iter().map(|&p| p.into()).collect();
+        if Self::paired() {
+            return Self::eval_paired(builder, local, next, &periodic);
+        }
         let (c, selectors) = periodic.split_at(S::WIDTH);
         let selectors = Self::selectors(selectors);
         match Self::family() {
@@ -670,12 +832,89 @@ impl<S: AirSuite> PermutationAir<S> {
             builder.when(off_round.clone()).assert_zero(p);
         }
 
-        // kb-rpo's concluding step: next = M·s + c_fin (degree 2).
+        // A concluding step: next = M·s + c_fin (degree 2).
         if let Some(selector) = selectors.concluding {
             let mut when = builder.when(selector.clone());
             for (&n, u) in next.iter().zip(u) {
                 when.assert_eq(n, u);
             }
+        }
+    }
+}
+
+impl<S: AirSuite> PermutationAir<S> {
+    /// The paired layout's rows (module documentation): with `s`, `A` the
+    /// state and S-box cells of this row, primes the next row's,
+    /// `u = M·s + c_fwd`, `w = M·(A ⊙ u) + c_inv` (degree 2), and `T(s)`
+    /// the identity, or `M⁻¹·(s − c_fin)` on the last pair:
+    /// - even rows (`pair`, `pair_last`): `A = u²`, and `A'·T(s') = w`;
+    /// - odd rows but the last (`odd`): `A = s²` and `s' = s`;
+    /// - the last row (`last`): `A = T(s)²`.
+    ///
+    /// All degree 3. With `A' = T(s')²` the pair check is `T(s')³ = M·u³ +
+    /// c_inv`, whose root is unique (`gcd(3, p − 1) = 1`).
+    fn eval_paired<AB: AirBuilder<F = S::F>>(
+        builder: &mut AB,
+        local: &[AB::Var],
+        next: &[AB::Var],
+        periodic: &[AB::Expr],
+    ) {
+        let w = S::WIDTH;
+        let (state, aux) = local.split_at(w);
+        let (next_state, next_aux) = next.split_at(w);
+        let (c_fwd, rest) = periodic.split_at(w);
+        let (c_inv, sel) = rest.split_at(w);
+        let [pair, pair_last, odd, last] = [0, 1, 2, 3].map(|i| sel[i].clone());
+
+        // u = M·s + c_fwd (degree 1); w = M·(A ⊙ u) + c_inv (degree 2).
+        let mut u: Vec<AB::Expr> = state.iter().map(|&s| s.into()).collect();
+        S::linear_layer(RoundKind::RpoForward, &mut u);
+        for (u, c) in u.iter_mut().zip(c_fwd) {
+            *u += c.clone();
+        }
+        let mut cube: Vec<AB::Expr> = aux.iter().zip(&u).map(|(&a, u)| u.clone() * a).collect();
+        S::linear_layer(RoundKind::RpoForward, &mut cube);
+        for (x, c) in cube.iter_mut().zip(c_inv) {
+            *x += c.clone();
+        }
+        let t = |s: &[AB::Var]| -> Vec<AB::Expr> {
+            let s: Vec<AB::Expr> = s.iter().map(|&s| s.into()).collect();
+            match (S::concluding_constants(), S::concluding_inverse()) {
+                (Some(c_fin), Some(m_inv)) => m_inv
+                    .chunks_exact(w)
+                    .map(|row| {
+                        row.iter()
+                            .zip(&s)
+                            .zip(c_fin)
+                            .map(|((&m, s), &c)| (s.clone() - AB::Expr::from(c)) * m)
+                            .sum()
+                    })
+                    .collect(),
+                _ => s,
+            }
+        };
+        let (t_local, t_next) = (t(state), t(next_state));
+
+        for i in 0..w {
+            // Even rows: A = u².
+            builder
+                .when(pair.clone() + pair_last.clone())
+                .assert_eq(aux[i], u[i].square());
+            // The pair: A'·T(s') = w.
+            builder
+                .when(pair.clone())
+                .assert_eq(next_aux[i] * next_state[i], cube[i].clone());
+            builder
+                .when(pair_last.clone())
+                .assert_eq(t_next[i].clone() * next_aux[i], cube[i].clone());
+            // Odd rows: A = s², s' = s.
+            let mut when = builder.when(odd.clone());
+            when.assert_eq(aux[i], state[i].into().square());
+            when.assert_eq(next_state[i], state[i]);
+            // The last row: A = T(s)².
+            builder
+                .when(last.clone())
+                .assert_eq(aux[i], t_local[i].square());
         }
     }
 }
@@ -709,7 +948,7 @@ impl<S: AirSuite, AB: AirBuilder<F = S::F>> Air<AB> for PermutationAir<S> {
 
 /// The inverse of an invertible square matrix (Gauss–Jordan). Panics if the
 /// matrix is singular.
-fn invert<F: Field>(mut a: Vec<Vec<F>>) -> Vec<Vec<F>> {
+pub(crate) fn invert<F: Field>(mut a: Vec<Vec<F>>) -> Vec<Vec<F>> {
     let n = a.len();
     let mut inv: Vec<Vec<F>> = (0..n)
         .map(|i| (0..n).map(|j| F::from_bool(i == j)).collect())

@@ -105,6 +105,15 @@ pub trait AirSuite: Suite {
     /// last round: `Some(c)` for kb-rpo, `None` for the other suites.
     fn concluding_constants() -> Option<&'static [Self::F]>;
 
+    /// The inverse of the RPO linear layer `M`, row-major (`WIDTH × WIDTH`),
+    /// for a suite with a concluding step: the paired layout of the
+    /// permutation AIR reads the last half-round's output back from the
+    /// permutation's output, `t = M⁻¹·(o − c_fin)` (`permutation.rs`).
+    /// `None` for the suites without a concluding step.
+    fn concluding_inverse() -> Option<&'static [Self::F]> {
+        None
+    }
+
     /// The linear layer of rounds of kind `kind` (`E`, `I` or `M`), on any ring
     /// with a map from the field: the field itself, the challenge extension and
     /// the AIR's symbolic expressions. Panics if `kind` is not a kind of this
@@ -412,6 +421,18 @@ impl AirSuite for KbRpo {
             "kb-rpo has {KB_RPO_ROUNDS} half-rounds"
         );
         round_slice(kb_rpo().round_constants(), Self::WIDTH, round)
+    }
+
+    fn concluding_inverse() -> Option<&'static [KoalaBear]> {
+        static INVERSE: OnceLock<Vec<KoalaBear>> = OnceLock::new();
+        Some(INVERSE.get_or_init(|| {
+            let m =
+                matrix_of(|s: &mut [KoalaBear; 24]| MdsMatrixKoalaBear::default().permute_mut(s));
+            crate::permutation::invert(m.iter().map(|r| r.to_vec()).collect())
+                .into_iter()
+                .flatten()
+                .collect()
+        }))
     }
 
     fn concluding_constants() -> Option<&'static [KoalaBear]> {

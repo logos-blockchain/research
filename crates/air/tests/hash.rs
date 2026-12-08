@@ -862,8 +862,8 @@ fn no_round_constant_in_preprocessed<S: AirSuite>() {
         HashAir::<S>::prep_width()
     );
     assert_eq!(PermutationAir::<S>::prep_width(), 0, "{}", S::NAME);
-    let periodic = PermutationAir::<S>::periodic_columns();
-    assert_eq!(HashAir::<S>::periodic_columns(), periodic, "{}", S::NAME);
+    let periodic = PermutationAir::<S>::periodic_table();
+    assert_eq!(HashAir::<S>::periodic_table(), periodic, "{}", S::NAME);
     assert_eq!(&*air.periodic_columns(), &periodic[..], "{}", S::NAME);
     assert_eq!(air.num_periodic_columns(), periodic.len(), "{}", S::NAME);
 }

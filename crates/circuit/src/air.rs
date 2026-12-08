@@ -13,8 +13,8 @@
 //!   - `jive_row · bit · (1 − bit) = 0` (degree 3): a Merkle bit is boolean;
 //!   - `Hold · (bit' − bit) = 0` (degree 2): the bit is held across its
 //!     permutation, like the absorbed cells (`HashAir`'s `Hold`). Link
-//!     reads the bit on a level's row 0 and the input port on its row `W`:
-//!     the hold makes them one value;
+//!     reads the bit on a level's row 0 and its input port on another row
+//!     (the bit's slot, layout module): the hold makes them one value;
 //!   - for `e < D`, `link · (1 − bit') · (a'_e − h_e) = 0` and
 //!     `link · bit' · (a'_{D+e} − h_e) = 0` (degree 3): on the digest row of
 //!     a call followed by a Merkle level, the level's accumulator half
@@ -31,8 +31,9 @@
 //!    `first · n`. Its fields are constants and public values, of symbolic
 //!    degree 0, so the tuple adds nothing to a column's denominator degree.
 //! 2. bus `"wire"`: `(id_k, w_k)` with count `cnt_k`, `k = 0..4`.
-//! 3. bus `"wire"` (hash part): the input port `(pin_id, Σ_l pin_sel_l · a_l
-//!    + pin_sel_W · bit)` with count `pin_cnt`, then the output port
+//! 3. bus `"wire"` (hash part): each input port `(pin_id_p, Σ_l
+//!    pin_sel_{p,l} · a_l + pin_sel_{p,W} · bit)` with count `pin_cnt_p` (one
+//!    port, two on kb-rpo: layout module), then the output port
 //!    `(pout_id, Σ_e pout_sel_e · h_e)` with count `pout_cnt`. The selectors
 //!    are periodic, the ids and counts preprocessed. Their values have
 //!    degree 2: each sits alone in its fraction column (`1 + 2`).
@@ -79,7 +80,8 @@ pub(crate) struct HashPart<F> {
     pub(crate) cols: HashCols,
     /// The periodic columns (`HashCols::periodic_columns`).
     pub(crate) periodic: Arc<Vec<Vec<F>>>,
-    pub(crate) pin_weight: u32,
+    /// The count bound of each input port.
+    pub(crate) pin_weight: Vec<u32>,
     pub(crate) pout_weight: u32,
 }
 
@@ -88,7 +90,7 @@ impl<F> Clone for HashPart<F> {
         Self {
             cols: self.cols.clone(),
             periodic: Arc::clone(&self.periodic),
-            pin_weight: self.pin_weight,
+            pin_weight: self.pin_weight.clone(),
             pout_weight: self.pout_weight,
         }
     }
@@ -157,10 +159,9 @@ impl<S: AirSuite> StatementAir<S> {
     pub(crate) fn total_count_weight(&self) -> u64 {
         let row0: u64 = self.row0.iter().map(|t| u64::from(t.n)).sum();
         let cells: u64 = self.weights.iter().map(|&w| u64::from(w)).sum();
-        let ports = self
-            .hash
-            .as_ref()
-            .map_or(0, |h| u64::from(h.pin_weight) + u64::from(h.pout_weight));
+        let ports = self.hash.as_ref().map_or(0, |h| {
+            h.pin_weight.iter().map(|&w| u64::from(w)).sum::<u64>() + u64::from(h.pout_weight)
+        });
         // The byte query: `q_rng ≤ 1`; the table side declares 0.
         row0 + cells + ports + 1
     }
@@ -346,19 +347,21 @@ impl<S: AirSuite> StatementAir<S> {
             builder.assert_zero(right * (a_next[d + e].into() - h[e].into()));
         }
 
-        // The input port: lane l of a, or the bit (periodic selectors).
-        let pin = a
-            .iter()
-            .chain([&local[cols.bit]])
-            .zip(cols.pin_sel.clone())
-            .fold(AB::Expr::ZERO, |acc, (&cell, sel)| {
-                acc + per(sel) * cell.into()
-            });
-        builder.push_interaction(
-            WIRE_BUS,
-            [pre(cols.pin_id), pin],
-            Count::bounded(pre(cols.pin_cnt), hash.pin_weight),
-        );
+        // The input ports: lane l of a, or the bit (periodic selectors).
+        for (pin, &weight) in cols.pins.iter().zip(&hash.pin_weight) {
+            let value = a
+                .iter()
+                .chain([&local[cols.bit]])
+                .zip(pin.sel.clone())
+                .fold(AB::Expr::ZERO, |acc, (&cell, sel)| {
+                    acc + per(sel) * cell.into()
+                });
+            builder.push_interaction(
+                WIRE_BUS,
+                [pre(pin.id), value],
+                Count::bounded(pre(pin.cnt), weight),
+            );
+        }
         // The output port: digest element e (periodic selectors).
         let pout = h
             .iter()

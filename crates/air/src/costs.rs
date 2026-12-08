@@ -439,8 +439,10 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
          - AIR: `PermutationAir`, independent permutations, one row per round \
          (RPO: per half-round), rows per permutation a power of two (idle \
          rows, identity transitions, before the output row: gl-p2 30 rounds \
-         in 32 rows, gl-rpo 14 in 16, kb-rpo 16 and the concluding step in \
-         32), round constants and selectors **periodic** (one period per \
+         in 32 rows, gl-rpo 14 in 16); kb-rpo paired, both half-rounds of a \
+         round checked across two rows and the concluding step folded into \
+         the last pair (16 rows); round constants and selectors **periodic** \
+         (one period per \
          permutation, evaluated by the verifier, not committed): no \
          preprocessed column. Padding: permutations of the zero state. The \
          sponge / Jive AIR (`HashAir`) adds `W + D` main columns and \
@@ -453,12 +455,13 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
          serializes field elements at a fixed width in binary formats (8 bytes \
          Goldilocks, 4 bytes KoalaBear); lengths are varints. Deterministic.\n\
          - Prove ms: wall-clock time of `prove_with_preprocessed` alone (not \
-         the trace generation nor the preprocessed commitment), median of the \
-         runs. Verify ms: `verify_with_preprocessed` alone, median.\n\
-         - The verifier key (preprocessed commitment and degree) is derived \
-         from the AIR alone (`setup_preprocessed` on the AIR at \
-         `log2(air.height())`), separately from the prover's data; every proof \
-         is verified.\n\
+         the trace generation), median of the runs; the permutation AIR has \
+         no preprocessed trace, so no preprocessed data is passed. Verify ms: \
+         `verify_with_preprocessed` alone, median.\n\
+         - The verifier derives everything from the AIR alone: the degree \
+         (`log2(air.height())`) and the periodic columns it evaluates itself \
+         (`setup_preprocessed` returns no preprocessed data, asserted); every \
+         proof is verified.\n\
          - Release build. Threads 1: a one-thread rayon pool; more: rayon's \
          default pool.\n\
          - Prove times include the proof hash (Merkle leaves and nodes, the \

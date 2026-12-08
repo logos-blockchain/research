@@ -71,11 +71,11 @@ pub struct HashColumns {
     pub prep: Range<usize>,
     /// Preprocessed: `link`.
     pub link: usize,
-    /// Periodic: the input port's selectors, lanes `0..W` then the bit (one
-    /// period per permutation; `BaseAir::periodic_columns` of the AIR).
-    pub pin_sel: Range<usize>,
-    /// Preprocessed: the input port's bus id (`0` on a row without one).
-    pub pin_id: usize,
+    /// Periodic: each input port's selectors, lanes `0..W` then the bit
+    /// (one period per permutation; `BaseAir::periodic_columns` of the AIR).
+    pub pin_sel: Vec<Range<usize>>,
+    /// Preprocessed: each input port's bus id (`0` on a row without one).
+    pub pin_id: Vec<usize>,
 }
 
 /// A compiled circuit of suite `S`: its AIR, and the program its traces are
@@ -192,8 +192,8 @@ impl<S: AirSuite> Circuit<S> {
             bit: cols.bit,
             prep: cols.prep.clone(),
             link: cols.link,
-            pin_sel: cols.pin_sel.clone(),
-            pin_id: cols.pin_id,
+            pin_sel: cols.pins.iter().map(|p| p.sel.clone()).collect(),
+            pin_id: cols.pins.iter().map(|p| p.id).collect(),
         })
     }
 }

@@ -35,7 +35,7 @@
 //! row `r` and digest element `e` on the window's row `e`, one lane per row
 //! ("Embedding" below).
 //!
-//! Periodic: the permutation's ([`PermutationAir::periodic_columns`]: round
+//! Periodic: the permutation's ([`PermutationAir::periodic_table`]: round
 //! constants and round selectors, one period per permutation), evaluated by
 //! the verifier, never committed.
 //!
@@ -120,7 +120,7 @@
 //! fills them row for row with this AIR's trace ([`HashAir::generate_trace`]
 //! or [`HashAir::trace_from_witness`], then [`HashAir::padding_rows`]
 //! repeated), preprocessed rows ([`HashAir::preprocessed_rows`], then zero
-//! rows) and periodic columns ([`HashAir::periodic_columns`], of period
+//! rows) and periodic columns ([`HashAir::periodic_table`], of period
 //! `rows_per_permutation()`: the host's height must be a multiple of it, and
 //! its hash rows start at row 0 of a period), and calls
 //! [`HashAir::eval_rows`] on the sub-slices of its current main, next main,
@@ -132,9 +132,11 @@
 //! ([`HashAir::first_permutation`], `n` =
 //! [`PermutationAir::rows_per_permutation`]) and are held on its `n` rows;
 //! its digest is on row [`HashAir::digest_row`] and held on the `D` rows
-//! ending there. A host reading one lane per row (a port) reads input lane
-//! `r` of a permutation on its row `r` and digest element `e` on row
-//! `digest_row − D + 1 + e`. The host must keep this contract:
+//! ending there. A host reading one lane per row (a port) may read any input
+//! lane on any row of its permutation and digest element `e` on row
+//! `digest_row − D + 1 + e` (`pq-circuit`: lane `(D + s) mod W` at slot `s`,
+//! with as many ports per row as `W + 1` slots need). The host must keep
+//! this contract:
 //!
 //! - **Bind every lane it relies on.** Every absorbed data cell (the mask's
 //!   lanes) and every Jive input lane is a free hash input by design, and a
@@ -266,7 +268,7 @@ impl ModeSelector {
 pub struct HashAir<S: AirSuite> {
     /// The calls' shapes, in trace order.
     pub schedule: Vec<HashCallShape>,
-    /// [`Self::periodic_columns`], computed once.
+    /// [`Self::periodic_table`], computed once.
     periodic: Vec<Vec<S::F>>,
     _suite: PhantomData<fn() -> S>,
 }
@@ -302,7 +304,7 @@ impl<S: AirSuite> HashAir<S> {
         );
         Self {
             schedule,
-            periodic: Self::periodic_columns(),
+            periodic: Self::periodic_table(),
             _suite: PhantomData,
         }
     }
@@ -366,11 +368,14 @@ impl<S: AirSuite> HashAir<S> {
     }
 
     /// The main columns the constraints read on the next row, relative to
-    /// this AIR's columns: the permutation state, the absorbed cells and the
-    /// digest. No preprocessed column is read on the next row. A host that
-    /// overrides `main_next_row_columns` lists these at its offset.
+    /// this AIR's columns: the permutation's
+    /// ([`PermutationAir::next_row_columns`]: the state, and kb-rpo's S-box
+    /// cells), the absorbed cells and the digest. No preprocessed column is
+    /// read on the next row. A host that overrides `main_next_row_columns`
+    /// lists these at its offset.
     pub fn next_row_columns() -> Vec<usize> {
-        (0..S::WIDTH)
+        PermutationAir::<S>::next_row_columns()
+            .into_iter()
             .chain(Self::absorbed_columns())
             .chain(Self::digest_columns())
             .collect()
@@ -390,9 +395,9 @@ impl<S: AirSuite> HashAir<S> {
     }
 
     /// The periodic columns: the permutation's
-    /// ([`PermutationAir::periodic_columns`]), one period per permutation.
-    pub fn periodic_columns() -> Vec<Vec<S::F>> {
-        PermutationAir::<S>::periodic_columns()
+    /// ([`PermutationAir::periodic_table`]), one period per permutation.
+    pub fn periodic_table() -> Vec<Vec<S::F>> {
+        PermutationAir::<S>::periodic_table()
     }
 
     /// The preprocessed columns of the mask, lane by lane.

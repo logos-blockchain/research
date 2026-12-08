@@ -341,10 +341,10 @@ fn bit_not_boolean_rejected<S: AirSuite>() {
     );
 }
 
-/// The bit is held across its level's permutation: flipping it from a middle
-/// row after its port row `W` to the level's output row (still boolean, and
-/// neither the port nor Link reads it there, so only the hold sees it) is
-/// rejected at the transition into that row.
+/// The bit is held across its level's permutation: flipping it from the row
+/// after its port row to the level's output row (still boolean, and neither
+/// the port nor Link reads it there, so only the hold sees it) is rejected
+/// at the transition into that row.
 fn bit_held<S: AirSuite>() {
     let p = path_circuit::<S>(3);
     let (sk, path, leaf) = path_io::<S>(p.depth, 10, &[]);
@@ -354,7 +354,8 @@ fn bit_held<S: AirSuite>() {
     let bit = p.circuit.hash_columns().expect("hash part").bit;
     for level in 0..p.depth {
         let rows = p.circuit.hash_call_rows(level_call(&p, level));
-        let middle = rows.start + S::WIDTH + 1;
+        let (port_row, _, _) = port_of::<S>(HashCallShape::Jive, rows.start, 2 * S::DIGEST_LEN);
+        let middle = port_row + 1;
         assert!(middle < rows.end, "a row after the bit's port");
         let mut trace = honest.clone();
         for r in middle..rows.end {
@@ -364,6 +365,70 @@ fn bit_held<S: AirSuite>() {
             p.circuit.check(&trace, &root.0),
             Err(CheckError::Constraint { row: middle - 1 }),
             "level {level}"
+        );
+    }
+}
+
+/// The attack the bit hold blocks: the last level's bit wire is `b`
+/// (port-bound: `assert_bool` on even levels), and rows `1..` of the level,
+/// its port row included, hold `b`; row 0, which Link reads, holds `¬b`,
+/// with the level's halves swapped to match `¬b` (the accumulator where Link
+/// expects it). The tampered root is published and the root wires' gate
+/// cells hold it, so the bus balances and Link holds: only the hold rejects,
+/// on the level's first row. Without the row-0 flip, Link rejects the swap
+/// on the previous level's digest row.
+fn bit_hold_attack_rejected<S: AirSuite>() {
+    let p = path_circuit::<S>(3);
+    let d = S::DIGEST_LEN;
+    let last = p.depth - 1;
+    assert_eq!(last % 2, 0, "a port-bound bit");
+    let call = level_call(&p, last);
+    let (start, k) = (
+        p.circuit.hash_call_rows(call).start,
+        first_perm(&p.circuit, call),
+    );
+    let bit = p.circuit.hash_columns().expect("hash part").bit;
+    for b in [false, true] {
+        let (sk, path, leaf) = path_io::<S>(p.depth, 11, &[(last, b)]);
+        let honest_root = path_root::<S>(&leaf, &path).0;
+        let witness = path_witness::<S>(&sk, &path);
+        let swap = |perms: &mut Vec<pq_air::PermutationWitness<S::F>>| {
+            for lane in 0..d {
+                perms[k].input.swap(lane, d + lane);
+                perms[k].absorbed.swap(lane, d + lane);
+            }
+        };
+        let trace = p
+            .circuit
+            .trace_with_hash_witness(&honest_root, &witness, swap)
+            .expect("trace");
+        let digest = p.circuit.hash_columns().expect("hash part").digest;
+        let root_row = digest_row(&p.circuit, p.root.call());
+        let root: Vec<S::F> = digest.map(|c| trace.get(root_row, c)).collect();
+        assert_ne!(root, honest_root, "b = {b}: the root changed");
+        let mut trace = p
+            .circuit
+            .trace_with_hash_witness(&root, &witness, swap)
+            .expect("trace");
+        for (&w, &v) in p.root.digest.iter().zip(&root) {
+            for cell in p.circuit.wire_cells(w) {
+                trace.set(cell.row, cell.column, v);
+            }
+        }
+        // The swap alone: Link (reading bit b) rejects on the previous
+        // level's digest row.
+        let link_row = digest_row(&p.circuit, call - 1);
+        assert_eq!(
+            p.circuit.check(&trace, &root),
+            Err(CheckError::Constraint { row: link_row }),
+            "b = {b}: the swap without the flip"
+        );
+        // Row 0 holds ¬b: Link and the port both hold, the hold does not.
+        trace.set(start, bit, S::F::from_bool(!b));
+        assert_eq!(
+            p.circuit.check(&trace, &root),
+            Err(CheckError::Constraint { row: start }),
+            "b = {b}: the bit read by Link differs from the port's"
         );
     }
 }
@@ -508,24 +573,32 @@ fn exact_power_of_two_height_checks() {
     assert_eq!(link_rows, expected);
 }
 
-/// The row and input-port selector exposing data lane `lane` of a call of
-/// `shape` whose rows start at `start`: row `r < W` of a permutation
-/// exposes absorbed lane `(D + r) mod W` (sponge: rate lane `D + r` of
-/// permutation `lane / R`; Jive: lane `l` on row `(l − D) mod W`).
-fn port_of<S: AirSuite>(shape: HashCallShape, start: usize, lane: usize) -> (usize, usize) {
+/// The row, input port and selector exposing data lane `lane` of a call of
+/// `shape` whose rows start at `start` (`lane = 2D` of a Jive call: its
+/// Merkle bit). Absorbed lane `a` is slot `(a − D) mod W`, the bit slot `W`;
+/// slot `s` is read by port `s / n` on row `s mod n` of a permutation
+/// (`n` rows per permutation). A sponge's input `lane` is rate lane
+/// `D + lane mod R` of its permutation `lane / R`.
+fn port_of<S: AirSuite>(shape: HashCallShape, start: usize, lane: usize) -> (usize, usize, usize) {
     let (rpp, d, w) = (
         PermutationAir::<S>::rows_per_permutation(),
         S::DIGEST_LEN,
         S::WIDTH,
     );
     let rate = w - d;
-    match shape {
-        HashCallShape::Sponge { .. } => {
-            let (j, r) = (lane / rate, lane % rate);
-            (start + j * rpp + r, d + r)
-        }
-        HashCallShape::Jive => (start + (lane + w - d) % w, lane),
-    }
+    let (perm, sel) = match shape {
+        HashCallShape::Sponge { .. } => (lane / rate, d + lane % rate),
+        HashCallShape::Jive if lane == 2 * d => (0, w),
+        HashCallShape::Jive => (0, lane),
+    };
+    let slot = if sel == w { w } else { (sel + w - d) % w };
+    (start + perm * rpp + slot % rpp, slot / rpp, sel)
+}
+
+/// The number of input ports per row: the `W + 1` slots over the rows of a
+/// permutation.
+fn input_ports<S: AirSuite>() -> usize {
+    (S::WIDTH + 1).div_ceil(PermutationAir::<S>::rows_per_permutation())
 }
 
 /// Every data lane of every call kind has a binding: a sponge of several
@@ -556,6 +629,9 @@ fn no_unbound_lane<S: AirSuite>() {
         .map(|_| (0..d).map(|_| b.witness()).collect())
         .collect();
     let bits: Vec<Wire> = (0..3).map(|_| b.witness()).collect();
+    for &bit in &bits {
+        b.assert_bool(bit);
+    }
     let root = b.merkle_root(&cm, &siblings, &bits);
     expose(&mut b, &root);
     let circuit = b.build();
@@ -601,14 +677,28 @@ fn no_unbound_lane<S: AirSuite>() {
             if circuit.lane_binding(call, lane) != Some(LaneBinding::Port) {
                 continue;
             }
-            let (row, sel) = port_of::<S>(*shape, start, lane);
-            let selector = periodic[cols.pin_sel.start + sel][row % rpp];
-            let id = prep.get(row, cols.pin_id).expect("cell");
+            let (row, port, sel) = port_of::<S>(*shape, start, lane);
+            let selector = periodic[cols.pin_sel[port].start + sel][row % rpp];
+            let id = prep.get(row, cols.pin_id[port]).expect("cell");
             assert!(
                 selector == S::F::ONE && !id.is_zero(),
-                "call {call}, lane {lane}: no port on row {row}"
+                "call {call}, lane {lane}: no port {port} on row {row}"
             );
         }
+    }
+    // Every Merkle level's bit (port-bound: `assert_bool`) has its port too.
+    assert_eq!(cols.pin_sel.len(), input_ports::<S>());
+    for level in 0..3 {
+        let call = root.call() - 2 + level;
+        let start = circuit.hash_call_rows(call).start;
+        let (row, port, sel) = port_of::<S>(HashCallShape::Jive, start, 2 * d);
+        assert_eq!(sel, S::WIDTH);
+        let selector = periodic[cols.pin_sel[port].start + sel][row % rpp];
+        let id = prep.get(row, cols.pin_id[port]).expect("cell");
+        assert!(
+            selector == S::F::ONE && !id.is_zero(),
+            "level {level}: no bit port {port} on row {row}"
+        );
     }
     use LaneBinding::{Link, Port, Witness};
     assert_eq!(circuit.lane_binding(pk.call(), 0), Some(Witness(sk[0])));
@@ -631,12 +721,14 @@ fn no_unbound_lane<S: AirSuite>() {
 }
 
 /// The shape of a circuit with hash calls: the AIR's degree stays 3 with the
-/// ports (each degree-2 port tuple alone in its fraction column).
+/// ports (each degree-2 port tuple alone in its fraction column: 6 auxiliary
+/// columns, 7 with kb-rpo's second input port).
 fn degree_and_aux<S: AirSuite>() {
     let t = table_circuit::<S>(2);
     assert_eq!(t.circuit.max_constraint_degree(), 3);
     let shape = t.circuit.shape();
-    assert_eq!(shape.aux_ext_cols, 6, "{shape:?}");
+    // One fraction column per input port: kb-rpo has two.
+    assert_eq!(shape.aux_ext_cols, 5 + input_ports::<S>(), "{shape:?}");
     assert_eq!(
         shape.main,
         5 + HashAir::<S>::main_width() + 1,
@@ -723,6 +815,11 @@ macro_rules! suite_tests {
             #[test]
             fn bit_held() {
                 super::bit_held::<S>();
+            }
+
+            #[test]
+            fn bit_hold_attack_rejected() {
+                super::bit_hold_attack_rejected::<S>();
             }
 
             #[test]
