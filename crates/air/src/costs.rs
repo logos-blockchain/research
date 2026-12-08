@@ -584,15 +584,17 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
             | kb-p2 | 32 | 61.7 | 70.2 | 74.2 | 75.2 |\n\n\
             One thread: gl-rpo +10–14 %, kb-p2 +10–14 %, gl-p2 −2–10 %; the \
             pool: +11–22 %. The re-runs are not independent samples: the \
-            prover is deterministic and replays one transcript. **The cause \
-            is the query proof-of-work grinding.** Its witness is the \
-            smallest passing candidate, so it counts the candidates tried, \
-            one scalar suite permutation each; it depends on the transcript, \
-            which changed with the AIR. At 2^8 it went from 30 914 to 3 497 \
-            on gl-p2, from 18 235 to 79 506 on gl-rpo and from 74 151 to \
-            214 849 on kb-p2 (`d0e5a66` against plan 2b Task 9, the same \
-            instances, one proof each): the direction of every change. The \
-            Keccak reference times at 2^8 did not rise (gl-rpo 98.4 → \
+            prover is deterministic and replays one transcript. **The query \
+            proof-of-work grinding is a major contributor.** Its witness is \
+            the smallest passing candidate, so it counts the candidates \
+            tried, one scalar suite permutation each; it depends on the \
+            transcript, which changed with the AIR. At 2^8 it went from \
+            30 914 to 3 497 on gl-p2, from 18 235 to 79 506 on gl-rpo and \
+            from 74 151 to 214 849 on kb-p2 (`d0e5a66` against plan 2b Task \
+            9, the same instances, one proof each). That matches the \
+            direction of every one-thread change, but not the gl-p2 pool \
+            rise (+11–15 % while its grinding fell 9×); the residual cause \
+            is unconfirmed. The Keccak reference times at 2^8 did not rise (gl-rpo 98.4 → \
             78.7–81.5 ms, kb-p2 173.4 → 155.2–160.9 ms, one thread). kb-rpo \
             is not comparable (18 → 16 rows per permutation, height 8192 → \
             4096). Between these commits the round constants and selectors \

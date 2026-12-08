@@ -10,6 +10,23 @@
 //! one element each, `msg` `bytes_to_elems` of its 32 bytes (5 / 11
 //! elements) and `k_part_*` of their 16 bytes (3 / 6 elements), the byte
 //! inputs bound by the transcript only.
+//!
+//! Range policy: an encoder returns a [`PublicEncodingError`] (the
+//! statements' `Malformed`) if and only if a value has no encoding — a
+//! digest of another length than `DIGEST_LEN`, an `excess_value ≥ 2^{bK}`,
+//! a lottery constant `≥ 2^{b·k}` (`k` its [`vrf_limb_count`]), a quota
+//! `≥ p`. A value that has an encoding but lies outside the statement's
+//! range is encoded, and the circuit rejects it: an `excess_value` in
+//! `[2^66, 2^{bK})` (C5), a lottery constant in `[VRF_order, 2^{b·k})`
+//! (P0). The three statements follow this policy.
+//!
+//! The byte lengths of `msg` and `k_part_*` are fixed by their array types
+//! only (`[u8; 32]`, `[u8; 16]`): `bytes_to_elems` is not injective across
+//! lengths, so a 31- or 33-byte `msg` (a trailing zero byte removed or
+//! appended) has the public values of the 32-byte one, and likewise a
+//! 17-byte `k_part` (and a 15-byte one on Goldilocks). The defence is spec
+//! §2.6 O6's fixed-length absorption of the byte inputs into the transcript
+//! (plan 2c).
 
 use std::ops::Range;
 
