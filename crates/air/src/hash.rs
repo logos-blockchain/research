@@ -438,10 +438,10 @@ impl<S: AirSuite> HashAir<S> {
     /// The trace of a witness (one entry per permutation, whatever its
     /// values): each permutation's rows from its input, its absorbed cells
     /// on every row, each call's digest on the `D` rows of its window from
-    /// the outputs and the absorbed cells as constraint 5 reads them. The honest witness gives the honest trace; a tampered one
-    /// a trace that breaks only what the tampering breaks (tests). Test hook
-    /// for building arbitrary witnesses in negative tests; not a soundness
-    /// boundary.
+    /// the outputs and the absorbed cells as constraint 5 reads them. The
+    /// honest witness gives the honest trace; a tampered one a trace that
+    /// breaks only what the tampering breaks (tests). Test hook for building
+    /// arbitrary witnesses in negative tests; not a soundness boundary.
     pub fn trace_from_witness(&self, witness: &[PermutationWitness<S::F>]) -> RowMajorMatrix<S::F> {
         assert_eq!(witness.len(), self.num_perms(), "one entry per permutation");
         let (w, d) = (S::WIDTH, S::DIGEST_LEN);

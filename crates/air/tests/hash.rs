@@ -683,10 +683,10 @@ fn digest_lanes_fixed<S: AirSuite>() {
 }
 
 /// Jive: the absorbed `l ‖ r` cells are held from the first row to the output
-/// row, where the feed-forward reads them (`Hold`, as on every permutation). Rows `r..` of the permutation
-/// holding another `l'`, `r'`, both, or another value in one lane `i < 2D`
-/// alone (and the digest recomputed from them, on its window) are rejected at the
-/// transition into row `r`, for every `r`.
+/// row, where the feed-forward reads them (`Hold`, as on every permutation).
+/// Rows `r..` of the permutation holding another `l'`, `r'`, both, or another
+/// value in one lane `i < 2D` alone (and the digest recomputed from them, on
+/// its window) are rejected at the transition into row `r`, for every `r`.
 fn jive_input_held<S: AirSuite>() {
     let (air, calls) = table_instance::<S>(9);
     let c = TABLE.len() - 1;

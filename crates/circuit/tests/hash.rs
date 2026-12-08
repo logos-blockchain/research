@@ -233,19 +233,30 @@ fn link_tampered<S: AirSuite>(
     level: usize,
     bit: bool,
 ) -> (pq_circuit::Trace<S::F>, Vec<S::F>) {
+    link_tampered_with(p, level, bit, None)
+}
+
+/// [`link_tampered`] with the publics `publics` in place of the honest root.
+fn link_tampered_with<S: AirSuite>(
+    p: &PathCircuit<S>,
+    level: usize,
+    bit: bool,
+    publics: Option<&[S::F]>,
+) -> (pq_circuit::Trace<S::F>, Vec<S::F>) {
     let (sk, path, leaf) = path_io::<S>(p.depth, 7, &[(level, bit)]);
     let root = path_root::<S>(&leaf, &path);
+    let publics = publics.map_or(root.0, <[S::F]>::to_vec);
     let witness = path_witness::<S>(&sk, &path);
     let k = first_perm(&p.circuit, level_call(p, level));
     let lane = if bit { S::DIGEST_LEN } else { 0 };
     let trace = p
         .circuit
-        .trace_with_hash_witness(&root.0, &witness, |perms| {
+        .trace_with_hash_witness(&publics, &witness, |perms| {
             perms[k].input[lane] += S::F::ONE;
             perms[k].absorbed[lane] += S::F::ONE;
         })
         .expect("trace");
-    (trace, root.0)
+    (trace, publics)
 }
 
 fn link_tamper_rejected<S: AirSuite>() {
@@ -269,6 +280,29 @@ fn link_tamper_rejected<S: AirSuite>() {
             p.circuit.check(&trace, &publics),
             Err(CheckError::Constraint { row }),
             "level 0, bit {bit}"
+        );
+        // The last level changes the root: with the tampered root published
+        // (and the gate cells of the root's wires holding it, as a prover
+        // would write them) the bus balances, and the Link into the last
+        // level rejects alone.
+        let last = p.depth - 1;
+        let (trace, honest_root) = link_tampered(&p, last, bit);
+        assert_eq!(p.circuit.check(&trace, &honest_root), Err(CheckError::Bus));
+        let digest = p.circuit.hash_columns().expect("hash part").digest;
+        let root_row = digest_row(&p.circuit, p.root.call());
+        let root: Vec<S::F> = digest.map(|c| trace.get(root_row, c)).collect();
+        assert_ne!(root, honest_root, "bit {bit}: the root changed");
+        let (mut trace, root) = link_tampered_with(&p, last, bit, Some(&root));
+        for (&w, &v) in p.root.digest.iter().zip(&root) {
+            for cell in p.circuit.wire_cells(w) {
+                trace.set(cell.row, cell.column, v);
+            }
+        }
+        let row = digest_row(&p.circuit, level_call(&p, last) - 1);
+        assert_eq!(
+            p.circuit.check(&trace, &root),
+            Err(CheckError::Constraint { row }),
+            "last level, bit {bit}"
         );
     }
 }
@@ -472,10 +506,28 @@ fn exact_power_of_two_height_checks() {
     assert_eq!(link_rows, expected);
 }
 
+/// The row and input-port selector exposing data lane `lane` of a call of
+/// `shape` whose rows start at `start`: row `r` of a permutation exposes
+/// input lane `r` (sponge: rate lane `D + r` of permutation `lane / R`;
+/// Jive: lane `r`).
+fn port_of<S: AirSuite>(shape: HashCallShape, start: usize, lane: usize) -> (usize, usize) {
+    let (rpp, d) = (PermutationAir::<S>::rows_per_permutation(), S::DIGEST_LEN);
+    let rate = S::WIDTH - d;
+    match shape {
+        HashCallShape::Sponge { .. } => {
+            let (j, r) = (lane / rate, lane % rate);
+            (start + j * rpp + r, d + r)
+        }
+        HashCallShape::Jive => (start + lane, lane),
+    }
+}
+
 /// Every data lane of every call kind has a binding: a sponge of several
 /// permutations (ports from a public, a constant, a digest; lanes laid out
 /// as their wire), a compression (a digest port, constants), a leaf and a
-/// Merkle path (Link and sibling lanes). The lanes are the mask's.
+/// Merkle path (Link and sibling lanes). The lanes are the mask's, and every
+/// `Port` lane has its port (selector and bus id) in the compiled
+/// preprocessed trace, not only in the layout's own report.
 fn no_unbound_lane<S: AirSuite>() {
     let d = S::DIGEST_LEN;
     let l = limb_layout::<S::F>().0;
@@ -527,6 +579,26 @@ fn no_unbound_lane<S: AirSuite>() {
             assert!(
                 circuit.lane_binding(call, lane).is_some(),
                 "call {call}, lane {lane} unbound"
+            );
+        }
+    }
+    // Every Port lane has its port in the compiled preprocessed trace: the
+    // lane's selector and a bus id on the row that exposes it.
+    for (call, shape) in schedule.iter().enumerate() {
+        let start = circuit.hash_call_rows(call).start;
+        let lanes = match shape {
+            HashCallShape::Sponge { len, .. } => *len,
+            HashCallShape::Jive => 2 * d,
+        };
+        for lane in 0..lanes {
+            if circuit.lane_binding(call, lane) != Some(LaneBinding::Port) {
+                continue;
+            }
+            let (row, sel) = port_of::<S>(*shape, start, lane);
+            let cell = |c: usize| prep.get(row, c).expect("cell");
+            assert!(
+                !cell(cols.pin_sel.start + sel).is_zero() && !cell(cols.pin_id).is_zero(),
+                "call {call}, lane {lane}: no port on row {row}"
             );
         }
     }

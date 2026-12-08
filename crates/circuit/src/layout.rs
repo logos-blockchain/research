@@ -531,22 +531,235 @@ fn lane_bindings<S: AirSuite>(
         .collect()
 }
 
-/// Compiles `program` (with the test-only `faults`) into a circuit.
-pub(crate) fn compile<S: AirSuite>(program: Program<S::F>, faults: &[LayoutFault]) -> Circuit<S> {
+/// The preprocessed trace under construction: `height` rows of `width`
+/// cells.
+struct PrepTrace<F> {
+    values: Vec<F>,
+    width: usize,
+}
+
+impl<F: Field> PrepTrace<F> {
+    fn new(height: usize, width: usize) -> Self {
+        Self {
+            values: vec![F::ZERO; height * width],
+            width,
+        }
+    }
+
+    fn get(&self, row: usize, col: usize) -> F {
+        self.values[row * self.width + col]
+    }
+
+    fn set(&mut self, row: usize, col: usize, value: F) {
+        self.values[row * self.width + col] = value;
+    }
+}
+
+/// The hash calls' plan, if any. Row `r` of a permutation exposes input
+/// lane `r`: the rows must cover a sponge's rate and Jive's `2D` lanes.
+fn hash_plan<S: AirSuite>(program: &Program<S::F>) -> Option<HashPlan<S>> {
+    if program.calls.is_empty() {
+        return None;
+    }
     let (w, d) = (S::WIDTH, S::DIGEST_LEN);
     let rpp = PermutationAir::<S>::rows_per_permutation();
-    let plan = (!program.calls.is_empty()).then(|| {
-        // Row r of a permutation exposes input lane r: the rows must cover
-        // a sponge's rate and Jive's 2D lanes.
-        assert!(
-            rpp >= w - d && rpp >= 2 * d,
-            "{}: {rpp} rows per permutation do not cover the exposed lanes",
-            S::NAME
-        );
-        HashPlan {
-            air: HashAir::<S>::new(program.calls.iter().map(|c| c.shape()).collect()),
+    assert!(
+        rpp >= w - d && rpp >= 2 * d,
+        "{}: {rpp} rows per permutation do not cover the exposed lanes",
+        S::NAME
+    );
+    Some(HashPlan {
+        air: HashAir::<S>::new(program.calls.iter().map(|c| c.shape()).collect()),
+    })
+}
+
+/// The gate and byte parts' preprocessed cells: `first`, the byte table,
+/// each gate's coefficients and range flag.
+fn fill_gate_prep<F: Field>(prep: &mut PrepTrace<F>, program: &Program<F>) {
+    prep.set(0, PREP.first, F::ONE);
+    for r in 0..BYTE_TABLE {
+        prep.set(r, PREP.table, F::from_usize(r));
+    }
+    for (r, gate_row) in program.rows.iter().enumerate() {
+        let g = &gate_row.gate;
+        prep.set(r, PREP.q_m, g.q_m);
+        for k in 0..4 {
+            prep.set(r, PREP.q.start + k, g.q[k]);
         }
-    });
+        prep.set(r, PREP.q_c, g.q_c);
+        if gate_row.range {
+            prep.set(r, PREP.q_rng, F::ONE);
+        }
+    }
+}
+
+/// The hash part's schedule cells (the ports aside): the `HashAir`
+/// preprocessed rows, `jive_row` on every row of a Jive permutation, `link`
+/// on the digest row of a call linked into the next.
+fn fill_hash_prep<S: AirSuite>(
+    prep: &mut PrepTrace<S::F>,
+    program: &Program<S::F>,
+    plan: &HashPlan<S>,
+    cols: &HashCols,
+) {
+    let rpp = PermutationAir::<S>::rows_per_permutation();
+    let hp = HashAir::<S>::prep_width();
+    for (r, row) in plan.air.preprocessed_rows().chunks_exact(hp).enumerate() {
+        for (c, &v) in row.iter().enumerate() {
+            prep.set(r, cols.prep.start + c, v);
+        }
+    }
+    for (call, rec) in program.calls.iter().enumerate() {
+        if plan.air.schedule[call] == HashCallShape::Jive {
+            let first = plan.row(call, 0, 0);
+            for r in first..first + rpp {
+                prep.set(r, cols.jive_row, S::F::ONE);
+            }
+        }
+        if rec.link_next {
+            prep.set(plan.air.digest_row(call), cols.link, S::F::ONE);
+        }
+    }
+}
+
+/// The wire-bus entries placed in the trace: the row-0 tuples, the
+/// preprocessed ids, counts and port selectors, the per-slot and per-port
+/// count bounds, and every wire's cells.
+struct Placement<F> {
+    row0: Vec<Row0Tuple<F>>,
+    weights: [u32; 4],
+    pin_weight: u32,
+    pout_weight: u32,
+    cells: Vec<Vec<WireCell>>,
+}
+
+impl<F: Field> Placement<F> {
+    /// Places every entry of every wire (per origin: [`Self::place`]).
+    fn new<S: AirSuite<F = F>>(
+        program: &Program<F>,
+        entries: &[Vec<Entry>],
+        prep: &mut PrepTrace<F>,
+        cols: Option<&HashCols>,
+    ) -> Self {
+        let mut placement = Self {
+            row0: Vec::new(),
+            weights: [0; 4],
+            pin_weight: 0,
+            pout_weight: 0,
+            cells: vec![Vec::new(); program.wires.len()],
+        };
+        for (index, wire_entries) in entries.iter().enumerate() {
+            let local = wire_entries.len() == 1;
+            for e in wire_entries {
+                let Some((row, column)) = placement.place::<S>(program, index, e, prep, cols)
+                else {
+                    continue;
+                };
+                let role = match (e.source, local) {
+                    (_, true) => CellRole::Local,
+                    (true, false) => CellRole::Source,
+                    (false, false) => CellRole::Use,
+                };
+                placement.cells[index].push(WireCell { row, column, role });
+            }
+        }
+        placement
+    }
+
+    /// Places one entry of wire `index`: its row-0 tuple (no cell), or its
+    /// gate cell or port, with the cell's `(row, main column)`.
+    fn place<S: AirSuite<F = F>>(
+        &mut self,
+        program: &Program<F>,
+        index: usize,
+        e: &Entry,
+        prep: &mut PrepTrace<F>,
+        cols: Option<&HashCols>,
+    ) -> Option<(usize, usize)> {
+        let id = F::from_u32(index as u32 + 1);
+        let count = u32::try_from(e.count.unsigned_abs()).expect("a count below 2^32");
+        // A local cell (count 0) is off the bus: no id, count or port
+        // selector.
+        let on_bus = e.count != 0;
+        match e.origin {
+            Origin::Row0 => {
+                let value = match program.wires[index] {
+                    WireDef::Public { index, .. } => Row0Value::Public(index),
+                    WireDef::Constant(c) => Row0Value::Constant(c),
+                    _ => unreachable!("only public and constant wires have a row-0 tuple"),
+                };
+                self.row0.push(Row0Tuple {
+                    id: index as u32 + 1,
+                    value,
+                    n: count,
+                });
+                None
+            }
+            Origin::Cell { row, slot } => {
+                if on_bus {
+                    prep.set(row, PREP.id.start + slot, id);
+                    prep.set(row, PREP.cnt.start + slot, from_count(e.count));
+                }
+                self.weights[slot] = self.weights[slot].max(count);
+                Some((row, MAIN.w.start + slot))
+            }
+            Origin::Pin { row, sel } => {
+                let cols = cols.expect("a hash part");
+                if on_bus {
+                    assert!(
+                        prep.get(row, cols.pin_id).is_zero(),
+                        "one input port per row"
+                    );
+                    prep.set(row, cols.pin_sel.start + sel, F::ONE);
+                    prep.set(row, cols.pin_id, id);
+                    prep.set(row, cols.pin_cnt, from_count(e.count));
+                }
+                self.pin_weight = self.pin_weight.max(count);
+                let column = if sel == S::WIDTH {
+                    cols.bit
+                } else {
+                    cols.main.start + HashAir::<S>::absorbed_columns().start + sel
+                };
+                Some((row, column))
+            }
+            Origin::Pout { row, elem } => {
+                let cols = cols.expect("a hash part");
+                assert!(
+                    prep.get(row, cols.pout_id).is_zero(),
+                    "one output port per row"
+                );
+                prep.set(row, cols.pout_sel.start + elem, F::ONE);
+                prep.set(row, cols.pout_id, id);
+                prep.set(row, cols.pout_cnt, from_count(e.count));
+                self.pout_weight = self.pout_weight.max(count);
+                Some((
+                    row,
+                    cols.main.start + HashAir::<S>::digest_columns().start + elem,
+                ))
+            }
+        }
+    }
+}
+
+/// Plonky3's LogUp multiplicity bound `Σ weight · height < p`, checked by
+/// the prover (panic) and the verifier: fail at build time instead.
+///
+/// # Panics
+///
+/// If the circuit's total count weight times its height reaches `p`.
+fn check_weight_bound<S: AirSuite>(air: &StatementAir<S>) {
+    let (total_weight, height) = (air.total_count_weight(), air.height());
+    assert!(
+        u128::from(total_weight) * height as u128 <= u128::from(S::F::ORDER_U64 - 1),
+        "LogUp multiplicity bound: total count weight {total_weight} × height {height} \
+         reaches the field order"
+    );
+}
+
+/// Compiles `program` (with the test-only `faults`) into a circuit.
+pub(crate) fn compile<S: AirSuite>(program: Program<S::F>, faults: &[LayoutFault]) -> Circuit<S> {
+    let rpp = PermutationAir::<S>::rows_per_permutation();
+    let plan = hash_plan::<S>(&program);
     let occurrences = wire_occurrences(&program, plan.as_ref());
     check_siblings(&program, &occurrences);
     let lanes = lane_bindings::<S>(&program, &occurrences);
@@ -559,140 +772,32 @@ pub(crate) fn compile<S: AirSuite>(program: Program<S::F>, faults: &[LayoutFault
     let height = height_for(gate_rows.max(hash_rows));
     let cols = plan.as_ref().map(|_| HashCols::of::<S>());
     let width = cols.as_ref().map_or(PREP.width, |c| c.prep_width);
-    let mut prep = RowMajorMatrix::new(vec![S::F::ZERO; height * width], width);
-    let cell = |row: usize, col: usize| row * width + col;
-
-    prep.values[cell(0, PREP.first)] = S::F::ONE;
-    for r in 0..BYTE_TABLE {
-        prep.values[cell(r, PREP.table)] = S::F::from_usize(r);
-    }
-    for (r, gate_row) in program.rows.iter().enumerate() {
-        let g = &gate_row.gate;
-        prep.values[cell(r, PREP.q_m)] = g.q_m;
-        for k in 0..4 {
-            prep.values[cell(r, PREP.q.start + k)] = g.q[k];
-        }
-        prep.values[cell(r, PREP.q_c)] = g.q_c;
-        if gate_row.range {
-            prep.values[cell(r, PREP.q_rng)] = S::F::ONE;
-        }
-    }
+    let mut prep = PrepTrace::new(height, width);
+    fill_gate_prep(&mut prep, &program);
     if let (Some(plan), Some(cols)) = (&plan, &cols) {
-        let hp = HashAir::<S>::prep_width();
-        let rows = plan.air.preprocessed_rows();
-        for (r, row) in rows.chunks_exact(hp).enumerate() {
-            prep.values[cell(r, cols.prep.start)..cell(r, cols.prep.end)].copy_from_slice(row);
-        }
-        for (call, rec) in program.calls.iter().enumerate() {
-            if plan.air.schedule[call] == HashCallShape::Jive {
-                let first = plan.row(call, 0, 0);
-                for r in first..first + rpp {
-                    prep.values[cell(r, cols.jive_row)] = S::F::ONE;
-                }
-            }
-            if rec.link_next {
-                prep.values[cell(plan.air.digest_row(call), cols.link)] = S::F::ONE;
-            }
-        }
+        fill_hash_prep(&mut prep, &program, plan, cols);
     }
+    let placed = Placement::new::<S>(&program, &entries, &mut prep, cols.as_ref());
 
-    let mut row0 = Vec::new();
-    let mut weights = [0u32; 4];
-    let (mut pin_weight, mut pout_weight) = (0u32, 0u32);
-    let mut cells = vec![Vec::new(); program.wires.len()];
-    for (index, wire_entries) in entries.iter().enumerate() {
-        let id = index as u32 + 1;
-        let local = wire_entries.len() == 1;
-        for e in wire_entries {
-            let count = u32::try_from(e.count.unsigned_abs()).expect("a count below 2^32");
-            // A local cell (count 0) is off the bus: no id, count or port
-            // selector.
-            let on_bus = e.count != 0;
-            let (row, column) = match e.origin {
-                Origin::Row0 => {
-                    let value = match program.wires[index] {
-                        WireDef::Public { index, .. } => Row0Value::Public(index),
-                        WireDef::Constant(c) => Row0Value::Constant(c),
-                        _ => unreachable!("only public and constant wires have a row-0 tuple"),
-                    };
-                    row0.push(Row0Tuple {
-                        id,
-                        value,
-                        n: count,
-                    });
-                    continue;
-                }
-                Origin::Cell { row, slot } => {
-                    if on_bus {
-                        prep.values[cell(row, PREP.id.start + slot)] = S::F::from_u32(id);
-                        prep.values[cell(row, PREP.cnt.start + slot)] = from_count(e.count);
-                    }
-                    weights[slot] = weights[slot].max(count);
-                    (row, MAIN.w.start + slot)
-                }
-                Origin::Pin { row, sel } => {
-                    let cols = cols.as_ref().expect("a hash part");
-                    if on_bus {
-                        assert!(
-                            prep.values[cell(row, cols.pin_id)].is_zero(),
-                            "one input port per row"
-                        );
-                        prep.values[cell(row, cols.pin_sel.start + sel)] = S::F::ONE;
-                        prep.values[cell(row, cols.pin_id)] = S::F::from_u32(id);
-                        prep.values[cell(row, cols.pin_cnt)] = from_count(e.count);
-                    }
-                    pin_weight = pin_weight.max(count);
-                    let column = if sel == w {
-                        cols.bit
-                    } else {
-                        cols.main.start + HashAir::<S>::absorbed_columns().start + sel
-                    };
-                    (row, column)
-                }
-                Origin::Pout { row, elem } => {
-                    let cols = cols.as_ref().expect("a hash part");
-                    prep.values[cell(row, cols.pout_sel.start + elem)] = S::F::ONE;
-                    prep.values[cell(row, cols.pout_id)] = S::F::from_u32(id);
-                    prep.values[cell(row, cols.pout_cnt)] = from_count(e.count);
-                    pout_weight = pout_weight.max(count);
-                    let column = cols.main.start + HashAir::<S>::digest_columns().start + elem;
-                    (row, column)
-                }
-            };
-            let role = match (e.source, local) {
-                (_, true) => CellRole::Local,
-                (true, false) => CellRole::Source,
-                (false, false) => CellRole::Use,
-            };
-            cells[index].push(WireCell { row, column, role });
-        }
-    }
     let hash = cols.map(|cols| HashPart {
         cols,
-        pin_weight,
-        pout_weight,
+        pin_weight: placed.pin_weight,
+        pout_weight: placed.pout_weight,
     });
     let air = StatementAir::new(
         height,
         program.n_public,
-        row0,
-        weights,
+        placed.row0,
+        placed.weights,
         hash,
-        Arc::new(prep),
+        Arc::new(RowMajorMatrix::new(prep.values, width)),
     );
-    // Plonky3's LogUp multiplicity bound `Σ weight · height < p`, checked by
-    // the prover (panic) and the verifier: fail here, at build time.
-    let total_weight = air.total_count_weight();
-    assert!(
-        u128::from(total_weight) * height as u128 <= u128::from(S::F::ORDER_U64 - 1),
-        "LogUp multiplicity bound: total count weight {total_weight} × height {height} \
-         reaches the field order"
-    );
+    check_weight_bound(&air);
     Circuit {
         air,
         hash: plan.map(|p| p.air),
         program,
-        cells,
+        cells: placed.cells,
         lanes,
         gate_rows,
         hash_rows,

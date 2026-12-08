@@ -77,16 +77,32 @@ pub fn suite_config<S: ProofHashSuite>() -> S::Config {
     S::proof_config()
 }
 
+/// Seals the methods of [`CircuitConfig`]: they take a [`sealed::Token`],
+/// which only this crate can construct, so no caller outside it can reach
+/// Plonky3's prover or verifier around [`Circuit`]'s checks (the proof
+/// shape before the verifier: Review Focus 5).
+mod sealed {
+    /// The token of [`super::CircuitConfig`]'s methods; constructed in this
+    /// crate only.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Token(pub(super) ());
+}
+
+use sealed::Token;
+
 /// The configurations a circuit of suite `S` is proven and verified under:
 /// every Plonky3 configuration over `S`'s field that the batch prover and
 /// verifier accept. Implemented for all of them (blanket implementation, the
 /// one place the backend's bounds are written); its methods are the
-/// backend calls of [`Circuit`]'s proving API, not an API of their own.
+/// backend calls of [`Circuit`]'s proving API, sealed (a token only this
+/// crate constructs): callers go through [`Circuit`], which checks the
+/// proof's shape before Plonky3's verifier runs.
 pub trait CircuitConfig<S: AirSuite>: StarkGenericConfig + Sync + Sized {
     /// Plonky3's prover data of `air` at `degree_bits`.
     #[doc(hidden)]
     fn setup_air(
         &self,
+        token: Token,
         air: &StatementAir<S>,
         degree_bits: usize,
     ) -> Result<ProverData<Self>, String>;
@@ -95,6 +111,7 @@ pub trait CircuitConfig<S: AirSuite>: StarkGenericConfig + Sync + Sized {
     #[doc(hidden)]
     fn prove_air(
         &self,
+        token: Token,
         air: &StatementAir<S>,
         trace: &RowMajorMatrix<S::F>,
         publics: &[S::F],
@@ -105,6 +122,7 @@ pub trait CircuitConfig<S: AirSuite>: StarkGenericConfig + Sync + Sized {
     #[doc(hidden)]
     fn verify_air(
         &self,
+        token: Token,
         air: &StatementAir<S>,
         proof: &Proof<Self>,
         publics: &[S::F],
@@ -128,6 +146,7 @@ where
 {
     fn setup_air(
         &self,
+        _: Token,
         air: &StatementAir<S>,
         degree_bits: usize,
     ) -> Result<ProverData<Self>, String> {
@@ -137,6 +156,7 @@ where
 
     fn prove_air(
         &self,
+        _: Token,
         air: &StatementAir<S>,
         trace: &RowMajorMatrix<S::F>,
         publics: &[S::F],
@@ -152,6 +172,7 @@ where
 
     fn verify_air(
         &self,
+        _: Token,
         air: &StatementAir<S>,
         proof: &Proof<Self>,
         publics: &[S::F],
@@ -184,7 +205,7 @@ impl<S: AirSuite> Circuit<S> {
     /// [`Self::verify_with`]).
     pub fn setup<SC: CircuitConfig<S>>(&self, config: &SC) -> Result<ProverData<SC>, ProveError> {
         config
-            .setup_air(self.air(), self.degree_bits(config))
+            .setup_air(Token(()), self.air(), self.degree_bits(config))
             .map_err(ProveError::Backend)
     }
 
@@ -226,7 +247,7 @@ impl<S: AirSuite> Circuit<S> {
         trace: &Trace<S::F>,
     ) -> Result<Proof<SC>, ProveError> {
         config
-            .prove_air(self.air(), &trace.main, publics, data)
+            .prove_air(Token(()), self.air(), &trace.main, publics, data)
             .map_err(ProveError::Backend)
     }
 
@@ -270,7 +291,7 @@ impl<S: AirSuite> Circuit<S> {
         proof: &Proof<SC>,
     ) -> Result<(), VerifyError> {
         config
-            .verify_air(self.air(), proof, publics, key)
+            .verify_air(Token(()), self.air(), proof, publics, key)
             .map_err(VerifyError::Rejected)
     }
 
