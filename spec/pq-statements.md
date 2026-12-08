@@ -303,8 +303,9 @@ and a zero rate, with an empty input queue and an empty output queue.
 *Note (non-normative).* Sampling and proof of work follow Plonky3's conventions
 (`challenger/src/duplex_challenger.rs:282-288` for the bit sample,
 `challenger/src/grinding_challenger.rs:76-82` for `check_witness`) with this duplex and
-`P`; at `g = 0` the challenger's `check_witness` accepts only `w = 0`, and Plonky3's
-verifier calls it at every site whatever `g`
+`P`, except at `g = 0`: Plonky3's default `check_witness` accepts any witness there
+(`challenger/src/grinding_challenger.rs:77-79`), so the prover's challenger overrides
+it to accept only `w = 0`. Plonky3's verifier calls it at every site whatever `g`
 (`challenger/src/fs/state/verifier.rs:355-382`). Plonky3's own `DuplexChallenger`
 differs (rate first, absorbed count added to a capacity lane, outputs read last lane
 first) and is excluded above.
@@ -320,8 +321,8 @@ in the seed they absorb (§2.6 O6).
 
 **RNG hedge (`PROOF_RNG_V1`).** A proof attempt draws all its randomness (the salts of
 the hiding Merkle trees, the trace randomization, the random codewords, the quotient
-masks, the randomizer polynomial) from a *hedge stream*: the RNG-hedge sponge above,
-over the input
+masks, the randomizer polynomial) from, or keyed by, a *hedge stream*: the RNG-hedge
+sponge above, over the input
 
 `binding ‖ [a] ‖ public values ‖ witness ‖ bytes_to_elems(e)`,
 
@@ -349,43 +350,86 @@ is in the capacity, so distinct inputs are distinct sponge inputs.
 The stream: after the last absorbing permutation, it yields lanes `D, …, W−2` in order
 (the first `D` elements are the hedge digest `σ = state[D..2D]`); when they are used
 up, lane `W − 1` is set to `1`, `P` is applied with the rest of the state kept (a
-squeeze), and it yields lanes `D, …, W−2` again. Randomness is read from it as field
-elements, with no rejection: a base element is the next stream element, an extension
-element `k` successive ones (Plonky3's basis order), a salt `SALT_ELEMS` successive
-ones, in the order the prover draws them. Plonky3 draws through the `rand` interface;
-the generator implements it so that Plonky3's field sampling returns stream elements
-unchanged: on Goldilocks, `next_u64` returns `[u]` for the next stream element `u`
-(always `< p`, so Plonky3's rejection loop, `goldilocks/src/goldilocks.rs:281-291`,
-accepts it first time) and `next_u32` its low 32 bits; on KoalaBear, `next_u32` returns
-`2 · [u]` (Plonky3 samples `next_u32 >> 1`, `monty-31/src/monty_31.rs:154-165`) and
-`next_u64` two such words, the first in the low half; `fill_bytes` writes successive
-words (`next_u64` on Goldilocks, `next_u32` on KoalaBear) in little-endian order,
-truncating the last. A generator seeded with 32 bytes `s` (`SeedableRng`, Plonky3 forks
-the hiding MMCS's generator this way, `merkle-tree/src/hiding_mmcs.rs:103`) is the hedge
-stream of the input `bytes_to_elems(s)` alone.
+squeeze), and it yields lanes `D, …, W−2` again. A *generator* is such a stream read
+through Plonky3's `rand` interface, so that each field element Plonky3 samples from it
+is the next stream element (no rejection), an extension element `k` successive ones
+(Plonky3's basis order) and a salt `SALT_ELEMS` successive ones:
 
-*Note (non-normative): where Plonky3 does not take stream elements.* At the revision of
-§1.1, the hiding PCS forks a `StdRng` (ChaCha12) from the generator with
-`StdRng::from_rng`, i.e. 32 bytes of the stream, for the trace randomization and the
-random codewords of each committed batch (`fri/src/hiding_pcs.rs:263-275`) and for the
-quotient chunks' random columns and masks (`fri/src/hiding_pcs.rs:538-551`). Those
-values are ChaCha12 output keyed by stream bytes (min-entropy `4 · log2 p ≈ 256` bits on
-Goldilocks, `8 · log2 p ≈ 247.9` on KoalaBear), so their hiding also assumes ChaCha12 is
-a pseudorandom generator; removing it needs a change to Plonky3. The salts
-(`merkle-tree/src/hiding_mmcs.rs:172-179`) and the randomizer polynomial's values
-(`fri/src/hiding_pcs.rs:766-773`) are stream elements.
+- Goldilocks: `next_u64` returns `[u]` for the next stream element `u`. Plonky3 samples
+  `Goldilocks::new(next_u64)` after a rejection test `next_u64 < p`
+  (`goldilocks/src/goldilocks.rs:281-291`); `[u] < p` passes it first time and
+  `Goldilocks::new` holds the value as is, so the element is `u`. `next_u32` returns the
+  low 32 bits of `[u]`.
+- KoalaBear: `next_u32` returns `2 · [u · 2^32 mod p]`. Plonky3 samples
+  `MontyField31::new_monty(next_u32 >> 1)` after a rejection test `< p`
+  (`monty-31/src/monty_31.rs:154-165`), i.e. reads the 31 bits as a Montgomery form
+  (`MONTY_BITS = 32`), whose value is `[u · 2^32 mod p] · 2^{-32} = u`. `next_u64` is
+  two such words, the first in the low half.
+- `fill_bytes` writes successive words (`next_u64` on Goldilocks, `next_u32` on
+  KoalaBear) in little-endian order, truncating the last.
+- A generator seeded with 32 bytes `s` (`SeedableRng::from_seed`; `from_rng(g)` seeds
+  it with 32 bytes of `g`'s `fill_bytes`) is the hedge stream of the input
+  `bytes_to_elems(s)` alone (a `len` of 5 or 11, which no root input has).
+
+*Generators of an attempt (normative).* Each attempt builds a fresh proving
+configuration and its generators, in this order:
+
+1. the *root*: the hedge stream of the input above; it is used only for the two forks
+   below;
+2. the hiding MMCS's generator: `from_rng(root)`, passed to `MerkleTreeHidingMmcs::new`
+   (`merkle-tree/src/hiding_mmcs.rs:72-82`); it draws the salts of every Merkle tree of
+   the attempt's main, quotient and randomizer commitments
+   (`merkle-tree/src/hiding_mmcs.rs:172-179`);
+3. the FRI MMCS: a clone of that hiding MMCS (wrapped as the extension MMCS), whose
+   generator Plonky3 forks from the hiding MMCS's with `from_rng` when cloning
+   (`merkle-tree/src/hiding_mmcs.rs:99-106`), before any commitment; it draws the salts
+   of the FRI layers;
+4. the PCS's generator: `from_rng(root)`, passed to `HidingFriPcs::new`
+   (`fri/src/hiding_pcs.rs:149-164`); it draws the ChaCha12 keys below and the
+   randomizer polynomial's values (`fri/src/hiding_pcs.rs:766-773`).
+
+No other clone of the MMCS, the FRI MMCS or the PCS is made while proving (each would
+fork a further child at `merkle-tree/src/hiding_mmcs.rs:99-106` or
+`fri/src/hiding_pcs.rs:131-137` and must then be added to this list). Every generator is
+thus its own hedge stream (the root's `len` differs from the children's, and the
+children's 32-byte seeds are distinct except with probability `≈ 2^{-247}`), and every
+stream element is used once, either as a fork seed or a ChaCha12 key or as one random
+value: an opened salt reveals salts only, never a seed, a ChaCha12 key or the root. The
+verifying key's preprocessed commitment is not part of an attempt: it is built once with
+public salts (plan 2c handover item 1, R2), which hide nothing.
+
+**ChaCha12 in the hiding PCS (accepted, project ruling R5 of plan 2c; normative).**
+Prover A runs Plonky3 unpatched, and at the revision of §1.1 its hiding PCS forks a
+`StdRng` (ChaCha12) from the PCS's generator with `StdRng::from_rng`, i.e. keyed by 32
+bytes of that generator's stream (min-entropy `4 · log2 p ≈ 256` bits on Goldilocks,
+`8 · log2 p ≈ 247.9` on KoalaBear), once per call:
+
+- ChaCha12 output: the trace randomization rows and the random codewords of each
+  committed batch (`fri/src/hiding_pcs.rs:263-275`), and the quotient chunks' random
+  columns and their masks `t_i` (`fri/src/hiding_pcs.rs:538-551`);
+- straight from generator streams: the salts of every Merkle tree (the MMCS and FRI
+  MMCS generators) and the randomizer polynomial's values (the PCS's generator).
+
+Prover A's zero knowledge is therefore statistical up to ChaCha12's advantage as a
+pseudorandom generator: the zero-knowledge proof (plan 2d) owes one PRG term per
+ChaCha12 key of a proof, on top of the statistical terms (D4, Z1, Z4). A prover that
+draws these values from a generator stream directly (prover B, plan 3) has no such
+term.
 
 Properties. The binding and the counter make the streams of two attempts, and of two
 proofs of different statements, configurations or byte inputs, distinct even when `e`
 repeats or is constant, so no mask or salt is reused across two transcripts and the
 retry loop gets fresh randomness on each attempt. With `e` uniform the stream is
 uniform (`P` ideal); with `e` predictable it stays unpredictable to anyone without the
-witness. Identical inputs (the same statement, witness, attempt and `e`) give the same
-proof, which reveals nothing more than one proof. `e` and the hedge's state are never
-absorbed by the transcript or a Merkle tree; stream elements enter the proof only as
-the random values they are drawn for (salts, masks). The hedge's permutation inputs
-are apart from the transcript's and the trees' by its tag (first blocks), lane `W − 1`
-(nodes) and the IV-hit term (below). No other hash uses the tag.
+witness. Each proof has one AIR instance, so Plonky3 draws from each generator in a
+fixed order (with several instances, the quotient forks at
+`fri/src/hiding_pcs.rs:533-538` would follow the thread schedule); hence identical
+inputs (the same statement, witness, attempt and `e`) give the same proof, which
+reveals nothing more than one proof. `e` and the generators' states are never absorbed
+by the transcript or a Merkle tree; generator outputs enter the proof only as the random
+values they are drawn for (salts, masks). The hedge's permutation inputs are apart from
+the transcript's and the trees' by its tag (first blocks), lane `W − 1` (nodes) and the
+IV-hit term (below). No other hash uses the tag.
 
 Disjoint by construction, for every block and every node:
 
@@ -961,10 +1005,10 @@ followed by the elements.
 *Circuit digest serialization (normative).* A list of elements, every integer (all
 `< p`) as one element and every field element as itself, in this order:
 
-1. the shape: `[log2 h, w_main, w_prep, n_pub, n_per, n_pin]`: the AIR's trace height
-   `h` (before any zero-knowledge randomization), the main, preprocessed and periodic
-   widths, the number of public values and the
-   number of input ports of the hash part (`0` without a hash part);
+1. the shape: `[log2 h, w_main, w_prep, n_pub, n_per, n_pin]`: in this order, `log2`
+   of the AIR's trace height `h` (before any zero-knowledge randomization), the main
+   width, the preprocessed width, the number of public values, the number of periodic
+   columns, and the number of input ports of the hash part (`0` without a hash part);
 2. the periodic columns, in column order: for each, its length (its period), then its
    values in row order (the round constants and selectors, the port selectors);
 3. the row-0 tuples of the wire bus, in order: their number, then for each
@@ -1020,21 +1064,21 @@ observes its seed into that state rather than resetting it
    which has no proof of work. The FRI layer later observes its own seeds
    (`"p3-fri-pcs"`, `"p3-fri"`) and parameters when it is reached, after `ζ`.
 
-**Keccak-256 in Plonky3's seed (accepted exception, normative).** At the revision of
-§1.1, Plonky3 computes the 32-byte pattern fingerprint of item 6 with Keccak-256 in
-every prove and every verify, and its seeds (item 6 and the FRI layer's) carry such a
-fingerprint. Apart from the hiding PCS's ChaCha12 generator (§1.5, RNG hedge), this is
-the only primitive other than the suite permutation in proving and verifying, and it is
-accepted, not patched, as a constant of the protocol's shape: its input is the static
-interaction pattern, a function of the statement, the suite and the configuration, never
-of a witness, a public value or a prover message. No security property relies on Keccak.
-Fiat–Shamir runs only `P`, over the seed's bytes as over every other input, so soundness
-and zero knowledge take the 32 bytes as given constants. Binding does not rest on the
-fingerprint: the statement ID, the suite, the configuration and the circuit digest
-(items 1–4) are absorbed before it and determine the pattern, so a Keccak collision or
-preimage cannot make two different statements, suites or configurations share a
-transcript. Domain separation from statement hashing (§1.5) is a property of the inputs
-of `P` and does not involve Keccak.
+**Keccak-256 in Plonky3's seed (accepted, project ruling R3 of plan 2c; normative).** At
+the revision of §1.1, Plonky3 computes the 32-byte pattern fingerprint of item 6 with
+Keccak-256 in every prove and every verify, and its seeds (item 6 and the FRI layer's)
+carry such a fingerprint. Apart from the hiding PCS's ChaCha12 (§1.5, plan 2c ruling
+R5), this is the only primitive other than the suite permutation in proving and
+verifying, and it is accepted, not patched, as a constant of the protocol's shape: its
+input is the static interaction pattern, a function of the statement, the suite and the
+configuration, never of a witness, a public value or a prover message. No security
+property relies on Keccak. Fiat–Shamir runs only `P`, over the seed's bytes as over
+every other input, so soundness and zero knowledge take the 32 bytes as given constants.
+Binding does not rest on the fingerprint: the statement ID, the suite, the configuration
+and the circuit digest (items 1–4) are absorbed before it and determine the pattern, so
+a Keccak collision or preimage cannot make two different statements, suites or
+configurations share a transcript. Domain separation from statement hashing (§1.5) is a
+property of the inputs of `P` and does not involve Keccak.
 
 The Fiat–Shamir-compiled proof system must be simulation-extractable, at least
 simulation-sound with `msg` part of the statement (plan 2 prover, plan 3 prover).
