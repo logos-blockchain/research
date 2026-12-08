@@ -1,5 +1,5 @@
 //! The statement circuits of spec §6–§8, written against the builder and the
-//! gadgets: ZKTransfer ([`transfer`]); the public-value and witness encodings
+//! gadgets: ZKTransfer ([`transfer`]), PoL ([`pol`]); the public-value and witness encodings
 //! of each ([`encoding`]).
 //!
 //! The public values of a proof are, in this order (spec §2.6 O6, plan 2b
@@ -10,4 +10,5 @@
 //! length).
 
 pub mod encoding;
+pub mod pol;
 pub mod transfer;

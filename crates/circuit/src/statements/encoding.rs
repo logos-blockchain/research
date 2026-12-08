@@ -4,13 +4,17 @@
 //! Public values (spec §2.5, §2.6 O6): the statement's public inputs, then
 //! its outputs, each in its §2.5 encoding — flags one element each, digests
 //! `D` elements, 64-bit integers their limbs (§2.1), `excess_value` its
-//! `K` limbs (3 × 32 / 5 × 16 bits), `msg` `bytes_to_elems` of its 32
-//! bytes (5 / 11 elements, bound by the transcript only).
+//! `K` limbs (3 × 32 / 5 × 16 bits), the lottery constants `t0`, `t1`
+//! their `⌈log2(VRF_order) / b⌉` limbs (6 × 32 / 10 × 16 bits), `msg`
+//! `bytes_to_elems` of its 32 bytes (5 / 11 elements, bound by the
+//! transcript only).
 
 use std::ops::Range;
 
+use num_bigint::BigUint;
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
-use pq_primitives::{Limbs, Suite, bytes_to_elems, limb_layout};
+use pq_primitives::{Limbs, Suite, bytes_to_elems, limb_layout, vrf_order};
+use pq_statements::pol::{DEPTH as POL_DEPTH, PolOutputs, PolPublic, PolWitness};
 use pq_statements::transfer::{
     DEPTH, MAX_INPUTS, MAX_OUTPUTS, TransferOutputs, TransferPublic, TransferWitness,
 };
@@ -41,6 +45,10 @@ pub enum PublicEncodingError {
     /// `excess_value ≥ 2^{bK}`: it does not fit its `K` limbs (a ZKTransfer
     /// excess is at most `4·(2^64 − 1) < 2^66`).
     ExcessOutOfRange(u128),
+    /// A lottery constant (`field`: `t0`, `t1`) `≥ 2^bits`, `bits` the
+    /// capacity of its limbs (192 / 160): it has no encoding. A constant in
+    /// `[VRF_order, 2^bits)` has one; the circuit rejects it (P0).
+    ConstantOutOfRange { field: &'static str, bits: usize },
 }
 
 impl std::fmt::Display for PublicEncodingError {
@@ -53,6 +61,9 @@ impl std::fmt::Display for PublicEncodingError {
                 got,
             } => write!(f, "{field} {index}: {got} elements, expected {expected}"),
             Self::ExcessOutOfRange(e) => write!(f, "excess_value {e} has no encoding"),
+            Self::ConstantOutOfRange { field, bits } => {
+                write!(f, "{field} ≥ 2^{bits} has no encoding")
+            }
         }
     }
 }
@@ -70,6 +81,38 @@ pub fn excess_limbs<F: PrimeField64>(excess: u128) -> Result<Vec<F>, PublicEncod
     let mask = (1u128 << bits) - 1;
     Ok((0..k)
         .map(|i| F::from_u64(((excess >> (bits * i)) & mask) as u64))
+        .collect())
+}
+
+/// The limb count of a lottery constant (spec §2.5: `t0`, `t1`, `pol_t0`,
+/// `pol_t1`, `pow_blend_difficulty`): `⌈log2(VRF_order) / b⌉`, 6 on
+/// Goldilocks (`⌈192.0 / 32⌉`), 10 on KoalaBear (`⌈154.94 / 16⌉`).
+pub fn vrf_limb_count<S: Suite>() -> usize {
+    let (_, bits) = limb_layout::<S::F>();
+    (vrf_order::<S>().bits() as usize).div_ceil(bits as usize)
+}
+
+/// A lottery constant in its [`vrf_limb_count`] little-endian `b`-bit limbs
+/// (spec §2.5), or [`PublicEncodingError::ConstantOutOfRange`] if it does
+/// not fit them. `field` names it in the error.
+pub fn vrf_limbs<S: Suite>(
+    field: &'static str,
+    x: &BigUint,
+) -> Result<Vec<S::F>, PublicEncodingError> {
+    let (_, bits) = limb_layout::<S::F>();
+    let (bits, k) = (bits as usize, vrf_limb_count::<S>());
+    if x.bits() as usize > bits * k {
+        return Err(PublicEncodingError::ConstantOutOfRange {
+            field,
+            bits: bits * k,
+        });
+    }
+    let mask = (BigUint::from(1u8) << bits) - 1u8;
+    Ok((0..k)
+        .map(|i| {
+            let limb = u64::try_from((x >> (bits * i)) & &mask).expect("a b-bit limb");
+            S::F::from_u64(limb)
+        })
         .collect())
 }
 
@@ -224,4 +267,172 @@ fn digest<'a, S: Suite>(name: &str, d: &'a [S::F]) -> &'a [S::F] {
 fn secret<'a, S: Suite>(name: &str, s: &'a [S::F]) -> &'a [S::F] {
     assert_eq!(s.len(), S::SECRET_LEN, "{name}: SECRET_LEN elements");
     s
+}
+
+/// The positions of the PoL public values (spec §7.1 then §7.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolPublicLayout {
+    /// `slot`: `L` limbs.
+    pub slot: Range<usize>,
+    /// `epoch_nonce`: a digest.
+    pub epoch_nonce: Range<usize>,
+    /// `t0`: [`vrf_limb_count`] limbs.
+    pub t0: Range<usize>,
+    /// `t1` (`t1_pub`): [`vrf_limb_count`] limbs.
+    pub t1: Range<usize>,
+    /// `eligible_aged`: a digest.
+    pub eligible_aged: Range<usize>,
+    /// `eligible_latest`: a digest.
+    pub eligible_latest: Range<usize>,
+    /// `msg`: 5 / 11 elements, in no constraint.
+    pub msg: Range<usize>,
+    /// `reward_value`: `L` limbs.
+    pub reward_value: Range<usize>,
+    /// Output `entropy_contribution`: a digest.
+    pub entropy_contribution: Range<usize>,
+    /// Output `reward_commitment`: a digest.
+    pub reward_commitment: Range<usize>,
+    /// The public value count.
+    pub len: usize,
+}
+
+/// The PoL public-value layout of `S`: 41 values on Goldilocks, 84 on
+/// KoalaBear.
+pub fn pol_public_layout<S: Suite>() -> PolPublicLayout {
+    let d = S::DIGEST_LEN;
+    let (l, _) = limb_layout::<S::F>();
+    let k = vrf_limb_count::<S>();
+    let mut at = 0;
+    let mut take = |n: usize| {
+        at += n;
+        at - n..at
+    };
+    let slot = take(l);
+    let epoch_nonce = take(d);
+    let t0 = take(k);
+    let t1 = take(k);
+    let eligible_aged = take(d);
+    let eligible_latest = take(d);
+    let msg = take(msg_elem_count::<S::F>());
+    let reward_value = take(l);
+    let entropy_contribution = take(d);
+    let reward_commitment = take(d);
+    PolPublicLayout {
+        slot,
+        epoch_nonce,
+        t0,
+        t1,
+        eligible_aged,
+        eligible_latest,
+        msg,
+        reward_value,
+        entropy_contribution,
+        reward_commitment,
+        len: at,
+    }
+}
+
+/// The digests of the PoL public inputs, checked: `epoch_nonce`,
+/// `eligible_aged`, `eligible_latest` of `DIGEST_LEN` elements each.
+pub(crate) fn check_pol_public_digests<S: Suite>(
+    p: &PolPublic<S::F>,
+) -> Result<(), PublicEncodingError> {
+    checked_digest::<S>("epoch_nonce", 0, &p.epoch_nonce.0)?;
+    checked_digest::<S>("eligible_aged", 0, &p.eligible_aged.0)?;
+    checked_digest::<S>("eligible_latest", 0, &p.eligible_latest.0)?;
+    Ok(())
+}
+
+/// The PoL public values (spec §2.6 O6): the public inputs of §7.1 —
+/// `slot` (`L` limbs), `epoch_nonce`, `t0`, `t1` ([`vrf_limb_count`] limbs
+/// each), `eligible_aged`, `eligible_latest`, `msg`, `reward_value` (`L`
+/// limbs) — then the outputs of §7.3 — `entropy_contribution`,
+/// `reward_commitment` — in the encodings of §2.5 ([`pol_public_layout`]).
+///
+/// Malformed input is an `Err`, never a panic: a digest of other than
+/// `DIGEST_LEN` elements ([`PublicEncodingError::DigestLength`]), or a
+/// lottery constant with no encoding
+/// ([`PublicEncodingError::ConstantOutOfRange`]).
+pub fn pol_public_values<S: Suite>(
+    p: &PolPublic<S::F>,
+    o: &PolOutputs<S::F>,
+) -> Result<Vec<S::F>, PublicEncodingError> {
+    let mut v = Vec::with_capacity(pol_public_layout::<S>().len);
+    v.extend(Limbs::<S::F>::from_u64(p.slot).0);
+    v.extend(checked_digest::<S>("epoch_nonce", 0, &p.epoch_nonce.0)?);
+    v.extend(vrf_limbs::<S>("t0", &p.t0)?);
+    v.extend(vrf_limbs::<S>("t1", &p.t1)?);
+    v.extend(checked_digest::<S>("eligible_aged", 0, &p.eligible_aged.0)?);
+    v.extend(checked_digest::<S>(
+        "eligible_latest",
+        0,
+        &p.eligible_latest.0,
+    )?);
+    v.extend(msg_elems::<S::F>(&p.msg));
+    v.extend(Limbs::<S::F>::from_u64(p.reward_value).0);
+    v.extend(checked_digest::<S>(
+        "entropy_contribution",
+        0,
+        &o.entropy_contribution.0,
+    )?);
+    v.extend(checked_digest::<S>(
+        "reward_commitment",
+        0,
+        &o.reward_commitment.0,
+    )?);
+    Ok(v)
+}
+
+/// The PoL witness values, in the order of spec §7.2: `nf_key`,
+/// `staking_sk` (`SE` each), `value` (`L` limbs), `nonce`, `set_selectors`
+/// (40 bits), `cm_aged_path` (40 nodes, then 40 selectors),
+/// `nf_root_aged`, `set_aged_path` (40 nodes), `low_nf`, `next_nf`,
+/// `low_leaf_path` (40 nodes, then 40 selectors), `cm_root_latest`,
+/// `set_latest_path` (40 nodes), `reward_public_key`, `reward_randomness`
+/// (`SE`). Nodes from the leaf level up.
+///
+/// # Panics
+///
+/// On a witness of another shape (spec §7.2: it is not a witness of the
+/// statement): secrets of other than `SECRET_LEN` elements, digests of
+/// other than `DIGEST_LEN`, paths of other than 40 levels.
+pub fn pol_witness<S: Suite>(w: &PolWitness<S::F>) -> Vec<S::F> {
+    let bit = |s: &bool| S::F::from_bool(*s);
+    let nodes = |v: &mut Vec<S::F>, name: &str, nodes: &[pq_primitives::Digest<S::F>]| {
+        assert_eq!(
+            nodes.len(),
+            POL_DEPTH,
+            "pol_witness: {name} of {POL_DEPTH} levels"
+        );
+        for node in nodes {
+            v.extend(digest::<S>(name, &node.0));
+        }
+    };
+    let selectors = |name: &str, s: &[bool]| {
+        assert_eq!(
+            s.len(),
+            POL_DEPTH,
+            "pol_witness: {name} of {POL_DEPTH} levels"
+        );
+        s.iter().map(bit).collect::<Vec<_>>()
+    };
+    let mut v = Vec::new();
+    v.extend(secret::<S>("nf_key", &w.nf_key));
+    v.extend(secret::<S>("staking_sk", &w.staking_sk));
+    v.extend(Limbs::<S::F>::from_u64(w.value).0);
+    v.extend(digest::<S>("nonce", &w.nonce.0));
+    v.extend(selectors("set_selectors", &w.set_selectors));
+    nodes(&mut v, "cm_aged_path", &w.cm_aged_path.nodes);
+    v.extend(selectors("cm_aged_path", &w.cm_aged_path.selectors));
+    v.extend(digest::<S>("nf_root_aged", &w.nf_root_aged.0));
+    nodes(&mut v, "set_aged_path", &w.set_aged_path);
+    v.extend(digest::<S>("low_nf", &w.low_leaf_nf.0));
+    v.extend(digest::<S>("next_nf", &w.low_leaf_next_nf.0));
+    nodes(&mut v, "low_leaf_path", &w.low_leaf_path.nodes);
+    v.extend(selectors("low_leaf_path", &w.low_leaf_path.selectors));
+    v.extend(digest::<S>("cm_root_latest", &w.cm_root_latest.0));
+    nodes(&mut v, "set_latest_path", &w.set_latest_path);
+    v.extend(digest::<S>("reward_public_key", &w.reward_public_key.0));
+    v.extend(secret::<S>("reward_randomness", &w.reward_randomness));
+    v
 }

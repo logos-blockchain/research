@@ -15,7 +15,7 @@
 //! - multi-limb integers (O3): [`BigLimbs`], [`from_encoding`],
 //!   [`constant_big`], [`mul_add`], the no-wrap rule [`assert_no_wrap`].
 //! - the lottery (§2.4, O3, §4.2): [`threshold`], [`ticket_int`],
-//!   [`wins_bit`], [`assert_below_vrf_order`].
+//!   [`wins_bit`], [`assert_wins`], [`assert_below_vrf_order`].
 //! - digests: [`digest_eq_bit`], [`assert_digest_eq`],
 //!   [`digest_is_zero_bit`] (O5); the order of §2.3, per element
 //!   ([`digest_lt_bit`], [`digest_lt_bit_canonical`]) and one-hot
@@ -47,8 +47,8 @@ pub use digest::{
 };
 pub use limbs::{range_limbs, range_signed, split};
 pub use lottery::{
-    ThresholdWires, TicketWires, assert_below_vrf_order, threshold, threshold_wires, ticket_int,
-    ticket_int_wires, wins_bit,
+    ThresholdWires, TicketWires, assert_below_vrf_order, assert_wins, threshold, threshold_wires,
+    ticket_int, ticket_int_wires, wins_bit,
 };
 
 use p3_field::{PrimeCharacteristicRing, PrimeField64};

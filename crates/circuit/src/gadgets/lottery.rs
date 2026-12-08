@@ -8,7 +8,8 @@
 //!   `q < 2^128`;
 //! - [`ticket_int`]: `Σ_{i<k} [d_i]·p^i` in `m`-bit limbs (radix
 //!   conversion);
-//! - [`wins_bit`]: the bit `ticket_int < r`;
+//! - [`wins_bit`]: the bit `ticket_int < r`; [`assert_wins`]: the same
+//!   comparison, required (P2);
 //! - [`assert_below_vrf_order`]: a public constant `< V` (P0, Q0).
 
 use num_bigint::BigUint;
@@ -60,6 +61,20 @@ pub fn assert_below_vrf_order<S: AirSuite>(b: &mut CircuitBuilder<S>, x: &BigLim
 pub fn wins_bit<S: AirSuite>(b: &mut CircuitBuilder<S>, ticket: &BigLimbs, r: &BigLimbs) -> Wire {
     let (ticket, r) = common(b, ticket, r);
     lt_bit(b, &ticket.limbs, &r.limbs, ticket.m)
+}
+
+/// `ticket < r`, required (P2): [`assert_lt`], the strict borrow chain with
+/// the last borrow the constant 0 (§2.6 "borrow chain"). Returns the
+/// chain's wires (negative tests). Sound under the [`BigLimbs`] invariant on
+/// both operands; it cannot express a losing ticket, so it is for a
+/// required win only (PoQ's Q4 takes [`wins_bit`]).
+pub fn assert_wins<S: AirSuite>(
+    b: &mut CircuitBuilder<S>,
+    ticket: &BigLimbs,
+    r: &BigLimbs,
+) -> ChainWires {
+    let (ticket, r) = common(b, ticket, r);
+    assert_lt(b, &ticket.limbs, &r.limbs, ticket.m)
 }
 
 /// The internal wires of [`threshold`] (negative tests).
