@@ -40,3 +40,4 @@ shake = { version = "0.1.0", default-features = false }
 
 pq-air = { path = "crates/air" }
 pq-primitives = { path = "crates/primitives" }
+pq-statements = { path = "crates/statements" }

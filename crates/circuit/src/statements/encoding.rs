@@ -1,0 +1,180 @@
+//! The public values and witnesses of the statement circuits, as field
+//! element vectors in the order the circuits declare them.
+//!
+//! Public values (spec §2.5, §2.6 O6): the statement's public inputs, then
+//! its outputs, each in its §2.5 encoding — flags one element each, digests
+//! `D` elements, 64-bit integers their limbs (§2.1), `excess_value` its
+//! `K` limbs (3 × 32 / 5 × 16 bits), `msg` `bytes_to_elems` of its 32
+//! bytes (5 / 11 elements, bound by the transcript only).
+
+use std::ops::Range;
+
+use p3_field::{PrimeCharacteristicRing, PrimeField64};
+use pq_primitives::{Limbs, Suite, bytes_to_elems, limb_layout};
+use pq_statements::transfer::{
+    DEPTH, MAX_INPUTS, MAX_OUTPUTS, TransferOutputs, TransferPublic, TransferWitness,
+};
+
+/// The bytes of `msg` (spec §6.1).
+pub const MSG_BYTES: usize = 32;
+
+/// The limb count `K` of `excess_value` (spec §2.5): `excess_value ≤
+/// 4·(2^64 − 1) < 2^66` in `b`-bit limbs, `⌈66 / b⌉`: 3 on Goldilocks
+/// (`b = 32`), 5 on KoalaBear (`b = 16`).
+pub fn excess_limb_count<F: PrimeField64>() -> usize {
+    let (_, bits) = limb_layout::<F>();
+    66usize.div_ceil(bits as usize)
+}
+
+/// `excess_value` in its `K` little-endian `b`-bit limbs (spec §2.5).
+///
+/// # Panics
+///
+/// If `excess ≥ 2^{bK}` (it has no encoding; a ZKTransfer excess is below
+/// `2^66`).
+pub fn excess_limbs<F: PrimeField64>(excess: u128) -> Vec<F> {
+    let (_, bits) = limb_layout::<F>();
+    let (bits, k) = (bits as usize, excess_limb_count::<F>());
+    assert!(
+        bits * k >= 128 || excess >> (bits * k) == 0,
+        "excess_limbs: {excess} does not fit {k} limbs of {bits} bits"
+    );
+    let mask = (1u128 << bits) - 1;
+    (0..k)
+        .map(|i| F::from_u64(((excess >> (bits * i)) & mask) as u64))
+        .collect()
+}
+
+/// The elements of `msg` (spec §2.5): `bytes_to_elems` of its 32 bytes, 5
+/// (Goldilocks) or 11 (KoalaBear).
+pub fn msg_elems<F: PrimeField64>(msg: &[u8; MSG_BYTES]) -> Vec<F> {
+    bytes_to_elems(msg)
+}
+
+/// The element count of `msg`: 5 / 11.
+pub fn msg_elem_count<F: PrimeField64>() -> usize {
+    MSG_BYTES.div_ceil(if F::ORDER_U64 > 1 << 56 { 7 } else { 3 })
+}
+
+/// The positions of the ZKTransfer public values (spec §6.1 then §6.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferPublicLayout {
+    /// `inputs_active`: 4 flags.
+    pub inputs_active: Range<usize>,
+    /// `outputs_active`: 8 flags.
+    pub outputs_active: Range<usize>,
+    /// `tx_cm_root`: a digest.
+    pub tx_cm_root: Range<usize>,
+    /// `msg`: 5 / 11 elements, in no constraint.
+    pub msg: Range<usize>,
+    /// `N_0 … N_3`: a digest each.
+    pub nullifiers: Vec<Range<usize>>,
+    /// `C_0 … C_7`: a digest each.
+    pub commitments: Vec<Range<usize>>,
+    /// `excess_value`: `K` limbs.
+    pub excess: Range<usize>,
+    /// The public value count.
+    pub len: usize,
+}
+
+/// The ZKTransfer public-value layout of `S`: 72 values on Goldilocks, 145
+/// on KoalaBear.
+pub fn transfer_public_layout<S: Suite>() -> TransferPublicLayout {
+    let d = S::DIGEST_LEN;
+    let mut at = 0;
+    let mut take = |n: usize| {
+        at += n;
+        at - n..at
+    };
+    let inputs_active = take(MAX_INPUTS);
+    let outputs_active = take(MAX_OUTPUTS);
+    let tx_cm_root = take(d);
+    let msg = take(msg_elem_count::<S::F>());
+    let nullifiers = (0..MAX_INPUTS).map(|_| take(d)).collect();
+    let commitments = (0..MAX_OUTPUTS).map(|_| take(d)).collect();
+    let excess = take(excess_limb_count::<S::F>());
+    TransferPublicLayout {
+        inputs_active,
+        outputs_active,
+        tx_cm_root,
+        msg,
+        nullifiers,
+        commitments,
+        excess,
+        len: at,
+    }
+}
+
+/// The ZKTransfer public values (spec §2.6 O6): the public inputs of §6.1 —
+/// `inputs_active` (4 bits), `outputs_active` (8 bits), `tx_cm_root`, `msg`
+/// — then the outputs of §6.3 — `N_0 … N_3`, `C_0 … C_7`, `excess_value`
+/// — in the encodings of §2.5 ([`transfer_public_layout`]).
+///
+/// # Panics
+///
+/// If a digest does not have `DIGEST_LEN` elements, or `excess_value` has no
+/// encoding ([`excess_limbs`]).
+pub fn transfer_public_values<S: Suite>(
+    p: &TransferPublic<S::F>,
+    o: &TransferOutputs<S::F>,
+) -> Vec<S::F> {
+    let mut v = Vec::with_capacity(transfer_public_layout::<S>().len);
+    v.extend(p.inputs_active.iter().map(|&a| S::F::from_bool(a)));
+    v.extend(p.outputs_active.iter().map(|&b| S::F::from_bool(b)));
+    v.extend(digest::<S>("tx_cm_root", &p.tx_cm_root.0));
+    v.extend(msg_elems::<S::F>(&p.msg));
+    for n in &o.nullifiers {
+        v.extend(digest::<S>("nullifier", &n.0));
+    }
+    for c in &o.commitments {
+        v.extend(digest::<S>("commitment", &c.0));
+    }
+    v.extend(excess_limbs::<S::F>(o.excess_value));
+    v
+}
+
+/// The ZKTransfer witness values, in the order of spec §6.2: per input `i`,
+/// `spending_sk_i` (`SE`), `stake_pk_i`, `nonce_i` (`D` each), `value_i`
+/// (`L` limbs), the path's 40 nodes (`D` each, from the leaf level up) and
+/// its 40 selectors (one bit each); per output `j`, `pk'_j`, `stake_pk'_j`
+/// (`D` each), `value'_j` (`L` limbs); then `nonce_randomness` (`SE`).
+///
+/// # Panics
+///
+/// On a witness of another shape (spec §6.2: it is not a witness of the
+/// statement): secrets of other than `SECRET_LEN` elements, digests of
+/// other than `DIGEST_LEN`, paths of other than 40 levels.
+pub fn transfer_witness<S: Suite>(w: &TransferWitness<S::F>) -> Vec<S::F> {
+    let mut v = Vec::new();
+    for input in &w.inputs {
+        v.extend(secret::<S>("spending_sk", &input.spending_sk));
+        v.extend(digest::<S>("stake_pk", &input.stake_pk.0));
+        v.extend(digest::<S>("nonce", &input.nonce.0));
+        v.extend(Limbs::<S::F>::from_u64(input.value).0);
+        assert!(
+            input.path.nodes.len() == DEPTH && input.path.selectors.len() == DEPTH,
+            "transfer_witness: paths of {DEPTH} levels"
+        );
+        for node in &input.path.nodes {
+            v.extend(digest::<S>("path node", &node.0));
+        }
+        v.extend(input.path.selectors.iter().map(|&s| S::F::from_bool(s)));
+    }
+    for output in &w.outputs {
+        v.extend(digest::<S>("pk", &output.pk.0));
+        v.extend(digest::<S>("stake_pk", &output.stake_pk.0));
+        v.extend(Limbs::<S::F>::from_u64(output.value).0);
+    }
+    v.extend(secret::<S>("nonce_randomness", &w.nonce_randomness));
+    v
+}
+
+fn digest<'a, S: Suite>(name: &str, d: &'a [S::F]) -> &'a [S::F] {
+    assert_eq!(d.len(), S::DIGEST_LEN, "{name}: DIGEST_LEN elements");
+    d
+}
+
+fn secret<'a, S: Suite>(name: &str, s: &'a [S::F]) -> &'a [S::F] {
+    assert_eq!(s.len(), S::SECRET_LEN, "{name}: SECRET_LEN elements");
+    s
+}

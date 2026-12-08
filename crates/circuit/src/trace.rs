@@ -113,6 +113,22 @@ impl<S: AirSuite> Circuit<S> {
         self.trace_edited(publics, witness, &[], edit)
     }
 
+    /// [`Self::trace_with_overrides`] and [`Self::trace_with_hash_witness`]
+    /// together (negative tests only): a cheating prover that changes a hash
+    /// call's permutation witness and carries the call's new digest into
+    /// every later use, by overriding the digest wires with it.
+    #[cfg(feature = "test-config")]
+    #[doc(hidden)]
+    pub fn trace_with_overrides_and_hash_witness(
+        &self,
+        publics: &[S::F],
+        witness: &[S::F],
+        overrides: &[(Wire, S::F)],
+        edit: impl FnOnce(&mut PermWitness<S::F>),
+    ) -> Result<Trace<S::F>, WitnessError> {
+        self.trace_edited(publics, witness, overrides, edit)
+    }
+
     fn trace_edited(
         &self,
         publics: &[S::F],

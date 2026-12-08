@@ -20,6 +20,7 @@ pub mod gadgets;
 mod hash;
 mod layout;
 mod prove;
+pub mod statements;
 mod trace;
 
 pub use air::StatementAir;

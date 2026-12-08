@@ -670,10 +670,13 @@ dependencies = [
  "p3-merkle-tree",
  "p3-symmetric",
  "p3-uni-stark",
+ "postcard",
  "pq-air",
  "pq-circuit",
  "pq-primitives",
+ "pq-statements",
  "rand",
+ "serde",
 ]
 
 [[package]]
