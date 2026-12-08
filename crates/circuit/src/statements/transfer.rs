@@ -53,8 +53,8 @@ use pq_statements::transfer::{
 };
 
 use super::encoding::{
-    excess_limb_count, msg_elem_count, transfer_public_layout, transfer_public_values,
-    transfer_witness,
+    PublicEncodingError, checked_digest, excess_limb_count, msg_elem_count, transfer_public_layout,
+    transfer_public_values, transfer_witness,
 };
 use crate::gadgets::{
     DistinctWires, assert_distinct_when, assert_lin, from_i64, gate, range_limbs, range_signed,
@@ -458,22 +458,39 @@ pub fn transfer_circuit_wires<S: AirSuite>() -> TransferCircuit<S> {
 /// Why [`prove_transfer`] produced no proof.
 #[derive(Debug)]
 pub enum TransferProveError {
+    /// A public input has no encoding (`tx_cm_root` of another length).
+    Malformed(PublicEncodingError),
     /// The instance violates the statement (`check_transfer`).
     Statement(TransferViolation),
     /// The circuit's prover failed.
     Prove(ProveError),
 }
 
+/// Why [`verify_transfer`] rejected a proof.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TransferVerifyError {
+    /// A public input or output has no encoding (Review Focus 5: an `Err`,
+    /// never a panic).
+    Malformed(PublicEncodingError),
+    /// The circuit's verifier rejected the proof.
+    Verify(VerifyError),
+}
+
 /// A proof of the ZKTransfer statement for `public` and `witness`, with
 /// its outputs: the outputs are `check_transfer`'s, the public values
-/// [`transfer_public_values`], the witness [`transfer_witness`].
+/// [`transfer_public_values`], the witness [`transfer_witness`]. A witness
+/// of another shape panics (spec §6.2: it is not a witness of the
+/// statement).
 pub fn prove_transfer<S: AirSuite, SC: CircuitConfig<S>>(
     config: &SC,
     public: &TransferPublic<S::F>,
     witness: &TransferWitness<S::F>,
 ) -> Result<(Proof<SC>, TransferOutputs<S::F>), TransferProveError> {
+    checked_digest::<S>("tx_cm_root", 0, &public.tx_cm_root.0)
+        .map_err(TransferProveError::Malformed)?;
     let outputs = check_transfer::<S>(public, witness).map_err(TransferProveError::Statement)?;
-    let publics = transfer_public_values::<S>(public, &outputs);
+    let publics =
+        transfer_public_values::<S>(public, &outputs).map_err(TransferProveError::Malformed)?;
     let proof = transfer_circuit::<S>()
         .prove(config, &publics, &transfer_witness::<S>(witness))
         .map_err(TransferProveError::Prove)?;
@@ -481,12 +498,17 @@ pub fn prove_transfer<S: AirSuite, SC: CircuitConfig<S>>(
 }
 
 /// Verifies a ZKTransfer proof of `public` with the outputs `outputs`.
+/// Malformed input — a digest of another length, an `excess_value` with no
+/// encoding — is an `Err`, never a panic.
 pub fn verify_transfer<S: AirSuite, SC: CircuitConfig<S>>(
     config: &SC,
     public: &TransferPublic<S::F>,
     outputs: &TransferOutputs<S::F>,
     proof: &Proof<SC>,
-) -> Result<(), VerifyError> {
-    let publics = transfer_public_values::<S>(public, outputs);
-    transfer_circuit::<S>().verify(config, &publics, proof)
+) -> Result<(), TransferVerifyError> {
+    let publics =
+        transfer_public_values::<S>(public, outputs).map_err(TransferVerifyError::Malformed)?;
+    transfer_circuit::<S>()
+        .verify(config, &publics, proof)
+        .map_err(TransferVerifyError::Verify)
 }

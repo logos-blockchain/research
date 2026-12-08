@@ -39,12 +39,12 @@ use p3_air::BaseAir;
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use pq_air::{AirSuite, PermutationAir};
 use pq_circuit::statements::encoding::{
-    excess_limb_count, excess_limbs, transfer_public_layout, transfer_public_values,
-    transfer_witness,
+    PublicEncodingError, excess_limb_count, excess_limbs, transfer_public_layout,
+    transfer_public_values, transfer_witness,
 };
 use pq_circuit::statements::transfer::{
-    TransferCircuit, assert_active_nullifiers_distinct, prove_transfer, transfer_circuit_wires,
-    verify_transfer,
+    TransferCircuit, TransferProveError, TransferVerifyError, assert_active_nullifiers_distinct,
+    prove_transfer, transfer_circuit_wires, verify_transfer,
 };
 use pq_circuit::{
     CheckError, Circuit, CircuitBuilder, CircuitConfig, Proof, Trace, VerifyError, Wire,
@@ -65,6 +65,9 @@ use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 
 type Instance<F> = (TransferPublic<F>, TransferWitness<F>);
+
+/// A malformed `(public, outputs)` pair and its encoding error.
+type Malformed<F> = (TransferPublic<F>, TransferOutputs<F>, PublicEncodingError);
 
 fn order<S: AirSuite>() -> u64 {
     S::F::ORDER_U64
@@ -130,7 +133,7 @@ fn outputs_unchecked<S: AirSuite>(
 fn honest_io<S: AirSuite>(p: &TransferPublic<S::F>, w: &TransferWitness<S::F>) -> [Vec<S::F>; 2] {
     let outputs = check_transfer::<S>(p, w).expect("an honest instance");
     [
-        transfer_public_values::<S>(p, &outputs),
+        transfer_public_values::<S>(p, &outputs).expect("encodable"),
         transfer_witness::<S>(w),
     ]
 }
@@ -183,7 +186,7 @@ fn vectors_check<S: AirSuite>() {
         "the vector's outputs are check_transfer's"
     );
     let t = transfer_circuit_wires::<S>();
-    let publics = transfer_public_values::<S>(&case.public, &outputs);
+    let publics = transfer_public_values::<S>(&case.public, &outputs).expect("encodable");
     let witness = transfer_witness::<S>(&case.witness);
     let trace = t.circuit.trace(&publics, &witness).expect("trace");
     assert_eq!(t.circuit.check(&trace, &publics), Ok(()));
@@ -208,7 +211,10 @@ fn vectors_check<S: AirSuite>() {
         assert_eq!(cm, outputs.commitments[j].0, "C_{j}");
     }
     let excess: Vec<S::F> = t.wires.excess.iter().map(|&w| publics[w.index()]).collect();
-    assert_eq!(excess, excess_limbs::<S::F>(outputs.excess_value));
+    assert_eq!(
+        excess,
+        excess_limbs::<S::F>(outputs.excess_value).expect("encodable")
+    );
 }
 
 fn random_instances_check<S: AirSuite>() {
@@ -219,15 +225,17 @@ fn random_instances_check<S: AirSuite>() {
     }
 }
 
-/// Four notes of value `2^64 − 1` under one root, active, and no output.
-fn max_value_instance<S: AirSuite>(seed: u64) -> Instance<S::F> {
+/// An honest instance with inputs `0..ins.len()` active, of values `ins`,
+/// under one root (with decoys), and outputs `0..outs.len()` active, of
+/// values `outs`; keys, nonces and randomness from `build_transfer`.
+fn custom_instance<S: AirSuite>(seed: u64, ins: &[u64], outs: &[u64]) -> Instance<S::F> {
     let mut rng = SmallRng::seed_from_u64(seed);
-    let (_, p, mut w) = build_transfer::<S>(&mut rng, MAX_INPUTS, 0);
+    let (_, p, mut w) = build_transfer::<S>(&mut rng, ins.len(), outs.len());
     let mut ledger = Ledger::<S>::new();
     let set = ledger.add_set();
     let mut indices = Vec::new();
-    for input in &mut w.inputs {
-        input.value = u64::MAX;
+    for (input, &v) in w.inputs.iter_mut().zip(ins) {
+        input.value = v;
         let pk = public_key::<S>(&nullifier_key::<S>(&input.spending_sk));
         let cm = note_commitment::<S>(input.value, &input.nonce, &pk, &input.stake_pk);
         ledger.append_note(set, random_digest::<S>(&mut rng));
@@ -236,6 +244,9 @@ fn max_value_instance<S: AirSuite>(seed: u64) -> Instance<S::F> {
     for (input, &index) in w.inputs.iter_mut().zip(&indices) {
         input.path = ledger.cm_path(set, index);
     }
+    for (output, &v) in w.outputs.iter_mut().zip(outs) {
+        output.value = v;
+    }
     let p = TransferPublic {
         tx_cm_root: ledger.set(set).cm_root(),
         ..p
@@ -243,12 +254,48 @@ fn max_value_instance<S: AirSuite>(seed: u64) -> Instance<S::F> {
     (p, w)
 }
 
+/// The C5 carries `c_0 … c_{K−2}` of an honest trace, as integers.
+fn carries<S: AirSuite>(
+    t: &TransferCircuit<S>,
+    p: &TransferPublic<S::F>,
+    w: &TransferWitness<S::F>,
+) -> Vec<i128> {
+    let [publics, witness] = honest_io::<S>(p, w);
+    let trace = t.circuit.trace(&publics, &witness).expect("trace");
+    assert_eq!(t.circuit.check(&trace, &publics), Ok(()));
+    t.wires
+        .c5
+        .carries
+        .iter()
+        .map(|&c| signed::<S>(value(&t.circuit, &trace, c)))
+        .collect()
+}
+
+/// Review Focus 4: the integer extremes of C5, accepted. Four inputs of
+/// `2^64 − 1` and no output (`excess_value = 4·(2^64 − 1)`, carries up to
+/// +3); four inputs and four outputs of `2^64 − 1` (`excess_value = 0`);
+/// one input of `2^{b+3}` and eight outputs of `2^b − 1`, whose column 0
+/// carry is the least the range admits, `c_0 = −8` (`c_0 + 8 = 0`).
 fn extreme_values<S: AirSuite>() {
     let t = transfer_circuit_wires::<S>();
-    let (p, w) = max_value_instance::<S>(20);
+    let (_, bits) = enc_layout::<S>();
+    let max = u64::MAX;
+
+    let (p, w) = custom_instance::<S>(20, &[max; 4], &[]);
     let outputs = check_transfer::<S>(&p, &w).expect("honest");
-    assert_eq!(outputs.excess_value, 4 * u128::from(u64::MAX));
-    check_honest(&t, &p, &w);
+    assert_eq!(outputs.excess_value, 4 * u128::from(max));
+    let c = carries(&t, &p, &w);
+    assert_eq!(c[0], 3, "column 0: 4·(2^b − 1) = e_0 + 3·2^b");
+
+    let (p, w) = custom_instance::<S>(21, &[max; 4], &[max; 4]);
+    assert_eq!(check_transfer::<S>(&p, &w).expect("honest").excess_value, 0);
+    carries(&t, &p, &w);
+
+    let (p, w) = custom_instance::<S>(22, &[1 << (bits + 3)], &[(1 << bits) - 1; 8]);
+    assert_eq!(check_transfer::<S>(&p, &w).expect("honest").excess_value, 8);
+    let c = carries(&t, &p, &w);
+    assert_eq!(c[0], -8, "column 0: −8·(2^b − 1) − e_0 = −8·2^b");
+    assert!(c[1..].iter().all(|&x| x == 0), "{c:?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -286,7 +333,7 @@ fn inactive_input_aliasing_p_rejected<S: AirSuite>() {
         Err(TransferViolation::InactiveInputHasValue(1))
     );
     let outputs = outputs_unchecked::<S>(&p, &w, excess);
-    let publics = transfer_public_values::<S>(&p, &outputs);
+    let publics = transfer_public_values::<S>(&p, &outputs).expect("encodable");
     let witness = transfer_witness::<S>(&w);
     // The limb-wise balance holds over the integers (the alias p is on both
     // sides); C1 on limb 0 (= 1) of the inactive input is the first failure.
@@ -298,28 +345,34 @@ fn inactive_input_aliasing_p_rejected<S: AirSuite>() {
     );
 }
 
-/// The field solution of every C5 column (`c_k = (Σ_i v_{i,k} + c_{k−1} −
-/// Σ_j v'_{j,k} − e_k) · 2^{−b}` in `F_p`), as overrides of the carries,
-/// after asserting that the last column (carry 0) holds in `F_p` too.
+/// The field solution of every C5 column but the last, as overrides of the
+/// carries: `c_k = (Σ_i v_{i,k} + c_{k−1} − Σ_j v'_{j,k} − e_k) · 2^{−b}`
+/// in `F_p`. Also returns the last column's value in `F_p` with its carry 0
+/// (zero iff the last column holds).
 fn field_carries<S: AirSuite>(
     t: &TransferCircuit<S>,
     w: &TransferWitness<S::F>,
     excess: u128,
-) -> Vec<(Wire, S::F)> {
+) -> (Vec<(Wire, S::F)>, S::F) {
     let (l, bits) = enc_layout::<S>();
     let k = excess_limb_count::<S::F>();
     let inv = S::F::from_u64(1 << bits).inverse();
     let limbs = |v: u64| pq_primitives::Limbs::<S::F>::from_u64(v).0;
     let mut carry = S::F::ZERO;
     let mut overrides = Vec::new();
-    for (col, e) in excess_limbs::<S::F>(excess).into_iter().enumerate() {
+    let mut last = S::F::ZERO;
+    for (col, e) in excess_limbs::<S::F>(excess)
+        .expect("encodable")
+        .into_iter()
+        .enumerate()
+    {
         let mut s = carry - e;
         if col < l {
             s += w.inputs.iter().map(|i| limbs(i.value)[col]).sum::<S::F>();
             s -= w.outputs.iter().map(|o| limbs(o.value)[col]).sum::<S::F>();
         }
         if col + 1 == k {
-            assert_eq!(s, S::F::ZERO, "the last column holds in F_p with carry 0");
+            last = s;
         } else {
             carry = s * inv;
             overrides.push((t.wires.c5.carries[col], carry));
@@ -333,7 +386,7 @@ fn field_carries<S: AirSuite>(
             .any(|&(_, c)| !(-8..=7).contains(&signed::<S>(c))),
         "a field carry out of range"
     );
-    overrides
+    (overrides, last)
 }
 
 /// Outputs `0..n` active, carrying `total` LEPTA in all (each at most
@@ -353,11 +406,14 @@ fn set_outputs<S: AirSuite>(
     assert_eq!(rem, 0);
 }
 
-/// Outputs exceeding the inputs by `surplus`, `excess_value = excess`, and
-/// every carry the field solution of its column: rejected by the carries'
-/// range checks (the byte bus).
-fn field_carry_case<S: AirSuite>(seed: u64, surplus: u128, excess: u128) {
-    let t = transfer_circuit_wires::<S>();
+/// An instance of two active inputs whose active outputs carry `surplus`
+/// more, with `excess_value = excess` (no statement: `Unbalanced`), and its
+/// public values and witness.
+fn unbalanced<S: AirSuite>(
+    seed: u64,
+    surplus: u128,
+    excess: u128,
+) -> (Instance<S::F>, [Vec<S::F>; 2]) {
     let (mut p, mut w) = instance::<S>(seed, 2, 1);
     let in_sum: u128 = w.inputs.iter().map(|i| u128::from(i.value)).sum();
     set_outputs::<S>(&mut p, &mut w, in_sum + surplus);
@@ -366,9 +422,20 @@ fn field_carry_case<S: AirSuite>(seed: u64, surplus: u128, excess: u128) {
         Err(TransferViolation::Unbalanced)
     );
     let outputs = outputs_unchecked::<S>(&p, &w, excess);
-    let publics = transfer_public_values::<S>(&p, &outputs);
+    let publics = transfer_public_values::<S>(&p, &outputs).expect("encodable");
     let witness = transfer_witness::<S>(&w);
-    let overrides = field_carries(&t, &w, excess);
+    ((p, w), [publics, witness])
+}
+
+/// Outputs exceeding the inputs by `surplus`, `excess_value = excess`, and
+/// every carry the field solution of its column: rejected by the carries'
+/// range checks (the byte bus). `last_holds`: whether the last column (carry
+/// 0) holds in `F_p` as well, i.e. every column equation holds.
+fn field_carry_case<S: AirSuite>(seed: u64, surplus: u128, excess: u128, last_holds: bool) {
+    let t = transfer_circuit_wires::<S>();
+    let ((_, w), [publics, witness]) = unbalanced::<S>(seed, surplus, excess);
+    let (overrides, last) = field_carries(&t, &w, excess);
+    assert_eq!(last == S::F::ZERO, last_holds, "the last column in F_p");
     assert_eq!(
         check_with(&t.circuit, &publics, &witness, &overrides),
         Err(CheckError::Byte)
@@ -376,15 +443,106 @@ fn field_carry_case<S: AirSuite>(seed: u64, surplus: u128, excess: u128) {
 }
 
 /// N2b: `Σ_j value'_j = Σ_i value_i + p`, `excess_value = 0`: the single
-/// field equation holds.
+/// field equation holds, and so does every column with its field carry.
 fn field_carries_p_rejected<S: AirSuite>() {
-    field_carry_case::<S>(40, u128::from(order::<S>()), 0);
+    field_carry_case::<S>(40, u128::from(order::<S>()), 0, true);
 }
 
-/// N2c: `Σ_j value'_j = Σ_i value_i + 1`; with the last carry 0, the field
-/// solution needs `excess_value ≡ −1`, i.e. `p − 1` (its limbs in range).
+/// N2c: `Σ_j value'_j = Σ_i value_i + 1`, each carry the field solution of
+/// its column. Literally (`excess_value = 0`) the last column then fails in
+/// `F_p` too; with `excess_value = p − 1` (≡ −1, limbs in range) every
+/// column holds in `F_p`, the carry range checks alone reject.
 fn field_carries_plus_one_rejected<S: AirSuite>() {
-    field_carry_case::<S>(41, 1, u128::from(order::<S>() - 1));
+    field_carry_case::<S>(41, 1, 0, false);
+    field_carry_case::<S>(42, 1, u128::from(order::<S>() - 1), true);
+}
+
+/// The last carry is 0 (O2): `Σ_j value'_j = Σ_i value_i + 1` with
+/// `excess_value = 2^{bK} − 1` (every limb `2^b − 1`) satisfies every column
+/// over the integers with in-range carries if the last carry may be −1
+/// (`Σ_i value_i − Σ_j value'_j − excess_value = −2^{bK}`). The honest
+/// carries (`c_{K−2} = −1`) are in range; the last column, whose carry is
+/// the constant 0, is the only failure.
+fn last_carry_rejected<S: AirSuite>() {
+    let (_, bits) = enc_layout::<S>();
+    let k = excess_limb_count::<S::F>();
+    let excess = (1u128 << (bits * k)) - 1;
+    let t = transfer_circuit_wires::<S>();
+    let (_, [publics, witness]) = unbalanced::<S>(43, 1, excess);
+    let trace = t.circuit.trace(&publics, &witness).expect("trace");
+    let c: Vec<i128> = t
+        .wires
+        .c5
+        .carries
+        .iter()
+        .map(|&w| signed::<S>(value(&t.circuit, &trace, w)))
+        .collect();
+    assert!(c.iter().all(|x| (-8..=7).contains(x)), "{c:?}");
+    assert_eq!(c[k - 2], -1, "the carry into the last column");
+    assert_eq!(
+        t.circuit.check(&trace, &publics),
+        Err(CheckError::Constraint {
+            row: t.wires.c5.rows[k - 1]
+        })
+    );
+}
+
+/// Review Focus 5: public values with no encoding are an `Err` of the
+/// encoder and of `prove_transfer`, never a panic (`verify_transfer`:
+/// `public_values_bound`, release).
+fn malformed_public_values_rejected<S: AirSuite, SC: CircuitConfig<S>>(config: &SC) {
+    let d = S::DIGEST_LEN;
+    let (p, w) = instance::<S>(90, 2, 2);
+    let outputs = check_transfer::<S>(&p, &w).expect("honest");
+    for (p, o, expected) in malformed::<S>(&p, &outputs) {
+        assert_eq!(transfer_public_values::<S>(&p, &o), Err(expected));
+    }
+    let mut short = p.clone();
+    short.tx_cm_root.0.pop();
+    assert!(matches!(
+        prove_transfer::<S, SC>(config, &short, &w),
+        Err(TransferProveError::Malformed(PublicEncodingError::DigestLength {
+            field: "tx_cm_root",
+            expected,
+            got,
+            ..
+        })) if expected == d && got == d - 1
+    ));
+}
+
+/// Malformed variants of `(p, o)`, each with its encoding error: a
+/// `tx_cm_root` one element short, a nullifier one element long, a
+/// commitment empty, `excess_value = 2^100`, and `2^{bK}` (the least with
+/// no encoding).
+fn malformed<S: AirSuite>(
+    p: &TransferPublic<S::F>,
+    o: &TransferOutputs<S::F>,
+) -> Vec<Malformed<S::F>> {
+    let d = S::DIGEST_LEN;
+    let (_, bits) = enc_layout::<S>();
+    let k = excess_limb_count::<S::F>();
+    let length = |field, index, got| PublicEncodingError::DigestLength {
+        field,
+        index,
+        expected: d,
+        got,
+    };
+    let mut cases = Vec::new();
+    let mut q = p.clone();
+    q.tx_cm_root.0.pop();
+    cases.push((q, o.clone(), length("tx_cm_root", 0, d - 1)));
+    let mut q = o.clone();
+    q.nullifiers[2].0.push(S::F::ZERO);
+    cases.push((p.clone(), q, length("nullifier", 2, d + 1)));
+    let mut q = o.clone();
+    q.commitments[7].0.clear();
+    cases.push((p.clone(), q, length("commitment", 7, 0)));
+    for excess in [1u128 << 100, 1u128 << (bits * k)] {
+        let mut q = o.clone();
+        q.excess_value = excess;
+        cases.push((p.clone(), q, PublicEncodingError::ExcessOutOfRange(excess)));
+    }
+    cases
 }
 
 // ---------------------------------------------------------------------------
@@ -516,7 +674,7 @@ fn duplicate_nullifiers_rejected<S: AirSuite>() {
     let excess = 2 * u128::from(w.inputs[0].value) - u128::from(w.outputs[0].value);
     let outputs = outputs_unchecked::<S>(&p, &w, excess);
     assert_eq!(outputs.nullifiers[0], outputs.nullifiers[1]);
-    let publics = transfer_public_values::<S>(&p, &outputs);
+    let publics = transfer_public_values::<S>(&p, &outputs).expect("encodable");
     let witness = transfer_witness::<S>(&w);
     let c2 = t
         .wires
@@ -665,7 +823,7 @@ fn public_values_bound<S: AirSuite, SC: CircuitConfig<S>>(config: &SC) {
     let v = read_vectors::<S>(&vectors_dir::<S>()).expect("vectors");
     let case = &v.transfer;
     let t = transfer_circuit_wires::<S>();
-    let publics = transfer_public_values::<S>(&case.public, &case.outputs);
+    let publics = transfer_public_values::<S>(&case.public, &case.outputs).expect("encodable");
     let witness = transfer_witness::<S>(&case.witness);
     let data = t.circuit.setup(config).expect("setup");
     let proof = t
@@ -678,14 +836,11 @@ fn public_values_bound<S: AirSuite, SC: CircuitConfig<S>>(config: &SC) {
         Ok(())
     );
     let layout = transfer_public_layout::<S>();
-    let mut positions: Vec<(String, usize)> = layout.nullifiers[0]
-        .clone()
-        .map(|i| (format!("N_0[{}]", i - layout.nullifiers[0].start), i))
-        .collect();
-    positions.push(("excess limb 0".into(), layout.excess.start));
-    positions.push(("tx_cm_root[0]".into(), layout.tx_cm_root.start));
-    positions.push(("msg[0]".into(), layout.msg.start));
-    for (what, at) in positions {
+    assert_eq!(publics.len(), layout.len);
+    // Each public element in turn (flags, tx_cm_root, msg, every N_i and
+    // C_j element, every excess limb): the transcript and the constraints
+    // bind all of them.
+    for at in 0..layout.len {
         let mut tampered = publics.clone();
         tampered[at] += S::F::ONE;
         assert!(
@@ -694,9 +849,20 @@ fn public_values_bound<S: AirSuite, SC: CircuitConfig<S>>(config: &SC) {
                     .verify_with(config, &data.common, &tampered, &proof),
                 Err(VerifyError::Rejected(_))
             ),
-            "{what}"
+            "public value {at}"
         );
     }
+    // Malformed outputs given to verify_transfer: Err, no panic.
+    for (p, o, expected) in malformed::<S>(&case.public, &case.outputs) {
+        assert_eq!(
+            verify_transfer::<S, SC>(config, &p, &o, &proof),
+            Err(TransferVerifyError::Malformed(expected))
+        );
+    }
+    assert_eq!(
+        verify_transfer::<S, SC>(config, &case.public, &case.outputs, &proof),
+        Ok(())
+    );
     let mut short = publics.clone();
     short.remove(layout.msg.end - 1);
     assert_eq!(
@@ -743,6 +909,16 @@ macro_rules! suite_tests {
             #[test]
             fn field_carries_plus_one_rejected() {
                 super::field_carries_plus_one_rejected::<S>();
+            }
+
+            #[test]
+            fn last_carry_rejected() {
+                super::last_carry_rejected::<S>();
+            }
+
+            #[test]
+            fn malformed_public_values_rejected() {
+                super::malformed_public_values_rejected::<S, _>(&test_config::<S>());
             }
 
             #[test]

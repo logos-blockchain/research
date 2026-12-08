@@ -26,23 +26,51 @@ pub fn excess_limb_count<F: PrimeField64>() -> usize {
     66usize.div_ceil(bits as usize)
 }
 
-/// `excess_value` in its `K` little-endian `b`-bit limbs (spec §2.5).
-///
-/// # Panics
-///
-/// If `excess ≥ 2^{bK}` (it has no encoding; a ZKTransfer excess is below
-/// `2^66`).
-pub fn excess_limbs<F: PrimeField64>(excess: u128) -> Vec<F> {
+/// A public value with no encoding (malformed verifier input, Review
+/// Focus 5): the encoders return it instead of panicking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublicEncodingError {
+    /// A digest of another length than `DIGEST_LEN`: `field` (and its slot
+    /// `index`, 0 for a single digest) has `got` elements.
+    DigestLength {
+        field: &'static str,
+        index: usize,
+        expected: usize,
+        got: usize,
+    },
+    /// `excess_value ≥ 2^{bK}`: it does not fit its `K` limbs (a ZKTransfer
+    /// excess is at most `4·(2^64 − 1) < 2^66`).
+    ExcessOutOfRange(u128),
+}
+
+impl std::fmt::Display for PublicEncodingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DigestLength {
+                field,
+                index,
+                expected,
+                got,
+            } => write!(f, "{field} {index}: {got} elements, expected {expected}"),
+            Self::ExcessOutOfRange(e) => write!(f, "excess_value {e} has no encoding"),
+        }
+    }
+}
+
+impl std::error::Error for PublicEncodingError {}
+
+/// `excess_value` in its `K` little-endian `b`-bit limbs (spec §2.5), or
+/// [`PublicEncodingError::ExcessOutOfRange`] if `excess ≥ 2^{bK}`.
+pub fn excess_limbs<F: PrimeField64>(excess: u128) -> Result<Vec<F>, PublicEncodingError> {
     let (_, bits) = limb_layout::<F>();
     let (bits, k) = (bits as usize, excess_limb_count::<F>());
-    assert!(
-        bits * k >= 128 || excess >> (bits * k) == 0,
-        "excess_limbs: {excess} does not fit {k} limbs of {bits} bits"
-    );
+    if bits * k < 128 && excess >> (bits * k) != 0 {
+        return Err(PublicEncodingError::ExcessOutOfRange(excess));
+    }
     let mask = (1u128 << bits) - 1;
-    (0..k)
+    Ok((0..k)
         .map(|i| F::from_u64(((excess >> (bits * i)) & mask) as u64))
-        .collect()
+        .collect())
 }
 
 /// The elements of `msg` (spec §2.5): `bytes_to_elems` of its 32 bytes, 5
@@ -51,9 +79,10 @@ pub fn msg_elems<F: PrimeField64>(msg: &[u8; MSG_BYTES]) -> Vec<F> {
     bytes_to_elems(msg)
 }
 
-/// The element count of `msg`: 5 / 11.
+/// The element count of `msg` (5 / 11): that of `bytes_to_elems` on 32
+/// bytes, so that the two cannot differ.
 pub fn msg_elem_count<F: PrimeField64>() -> usize {
-    MSG_BYTES.div_ceil(if F::ORDER_U64 > 1 << 56 { 7 } else { 3 })
+    bytes_to_elems::<F>(&[0; MSG_BYTES]).len()
 }
 
 /// The positions of the ZKTransfer public values (spec §6.1 then §6.3).
@@ -110,27 +139,45 @@ pub fn transfer_public_layout<S: Suite>() -> TransferPublicLayout {
 /// — then the outputs of §6.3 — `N_0 … N_3`, `C_0 … C_7`, `excess_value`
 /// — in the encodings of §2.5 ([`transfer_public_layout`]).
 ///
-/// # Panics
-///
-/// If a digest does not have `DIGEST_LEN` elements, or `excess_value` has no
-/// encoding ([`excess_limbs`]).
+/// Malformed input (verifier side: the outputs come with a transaction) is
+/// an `Err`, never a panic: a digest of other than `DIGEST_LEN` elements
+/// ([`PublicEncodingError::DigestLength`]), or an `excess_value` with no
+/// encoding ([`PublicEncodingError::ExcessOutOfRange`]).
 pub fn transfer_public_values<S: Suite>(
     p: &TransferPublic<S::F>,
     o: &TransferOutputs<S::F>,
-) -> Vec<S::F> {
+) -> Result<Vec<S::F>, PublicEncodingError> {
     let mut v = Vec::with_capacity(transfer_public_layout::<S>().len);
     v.extend(p.inputs_active.iter().map(|&a| S::F::from_bool(a)));
     v.extend(p.outputs_active.iter().map(|&b| S::F::from_bool(b)));
-    v.extend(digest::<S>("tx_cm_root", &p.tx_cm_root.0));
+    v.extend(checked_digest::<S>("tx_cm_root", 0, &p.tx_cm_root.0)?);
     v.extend(msg_elems::<S::F>(&p.msg));
-    for n in &o.nullifiers {
-        v.extend(digest::<S>("nullifier", &n.0));
+    for (i, n) in o.nullifiers.iter().enumerate() {
+        v.extend(checked_digest::<S>("nullifier", i, &n.0)?);
     }
-    for c in &o.commitments {
-        v.extend(digest::<S>("commitment", &c.0));
+    for (j, c) in o.commitments.iter().enumerate() {
+        v.extend(checked_digest::<S>("commitment", j, &c.0)?);
     }
-    v.extend(excess_limbs::<S::F>(o.excess_value));
-    v
+    v.extend(excess_limbs::<S::F>(o.excess_value)?);
+    Ok(v)
+}
+
+/// `Ok(d)` if `d` is a digest of `S`.
+pub(crate) fn checked_digest<'a, S: Suite>(
+    field: &'static str,
+    index: usize,
+    d: &'a [S::F],
+) -> Result<&'a [S::F], PublicEncodingError> {
+    if d.len() == S::DIGEST_LEN {
+        Ok(d)
+    } else {
+        Err(PublicEncodingError::DigestLength {
+            field,
+            index,
+            expected: S::DIGEST_LEN,
+            got: d.len(),
+        })
+    }
 }
 
 /// The ZKTransfer witness values, in the order of spec §6.2: per input `i`,
