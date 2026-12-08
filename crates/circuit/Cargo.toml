@@ -14,6 +14,8 @@ p3-commit.workspace = true
 p3-dft = { workspace = true, optional = true }
 p3-field.workspace = true
 p3-fri = { workspace = true, optional = true }
+p3-goldilocks.workspace = true
+p3-koala-bear.workspace = true
 p3-lookup.workspace = true
 p3-matrix.workspace = true
 p3-merkle-tree = { workspace = true, optional = true }
@@ -23,7 +25,10 @@ num-bigint.workspace = true
 pq-air.workspace = true
 pq-primitives.workspace = true
 pq-statements.workspace = true
+postcard.workspace = true
 rand = { workspace = true, optional = true, features = ["std_rng"] }
+rayon = { workspace = true, optional = true }
+serde.workspace = true
 
 [features]
 # The Keccak test configurations (`test_config`) and the zero-knowledge smoke
@@ -37,9 +42,11 @@ test-config = [
     "dep:rand",
 ]
 
+# Plonky3's multi-threaded prover (rayon); the cost table then also reports
+# the default thread pool next to one thread.
+parallel = ["pq-air/parallel", "dep:rayon"]
+
 [dev-dependencies]
 # The crate's own tests build it with the test configurations.
 pq-circuit = { path = ".", features = ["test-config"] }
-postcard.workspace = true
 rand.workspace = true
-serde.workspace = true

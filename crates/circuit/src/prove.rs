@@ -360,6 +360,12 @@ impl<S: AirSuite, SC: CircuitConfig<S>> Prepared<S, SC> {
         &self.data.common
     }
 
+    /// The prover data ([`Circuit::setup`]): the verifier key and the
+    /// preprocessed trace's commitment data.
+    pub fn data(&self) -> &ProverData<SC> {
+        &self.data
+    }
+
     /// [`Circuit::prove_with`] with the prepared data.
     pub fn prove(&self, publics: &[S::F], witness: &[S::F]) -> Result<Proof<SC>, ProveError> {
         self.circuit

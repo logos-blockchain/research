@@ -665,6 +665,8 @@ dependencies = [
  "p3-dft",
  "p3-field",
  "p3-fri",
+ "p3-goldilocks",
+ "p3-koala-bear",
  "p3-lookup",
  "p3-matrix",
  "p3-merkle-tree",
@@ -676,6 +678,7 @@ dependencies = [
  "pq-primitives",
  "pq-statements",
  "rand",
+ "rayon",
  "serde",
 ]
 

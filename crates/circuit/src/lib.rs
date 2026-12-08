@@ -16,6 +16,7 @@
 
 mod air;
 mod builder;
+pub mod costs;
 pub mod gadgets;
 mod hash;
 mod layout;
@@ -135,6 +136,12 @@ impl<S: AirSuite> Circuit<S> {
             used_hash_rows: self.hash_rows,
             used_gate_rows: self.gate_rows,
         }
+    }
+
+    /// Plonky3's LogUp multiplicity weight: the sum of the declared per-row
+    /// count bounds (`build()` asserts `weight · height < p`).
+    pub fn logup_count_weight(&self) -> u64 {
+        self.air.total_count_weight()
     }
 
     /// The largest constraint degree of the AIR, the packed LogUp columns
