@@ -30,5 +30,5 @@ Cost tables:
 
 ```sh
 cargo run --release -p pq-air --features parallel,test-config --bin hash_costs
-cargo run --release -p pq-circuit --features parallel --bin statement_costs
+cargo run --release -p pq-circuit --features costs,parallel --bin statement_costs
 ```
