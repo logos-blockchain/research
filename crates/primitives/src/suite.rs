@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use p3_field::PrimeField64;
+use p3_field::{Field, PrimeField64};
 use p3_goldilocks::{Goldilocks, Poseidon2Goldilocks, default_goldilocks_poseidon2_12};
 use p3_koala_bear::{KoalaBear, Poseidon2KoalaBear, default_koalabear_poseidon2_24};
 // p3-rescue is deprecated upstream (planned for removal); RPO is a required
@@ -13,7 +13,7 @@ use p3_symmetric::Permutation;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::rpo::KbRpoPermutation;
+use crate::rpo::{CirculantRpo, KbRpoPermutation};
 use crate::sponge::{self, TagTable};
 
 /// Seals [`Suite`]: only the four suites of this crate implement it, so the
@@ -46,6 +46,14 @@ pub trait Suite: private::Sealed + Clone + Copy + Send + Sync + 'static {
 
     /// Applies the permutation in place. Panics unless `state.len() == WIDTH`.
     fn permute(state: &mut [Self::F]);
+
+    /// Applies the permutation to every lane of a state of the field's
+    /// packing (`<F as Field>::Packing`, SIMD with the target's vector
+    /// features, `F` itself otherwise): lane `k` of the result is `permute`
+    /// of lane `k`. Poseidon2 through Plonky3's packed Poseidon2 (the same
+    /// instance), RPO through [`crate::CirculantRpo`]. Panics unless
+    /// `state.len() == WIDTH`.
+    fn permute_packed(state: &mut [<Self::F as Field>::Packing]);
 
     /// Tagged sponge hash of a variable-length input (spec §1.2).
     fn hash(dst: Dst, input: &[Self::F]) -> Digest<Self::F> {
@@ -189,7 +197,8 @@ macro_rules! suite {
     (
         $(#[$doc:meta])*
         $suite:ident, $name:literal, $field:ty, $width:literal, $digest:literal,
-        $secret:literal, $ticket:literal, $perm:ty, $ctor:expr
+        $secret:literal, $ticket:literal, $perm:ty, $ctor:expr,
+        packed: $packed_perm:ty, $packed_ctor:expr
     ) => {
         $(#[$doc])*
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -223,6 +232,18 @@ macro_rules! suite {
                 PERM.get_or_init(|| $ctor).permute_mut(state);
             }
 
+            fn permute_packed(state: &mut [<$field as Field>::Packing]) {
+                #[cfg(feature = "trace")]
+                for _ in 0..<<$field as Field>::Packing as p3_field::PackedValue>::WIDTH {
+                    crate::trace::count_permutation();
+                }
+                static PERM: OnceLock<$packed_perm> = OnceLock::new();
+                let state: &mut [<$field as Field>::Packing; $width] = state
+                    .try_into()
+                    .expect("permute_packed: state length must equal WIDTH");
+                PERM.get_or_init(|| $packed_ctor).permute_mut(state);
+            }
+
             fn dst_tags() -> &'static TagTable<$field> {
                 static TAGS: OnceLock<TagTable<$field>> = OnceLock::new();
                 TAGS.get_or_init(sponge::derive_tags::<Self>)
@@ -234,23 +255,27 @@ macro_rules! suite {
 suite!(
     /// Goldilocks, Poseidon2 width 12, Plonky3 default constants.
     GlP2, "gl-p2", Goldilocks, 12, 4, 3, 3,
-    Poseidon2Goldilocks<12>, default_goldilocks_poseidon2_12()
+    Poseidon2Goldilocks<12>, default_goldilocks_poseidon2_12(),
+    packed: Poseidon2Goldilocks<12>, default_goldilocks_poseidon2_12()
 );
 suite!(
     /// Goldilocks, Rescue-Prime Optimized width 12 (eprint 2022/1577).
     GlRpo, "gl-rpo", Goldilocks, 12, 4, 3, 3,
-    RpoGoldilocks, RpoGoldilocks::from_standard_constants()
+    RpoGoldilocks, RpoGoldilocks::from_standard_constants(),
+    packed: CirculantRpo<Goldilocks, 12, 7>, CirculantRpo::gl_rpo()
 );
 suite!(
     /// KoalaBear, Poseidon2 width 24, Plonky3 default constants.
     KbP2, "kb-p2", KoalaBear, 24, 9, 6, 5,
-    Poseidon2KoalaBear<24>, default_koalabear_poseidon2_24()
+    Poseidon2KoalaBear<24>, default_koalabear_poseidon2_24(),
+    packed: Poseidon2KoalaBear<24>, default_koalabear_poseidon2_24()
 );
 suite!(
     /// KoalaBear, Rescue-Prime Optimized width 24 with 8 rounds
     /// ([`KbRpoPermutation`], spec §1.1).
     KbRpo, "kb-rpo", KoalaBear, 24, 9, 6, 5,
-    KbRpoPermutation, KbRpoPermutation::new()
+    KbRpoPermutation, KbRpoPermutation::new(),
+    packed: CirculantRpo<KoalaBear, 24, 3>, CirculantRpo::kb_rpo()
 );
 
 #[cfg(test)]

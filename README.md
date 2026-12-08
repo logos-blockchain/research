@@ -29,6 +29,8 @@ python3 scripts/rpo_kat.py             # independent RPO known-answer vectors (s
 Cost tables:
 
 ```sh
-cargo run --release -p pq-air --features parallel,test-config --bin hash_costs
-cargo run --release -p pq-circuit --features costs,parallel --bin statement_costs
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p pq-air --features parallel,test-config --bin hash_costs
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p pq-circuit --features costs,parallel --bin statement_costs
 ```
+
+Benchmarks and cost tables are built with `RUSTFLAGS="-C target-cpu=native"`: the target's vector features turn on Plonky3's packed fields (AVX2 or AVX-512 on x86_64, NEON on aarch64), and with them the packed suite permutations of the proof hash (Poseidon2 through Plonky3's packed Poseidon2, RPO through `pq_primitives::CirculantRpo`). Without the flag the packing has width 1 and the proof hash runs on scalars; proofs are the same bytes either way. The tests pass in both builds (`RUSTFLAGS="-C target-cpu=native" cargo test --release -p pq-air -p pq-prover -p pq-circuit` runs the packed tests at the SIMD width).

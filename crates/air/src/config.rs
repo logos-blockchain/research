@@ -22,6 +22,7 @@
 //! zero-knowledge (`TwoAdicFriPcs`, no hiding), and no security level is
 //! claimed: the parameters are sized in plan 2c.
 
+use std::any::Any;
 use std::marker::PhantomData;
 
 use p3_challenger::DuplexChallenger;
@@ -78,8 +79,11 @@ where
 }
 
 /// The permutation of suite `S` (the native `S::permute`) as a Plonky3
-/// cryptographic permutation of `W` field elements, scalar or packed (each
-/// packed lane permuted on its own). `W` must be `S::WIDTH`: `S::permute`
+/// cryptographic permutation of `W` field elements, scalar or packed. On the
+/// field's packing (`<S::F as Field>::Packing` of width above 1, the type
+/// Plonky3's Merkle trees and grinding use) it runs `S::permute_packed`, the
+/// suite's SIMD permutation; on scalars and on any other packed value, the
+/// native permutation lane by lane. `W` must be `S::WIDTH`: `S::permute`
 /// panics otherwise.
 pub struct SuitePermutation<S>(PhantomData<fn() -> S>);
 
@@ -108,6 +112,13 @@ impl<S: Suite, P: PackedValue<Value = S::F>, const W: usize> Permutation<[P; W]>
     for SuitePermutation<S>
 {
     fn permute_mut(&self, state: &mut [P; W]) {
+        if P::WIDTH > 1
+            && let Some(packed) =
+                (state as &mut dyn Any).downcast_mut::<[<S::F as Field>::Packing; W]>()
+        {
+            S::permute_packed(packed);
+            return;
+        }
         for lane in 0..P::WIDTH {
             let mut x: [S::F; W] = core::array::from_fn(|i| state[i].as_slice()[lane]);
             S::permute(&mut x);
@@ -139,9 +150,11 @@ pub type SuiteHashConfig<S, EF, const W: usize, const RATE: usize, const D: usiz
 
 /// Binary Merkle trees over the suite field: leaves hashed by the overwrite
 /// sponge (rate `RATE`, digest `D`), nodes compressed by `P(l ‖ r ‖ 0)[0..D]`.
+/// The trees hash `<F as Field>::Packing::WIDTH` rows and nodes at a time
+/// (the packed suite permutation; the same digests as one at a time).
 type SuiteMmcs<S, const W: usize, const RATE: usize, const D: usize> = MerkleTreeMmcs<
-    <S as Suite>::F,
-    <S as Suite>::F,
+    <<S as Suite>::F as Field>::Packing,
+    <<S as Suite>::F as Field>::Packing,
     PaddingFreeSponge<SuitePermutation<S>, W, RATE, D>,
     TruncatedPermutation<SuitePermutation<S>, 2, D, W>,
     2,

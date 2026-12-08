@@ -20,6 +20,9 @@ pub use encode::{
 pub use lottery::{lottery_constants, t0_constant, t1_constant, threshold, wins};
 pub use merkle::{Imt, ImtError, MerklePath, SparseTree, imt_leaf, path_root};
 pub use proof_hash::{ProofTranscript, proof_compress, proof_leaf_hash, proof_rate};
-pub use rpo::{KbRpoPermutation, gl_rpo_round_constants};
+pub use rpo::{
+    CirculantRpo, GL_RPO_MDS_FIRST_ROW, KB_RPO_MDS_FIRST_ROW, KbRpoPermutation,
+    gl_rpo_round_constants,
+};
 pub use sponge::dst_tag;
 pub use suite::{Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, Suite};
