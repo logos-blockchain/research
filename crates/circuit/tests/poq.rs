@@ -34,6 +34,9 @@
 //! - N6 (release): the honest proof is rejected with any one public element
 //!   changed (every position: quotas, `core_root`, `k_part_*`, …,
 //!   `key_nullifier`), and with a `k_part_one` one element short or long;
+//!   a 17-byte `k_part` (and a 15-byte one on Goldilocks) has the public
+//!   values of the 16-byte one (`k_part_byte_length_aliases`): only the API
+//!   type and plan 2c's transcript can reject it;
 //!   malformed public inputs are an `Err` of the encoder, `prove_poq` and
 //!   `verify_poq`.
 //!
@@ -53,7 +56,8 @@ use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use pq_air::{AirSuite, PermutationAir, PermutationWitness};
 use pq_circuit::gadgets::{CANONICAL_LIMBS, ChainWires, assert_le, mul_limb_bits};
 use pq_circuit::statements::encoding::{
-    PublicEncodingError, poq_public_layout, poq_public_values, poq_witness, vrf_limb_count,
+    K_PART_BYTES, PublicEncodingError, k_part_elem_count, k_part_elems, poq_public_layout,
+    poq_public_values, poq_witness, vrf_limb_count,
 };
 use pq_circuit::statements::poq::{
     PoqCircuit, PoqProveError, PoqVerifyError, poq_circuit_wires, prove_poq, unspent_bit,
@@ -64,8 +68,8 @@ use pq_circuit::{
     suite_config, test_config,
 };
 use pq_primitives::{
-    Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, Limbs, MerklePath, imt_leaf, limb_layout,
-    lottery_constants, path_root, ticket_int, vrf_order, wins,
+    Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, Limbs, MerklePath, bytes_to_elems, imt_leaf,
+    limb_layout, lottery_constants, path_root, ticket_int, vrf_order, wins,
 };
 use pq_statements::notes::{
     eligible_leaf, lottery_ticket, note_commitment, note_nullifier, public_key,
@@ -1433,6 +1437,38 @@ where
     }
 }
 
+/// N6's byte-length case for `k_part_*` (spec §2.6 N6 and O6, §2.2): a
+/// 17-byte `k_part` (a zero byte appended) has exactly the public values of
+/// the 16-byte one in every suite, and so has a 15-byte one (a trailing
+/// zero byte removed) on Goldilocks (7-byte chunks: 3 elements each). On
+/// KoalaBear (3-byte chunks) 15 bytes are 5 elements, one fewer than 16
+/// bytes' 6, so that case changes the public-value length (`PublicLength`,
+/// `public_values_bound`). The aliased cases cannot be rejected on public
+/// values; only the API type `[u8; 16]` does, here. The defence is O6's
+/// fixed-length (or length-prefixed) absorption of the byte inputs into the
+/// transcript, plan 2c's (the internal plan 2c handover item
+/// 2), which must test the 15- and 17-byte cases. This test pins the
+/// aliasing so that the transcript work cannot overlook it.
+fn k_part_byte_length_aliases<S: AirSuite>() {
+    let mut k = [0u8; K_PART_BYTES];
+    for (i, byte) in k.iter_mut().enumerate() {
+        *byte = i as u8 + 1;
+    }
+    k[K_PART_BYTES - 1] = 0;
+    let elems = k_part_elems::<S::F>(&k);
+    assert_eq!(elems.len(), k_part_elem_count::<S::F>());
+    let mut long = k.to_vec();
+    long.push(0);
+    assert_eq!(bytes_to_elems::<S::F>(&long), elems, "17 bytes");
+    let short = bytes_to_elems::<S::F>(&k[..K_PART_BYTES - 1]);
+    if S::F::ORDER_U64 > 1 << 56 {
+        assert_eq!(short, elems, "15 bytes (Goldilocks)");
+    } else {
+        assert_eq!(short.len(), elems.len() - 1, "15 bytes (KoalaBear)");
+        assert_eq!(short[..], elems[..elems.len() - 1]);
+    }
+}
+
 /// N6, public part: the honest proof fails `verify` with any one public
 /// element changed (every position of the layout), or with a `k_part_one`
 /// one element short or long; malformed inputs are an `Err` of
@@ -1597,6 +1633,11 @@ macro_rules! suite_tests {
             #[test]
             fn malformed_public_values_rejected() {
                 super::malformed_public_values_rejected::<S, _>(&test_config::<S>());
+            }
+
+            #[test]
+            fn k_part_byte_length_aliases() {
+                super::k_part_byte_length_aliases::<S>();
             }
 
             #[test]

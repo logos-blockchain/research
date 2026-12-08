@@ -29,8 +29,10 @@ use pq_circuit::{VerifyError, test_config};
 use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo};
 use pq_statements::vectors::{SEED, generate};
 
+/// `$constant_bits`: the capacity of a lottery constant's limbs (spec §2.5),
+/// 6 × 32 = 192 bits on Goldilocks, 10 × 16 = 160 on KoalaBear.
 macro_rules! suite_tests {
-    ($module:ident, $suite:ty) => {
+    ($module:ident, $suite:ty, $constant_bits:expr) => {
         mod $module {
             use super::*;
 
@@ -96,10 +98,12 @@ macro_rules! suite_tests {
                 ));
                 let mut no_encoding = outputs.clone();
                 no_encoding.excess_value = u128::MAX;
-                assert!(matches!(
+                assert_eq!(
                     t.verify(&case.public, &no_encoding, &proof),
-                    Err(TransferVerifyError::Malformed(_))
-                ));
+                    Err(TransferVerifyError::Malformed(
+                        PublicEncodingError::ExcessOutOfRange(u128::MAX)
+                    ))
+                );
             }
 
             #[test]
@@ -134,10 +138,15 @@ macro_rules! suite_tests {
                 ));
                 let mut big = case.public.clone();
                 big.t0 = num_bigint::BigUint::from(1u8) << 300;
-                assert!(matches!(
+                assert_eq!(
                     p.verify(&big, &outputs, &proof),
-                    Err(PolVerifyError::Malformed(_))
-                ));
+                    Err(PolVerifyError::Malformed(
+                        PublicEncodingError::ConstantOutOfRange {
+                            field: "t0",
+                            bits: $constant_bits,
+                        }
+                    ))
+                );
             }
 
             /// One prepared key verifies the proofs of the three roles'
@@ -179,7 +188,7 @@ macro_rules! suite_tests {
     };
 }
 
-suite_tests!(gl_p2, GlP2);
-suite_tests!(kb_p2, KbP2);
-suite_tests!(gl_rpo, GlRpo);
-suite_tests!(kb_rpo, KbRpo);
+suite_tests!(gl_p2, GlP2, 192);
+suite_tests!(kb_p2, KbP2, 160);
+suite_tests!(gl_rpo, GlRpo, 192);
+suite_tests!(kb_rpo, KbRpo, 160);

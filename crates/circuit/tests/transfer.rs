@@ -26,7 +26,10 @@
 //!   `hash(NF_KDF_V1, spending_sk)`; no other element has a cell.
 //! - N6 (release): the honest proof is rejected with any element of `N_0`,
 //!   one limb of `excess_value`, one element of `tx_cm_root` or one `msg`
-//!   element changed, and with a `msg` one element short.
+//!   element changed, and with a `msg` one element short. The 31- and
+//!   33-byte `msg` (a trailing zero byte removed or appended) have the
+//!   public values of the 32-byte one (`msg_byte_length_aliases`): only
+//!   the API type and plan 2c's transcript can reject them.
 //!
 //! Negative tests build the adversarial witness by changing witness values,
 //! overriding hinted wires (`trace_with_overrides`) or the permutation
@@ -39,8 +42,8 @@ use p3_air::BaseAir;
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use pq_air::{AirSuite, PermutationAir};
 use pq_circuit::statements::encoding::{
-    PublicEncodingError, excess_limb_count, excess_limbs, transfer_public_layout,
-    transfer_public_values, transfer_witness,
+    MSG_BYTES, PublicEncodingError, excess_limb_count, excess_limbs, msg_elem_count, msg_elems,
+    transfer_public_layout, transfer_public_values, transfer_witness,
 };
 use pq_circuit::statements::transfer::{
     TransferCircuit, TransferProveError, TransferVerifyError, assert_active_nullifiers_distinct,
@@ -50,7 +53,7 @@ use pq_circuit::{
     CheckError, Circuit, CircuitBuilder, CircuitConfig, Proof, Trace, VerifyError, Wire,
     suite_config, test_config,
 };
-use pq_primitives::{Digest, GlP2, GlRpo, KbP2, KbRpo, limb_layout};
+use pq_primitives::{Digest, GlP2, GlRpo, KbP2, KbRpo, bytes_to_elems, limb_layout};
 use pq_statements::ledger::Ledger;
 use pq_statements::notes::{
     nonce_seed, note_commitment, note_nullifier, nullifier_key, output_nonce, public_key,
@@ -817,6 +820,34 @@ where
     );
 }
 
+/// N6's byte-length case (spec §2.6 N6 and O6, §2.2): a `msg` of 31 or 33
+/// bytes (a trailing zero byte removed or appended) has exactly the public
+/// values of the 32-byte `msg`, in every suite (`bytes_to_elems` is not
+/// injective across lengths). No public-value check can reject it; only the
+/// API type `[u8; 32]` does, here. The defence is O6's fixed-length (or
+/// length-prefixed) absorption of the byte inputs into the transcript, plan
+/// 2c's (the internal plan 2c handover item 2), which must test
+/// these cases. This test pins the aliasing (ZKTransfer and PoL share
+/// `msg_elems`) so that the transcript work cannot overlook it; it fails if
+/// the encoding stops aliasing them.
+fn msg_byte_length_aliases<S: AirSuite>() {
+    let mut msg = [0u8; MSG_BYTES];
+    for (i, byte) in msg.iter_mut().enumerate() {
+        *byte = i as u8 + 1;
+    }
+    msg[MSG_BYTES - 1] = 0;
+    let elems = msg_elems::<S::F>(&msg);
+    assert_eq!(elems.len(), msg_elem_count::<S::F>());
+    let mut long = msg.to_vec();
+    long.push(0);
+    assert_eq!(
+        bytes_to_elems::<S::F>(&msg[..MSG_BYTES - 1]),
+        elems,
+        "31 bytes"
+    );
+    assert_eq!(bytes_to_elems::<S::F>(&long), elems, "33 bytes");
+}
+
 /// N6, public part: the honest proof fails `verify` with any one public
 /// element changed.
 fn public_values_bound<S: AirSuite, SC: CircuitConfig<S>>(config: &SC) {
@@ -949,6 +980,11 @@ macro_rules! suite_tests {
             #[test]
             fn nullifiers_differing_in_one_element_accepted() {
                 super::nullifiers_differing_in_one_element_accepted::<S>();
+            }
+
+            #[test]
+            fn msg_byte_length_aliases() {
+                super::msg_byte_length_aliases::<S>();
             }
 
             #[test]

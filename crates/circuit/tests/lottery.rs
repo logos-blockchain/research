@@ -5,6 +5,8 @@
 //!   the public constants of realistic stakes and values `0`, `1`,
 //!   `2^64 − 1` and random ones; the win bit equals `pq_primitives::wins`,
 //!   with a ticket integer at `r − 1` (wins) and at `r` (loses, N3c).
+//! - Completeness at the largest quotient: `v = 2^64 − 1`, `t0 = t1 =
+//!   VRF_order − 1` (`q = 2^128 − 2^64 − 1`) is accepted.
 //! - N3a: the forged residue `(q − 1, r + V)` of a losing note, with every
 //!   limb in range, is rejected by `r < V`.
 //! - N3b: a product or conversion column whose carry is the field solution
@@ -341,6 +343,33 @@ fn wins_matches_native<S: AirSuite>() {
             );
         }
     }
+}
+
+/// Completeness at the largest quotient (Review Focus 4): `v = 2^64 − 1`,
+/// `t0 = t1 = VRF_order − 1` give `v·(t0 + t1·v) = (V − 1)·(2^128 − 2^64)`,
+/// so `q = 2^128 − 2^64 − 1`, the largest quotient of any statement input.
+/// It fits the `128/m` limbs of `q` (§2.6 O3), and the circuit accepts it
+/// with its native threshold; the trace's `q` limbs are that quotient.
+fn largest_quotient_accepted<S: AirSuite>() {
+    let lot = lottery_circuit::<S>(true);
+    let mut rng = SmallRng::seed_from_u64(9);
+    let top = vrf_order::<S>() - 1u8;
+    let mut inst = Instance::<S>::new(STAKES[0], u64::MAX, random_digest::<S>(&mut rng));
+    inst.t0 = top.clone();
+    inst.t1 = top;
+    let (q, r) = inst.quotient_residue();
+    let expected = (BigUint::from(1u8) << 128) - (BigUint::from(1u8) << 64) - 1u8;
+    assert_eq!(q, expected, "q = 2^128 − 2^64 − 1");
+    assert_eq!(r, inst.threshold());
+    let (publics, witness) = (inst.honest_publics(true), inst.witness());
+    let trace = lot.circuit.trace(&publics, &witness).expect("trace");
+    assert_eq!(lot.circuit.check(&trace, &publics), Ok(()));
+    let m = m_bits::<S>();
+    assert_eq!(lot.thr.q.len() * m, 128);
+    let q_trace = lot.thr.q.limbs.iter().rev().fold(BigUint::ZERO, |acc, &w| {
+        (acc << m) + value(&lot.circuit, &trace, w).as_canonical_u64()
+    });
+    assert_eq!(q_trace, q);
 }
 
 /// N3a: for a losing note, `(q − 1, r + V)`, every limb in range, satisfies
@@ -986,6 +1015,11 @@ macro_rules! suite_tests {
             #[test]
             fn threshold_matches_native() {
                 super::threshold_matches_native::<S>();
+            }
+
+            #[test]
+            fn largest_quotient_accepted() {
+                super::largest_quotient_accepted::<S>();
             }
 
             #[test]

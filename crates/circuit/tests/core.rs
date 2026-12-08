@@ -1,11 +1,16 @@
 //! Tests of the circuit core on the four suites: wires, gates, the byte range
-//! checks and the wire bus on one batch-STARK AIR, without hash calls.
+//! checks and the wire bus on one batch-STARK AIR, without hash calls (but
+//! for the hash circuit of the zero-knowledge smoke test).
 //!
 //! - An honest circuit (`c = a·b`, `d = c + 5`, `a` witness, `b` and `d`
 //!   public) proves and verifies, with the Keccak test configuration, the
 //!   suite configuration, and the zero-knowledge smoke configuration
 //!   (preprocessed columns, both buses and the hiding PCS together, with a
-//!   shared verifier key: see `zk_smoke_preprocessed_and_bus`).
+//!   shared verifier key: see `zk_smoke_preprocessed_and_bus`). So does,
+//!   under the zero-knowledge smoke configuration, a small hash circuit (a
+//!   sponge and a 2-level Merkle path: periodic columns, next-row reads,
+//!   input and output ports, `Link`); a key derived afresh rejects both
+//!   (plan 2c, R2).
 //! - A tampered use cell, a tampered public value and an out-of-range value
 //!   are rejected by `check`; a proof does not verify against another public
 //!   vector, a public vector of another length, or another circuit.
@@ -20,10 +25,10 @@ use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use p3_lookup::LookupTerminal;
 use pq_air::AirSuite;
 use pq_circuit::{
-    CellRole, CheckError, Circuit, CircuitBuilder, LayoutFault, Prepared, Shape, VerifyError, Wire,
-    WitnessError, suite_config, test_config, zk_smoke_config,
+    CellRole, CheckError, Circuit, CircuitBuilder, LaneBinding, LayoutFault, Prepared, Shape,
+    VerifyError, Wire, WitnessError, suite_config, test_config, zk_smoke_config,
 };
-use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo};
+use pq_primitives::{Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, MerklePath, path_root};
 
 /// `c = a·b`, `d2 = c + k`, `d2 = d`: `a` witness, `b` and `d` public (in
 /// that order).
@@ -58,6 +63,53 @@ fn mul_chain_io<S: AirSuite>() -> (Vec<S::F>, Vec<S::F>) {
         vec![S::F::from_u64(7), S::F::from_u64(26)],
         vec![S::F::from_u64(3)],
     )
+}
+
+/// The hash circuit of the zero-knowledge smoke test: `leaf = hash(KDF,
+/// sk)`, then a 2-level Merkle path (`merkle_root`) from it, its root the
+/// `D` public values. The odd `sk` elements and the level-0 bit also enter
+/// a gate, so their lanes are port uses (on kb-rpo the bit's slot is read
+/// by the second port); the others are laid out as their lanes. Level 0's
+/// sibling is on the left (bit 1), level 1's on the right (bit 0), so both
+/// `Link` cases occur. Returns the circuit and its `(publics, witness)`:
+/// the native root, then `sk`, the siblings and the bits.
+fn hash_path<S: AirSuite>() -> (Circuit<S>, Vec<S::F>, Vec<S::F>) {
+    const DEPTH: usize = 2;
+    let d = S::DIGEST_LEN;
+    let mut b = CircuitBuilder::<S>::new();
+    let root_pub = b.public(d);
+    let sk: Vec<Wire> = (0..S::SECRET_LEN).map(|_| b.witness()).collect();
+    for &w in sk.iter().skip(1).step_by(2) {
+        b.assert_eq(w, w);
+    }
+    let siblings: Vec<Vec<Wire>> = (0..DEPTH)
+        .map(|_| (0..d).map(|_| b.witness()).collect())
+        .collect();
+    let bits: Vec<Wire> = (0..DEPTH).map(|_| b.witness()).collect();
+    b.assert_bool(bits[0]);
+    let leaf = b.hash(Dst::Kdf, &sk);
+    let root = b.merkle_root(&leaf, &siblings, &bits);
+    for (&p, &r) in root_pub.iter().zip(&root.digest) {
+        b.assert_eq(p, r);
+    }
+    let circuit = b.build();
+
+    let elems = |from: u64, n: u64| (from..from + n).map(S::F::from_u64).collect::<Vec<_>>();
+    let sk_values = elems(11, S::SECRET_LEN as u64);
+    let path = MerklePath {
+        nodes: (0..DEPTH as u64)
+            .map(|i| Digest(elems(100 * (i + 1), d as u64)))
+            .collect(),
+        selectors: vec![true, false],
+    };
+    let leaf_value = S::hash(Dst::Kdf, &sk_values);
+    let publics = path_root::<S>(&leaf_value, &path).0;
+    let mut witness = sk_values;
+    for node in &path.nodes {
+        witness.extend_from_slice(&node.0);
+    }
+    witness.extend(path.selectors.iter().map(|&bit| S::F::from_bool(bit)));
+    (circuit, publics, witness)
 }
 
 /// A cell of `wire` with role `role`.
@@ -557,39 +609,62 @@ macro_rules! suite_tests {
                 assert_eq!(terminal, PrimeCharacteristicRing::ZERO);
             }
 
+            /// Proves `circuit` under the ZK smoke configuration with a
+            /// shared key; checks that the proof verifies with it, that a
+            /// changed public value `tamper` is rejected, and that a key
+            /// derived afresh rejects the proof (R2).
+            fn zk_smoke(circuit: &Circuit<S>, publics: &[F], witness: &[F], tamper: usize) {
+                let config = zk_smoke_config::<S>();
+                // The hiding Merkle tree salts every commitment, the
+                // preprocessed one included: the key is computed once and
+                // shared by prover and verifier.
+                let data = circuit.setup(&config).expect("setup");
+                let proof = circuit
+                    .prove_with(&config, &data, publics, witness)
+                    .expect("ZK prover");
+                circuit
+                    .verify_with(&config, &data.common, publics, &proof)
+                    .expect("ZK verifier");
+                let mut tampered = publics.to_vec();
+                tampered[tamper] += F::ONE;
+                assert!(matches!(
+                    circuit.verify_with(&config, &data.common, &tampered, &proof),
+                    Err(VerifyError::Rejected(_))
+                ));
+                // Known gap (plan 2c, R2): a key derived afresh from the
+                // circuit does not match the prover's, because Plonky3's
+                // `MerkleTreeHidingMmcs::commit` draws random salts for the
+                // preprocessed matrix too. The verifier rejects with
+                // `InvalidPowWitness(Query)` (the transcripts diverge).
+                assert!(matches!(
+                    circuit.verify(&config, publics, &proof),
+                    Err(VerifyError::Rejected(_))
+                ));
+            }
+
+            /// The ZK smoke test (handover 7): preprocessed columns, the
+            /// bus and the hiding PCS together, on the gate part
+            /// (`mul_chain`) and on the hash part ([`hash_path`]: periodic
+            /// columns, next-row reads, input and output ports, `Link`; on
+            /// kb-rpo the second input port), with a shared key.
             #[test]
             #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
             fn zk_smoke_preprocessed_and_bus() {
                 let m = mul_chain::<S>();
                 let (publics, witness) = mul_chain_io::<S>();
-                let config = zk_smoke_config::<S>();
-                // The hiding Merkle tree salts every commitment, the
-                // preprocessed one included: the key is computed once and
-                // shared by prover and verifier.
-                let data = m.circuit.setup(&config).expect("setup");
-                let proof = m
-                    .circuit
-                    .prove_with(&config, &data, &publics, &witness)
-                    .expect("ZK prover");
-                m.circuit
-                    .verify_with(&config, &data.common, &publics, &proof)
-                    .expect("ZK verifier");
-                let mut tampered = publics.clone();
-                tampered[1] += F::ONE;
-                assert!(
-                    m.circuit
-                        .verify_with(&config, &data.common, &tampered, &proof)
-                        .is_err()
-                );
-                // Known gap (plan 2c, handover 6): a key derived afresh from
-                // the circuit does not match the prover's, because Plonky3's
-                // `MerkleTreeHidingMmcs::commit` draws random salts for the
-                // preprocessed matrix too. The verifier rejects with
-                // `InvalidPowWitness(Query)` (the transcripts diverge).
+                zk_smoke(&m.circuit, &publics, &witness, 1);
+
+                let (circuit, publics, witness) = hash_path::<S>();
+                assert_eq!(circuit.hash_schedule().len(), 3);
                 assert!(matches!(
-                    m.circuit.verify(&config, &publics, &proof),
-                    Err(VerifyError::Rejected(_))
+                    circuit.lane_binding(0, 0),
+                    Some(LaneBinding::Witness(_))
                 ));
+                assert_eq!(circuit.lane_binding(0, 1), Some(LaneBinding::Port));
+                assert_eq!(circuit.lane_binding(1, 0), Some(LaneBinding::Link));
+                let trace = circuit.trace(&publics, &witness).expect("trace");
+                assert_eq!(circuit.check(&trace, &publics), Ok(()));
+                zk_smoke(&circuit, &publics, &witness, publics.len() - 1);
             }
 
             /// A prepared circuit (built and committed once) proves and
