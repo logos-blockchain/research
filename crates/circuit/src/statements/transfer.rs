@@ -179,11 +179,6 @@ pub fn transfer_circuit<S: AirSuite>() -> Circuit<S> {
     transfer_circuit_wires::<S>().circuit
 }
 
-/// The next gate row (the row the next `gate` call takes).
-fn next_row<S: AirSuite>(b: &CircuitBuilder<S>) -> usize {
-    b.program.rows.len()
-}
-
 fn witnesses<S: AirSuite>(b: &mut CircuitBuilder<S>, n: usize) -> Vec<Wire> {
     (0..n).map(|_| b.witness()).collect()
 }
@@ -191,7 +186,7 @@ fn witnesses<S: AirSuite>(b: &mut CircuitBuilder<S>, n: usize) -> Vec<Wire> {
 /// `(1 − flag)·v = 0`, i.e. `v − flag·v = 0`: one gate; returns its row.
 fn zero_unless<S: AirSuite>(b: &mut CircuitBuilder<S>, flag: Wire, v: Wire) -> usize {
     let (zero, one) = (S::F::ZERO, S::F::ONE);
-    let row = next_row(b);
+    let row = b.num_gate_rows();
     gate(b, -one, [zero, one, zero, zero], zero, [flag, v, v, v]);
     row
 }
@@ -224,7 +219,7 @@ pub fn assert_active_nullifiers_distinct<S: AirSuite>(
                 both,
                 distinct,
                 // The gadget's last gate.
-                row: next_row(b) - 1,
+                row: b.num_gate_rows() - 1,
             });
         }
     }
@@ -287,7 +282,7 @@ fn balance<S: AirSuite>(
             terms.push((-S::F::from_u64(1 << bits), c));
         }
         assert_lin(b, &terms, zero);
-        c5.rows.push(next_row(b) - 1);
+        c5.rows.push(b.num_gate_rows() - 1);
         if let Some(c) = carry {
             range_signed(b, c, -8, 7);
             c5.carries.push(c);
@@ -356,7 +351,7 @@ pub fn transfer_circuit_wires<S: AirSuite>() -> TransferCircuit<S> {
         let mut c3_rows = Vec::with_capacity(d);
         for (&r, &t) in root.digest.iter().zip(&tx_cm_root) {
             let delta = b.sub(r, t);
-            c3_rows.push(next_row(&b));
+            c3_rows.push(b.num_gate_rows());
             gate(&mut b, one, [zero; 4], zero, [a, delta, delta, delta]);
             root_diff.push(delta);
         }

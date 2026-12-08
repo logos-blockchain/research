@@ -16,7 +16,9 @@
 //!   limb range checks. A window slot with a limb `≥ 2^b` (the same
 //!   integer): rejected (O1).
 //! - Role flags: two flags set, none, or a flag 2 (the sum kept 1):
-//!   rejected.
+//!   rejected. The mix attack (`(1, 1, −1)` on a Core instance, one case per
+//!   flag position and `(1, a, −a)`: the role check holds, the key is free)
+//!   is rejected by exactly the non-bit flag's bit constraint.
 //! - N1a (Q4's unspent part): a spent note's low leaf `(low_nf, nf)` with an
 //!   element of `next_nf` decomposed as `[nf_e] + p` (KoalaBear full
 //!   witness; every suite on the unspent builder function). N1b on the PoW
@@ -588,11 +590,14 @@ fn window_slot_limbs_ranged<S: AirSuite>() {
 // Role flags
 
 /// The role flags are bits summing to 1: two flags set, none, or a flag 2
-/// with another `−1` (the sum kept 1), each rejected by its constraint, the
-/// first failing constraint of the trace. Quotas `3000, 2000, 1000` and
-/// `index = 500` keep the muxed quota of every case but "none" in
-/// `(index, 2^20)`, so that nothing else fails; with no flag the muxed
-/// quota is 0 and Q2's range check fails too (the byte bus, checked first).
+/// with another `−1` (the sum kept 1), each rejected by its flag constraint,
+/// the first failing constraint of the trace (later rows fail too: the
+/// role check and the key nullifier follow the cheating flags; the
+/// mix-attack test [`role_flag_mix_rejected`] isolates the flag
+/// constraints). Quotas `3000, 2000, 1000` and `index = 500` keep the muxed
+/// quota of every case but "none" in `(index, 2^20)`; with no flag the
+/// muxed quota is 0 and Q2's range check fails too (the byte bus, checked
+/// first).
 fn role_flags<S: AirSuite>() {
     let t = poq_circuit_wires::<S>();
     let (mut p, mut w) = instance::<S>(300, QuotaRole::Core);
@@ -645,6 +650,96 @@ fn role_flags<S: AirSuite>() {
             t.circuit.constraints_hold(&trace, &publics),
             Err(CheckError::Constraint { row }),
             "{what}: the first failing constraint"
+        );
+    }
+}
+
+/// The role-flag mix attack: flags summing to 1 with one of them not a bit,
+/// chosen so that the role check holds — e.g. `(1, 1, −1)` on a Core
+/// instance (`registered = 1`, `leader = pow_wins = 0`), whose key
+/// `core_sk + staking_sk − pow_nonce` is free (`staking_sk`, `pow_nonce` are
+/// any witness): unlimited key nullifiers for one registered key. Each case
+/// publishes the key nullifier its cheating key and `x` give (read from the
+/// trace), so that Q2, the role check and the key-nullifier equality all
+/// hold (checked on the cells), and only the bit constraint of the non-bit
+/// flag rejects it: `check` and `constraints_hold` fail exactly on its row.
+/// One case per flag position, and the general `(1, a, −a)`.
+fn role_flag_mix_rejected<S: AirSuite>() {
+    let t = poq_circuit_wires::<S>();
+    let layout = poq_public_layout::<S>();
+    let flags = t.wires.witness.role;
+    let (one, minus) = (S::F::ONE, S::F::NEG_ONE);
+    let a = S::F::from_u64(5);
+    for (role, quotas, v, i, what) in [
+        (
+            QuotaRole::Core,
+            (4000, 2000, 1000),
+            [one, one, minus],
+            2,
+            "(1, 1, −1), Core",
+        ),
+        (
+            QuotaRole::Core,
+            (4000, 2000, 1000),
+            [one, minus, one],
+            1,
+            "(1, −1, 1), Core",
+        ),
+        (
+            QuotaRole::Pow,
+            (1000, 2000, 4000),
+            [minus, one, one],
+            0,
+            "(−1, 1, 1), Pow",
+        ),
+        (
+            QuotaRole::Core,
+            (4000, 2000, 1000),
+            [one, a, -a],
+            1,
+            "(1, 5, −5), Core",
+        ),
+    ] {
+        let (mut p, mut w) = instance::<S>(310 + i as u64, role);
+        (p.core_quota, p.leader_quota, p.pow_quota) = quotas;
+        w.index = 500;
+        let honest_kn = check_poq::<S>(&p, &w).expect("honest");
+        let [mut publics, witness] = io::<S>(&p, &w);
+        let overrides: Vec<(Wire, S::F)> = flags.into_iter().zip(v).collect();
+        // The cheating key and x, from the trace; their key nullifier.
+        let trace = t
+            .circuit
+            .trace_with_overrides(&publics, &witness, &overrides)
+            .expect("trace");
+        let cells = |ws: &[Wire]| -> Vec<S::F> {
+            ws.iter().map(|&x| value(&t.circuit, &trace, x)).collect()
+        };
+        let index = value(&t.circuit, &trace, t.wires.witness.index);
+        let sr = selection_randomness::<S>(&cells(&t.wires.key), index, &cells(&t.wires.x));
+        let kn = S::hash(Dst::KeyNullifierV1, &sr.0);
+        assert_ne!(kn, honest_kn, "{what}: a fresh key nullifier");
+        publics[layout.key_nullifier.clone()].copy_from_slice(&kn.0);
+        let trace = t
+            .circuit
+            .trace_with_overrides(&publics, &witness, &overrides)
+            .expect("trace");
+        // Every other part holds: the role check and the key nullifier.
+        let bits = cells(&[t.wires.registered.bit, t.wires.leader, t.wires.pow_wins]);
+        let check: S::F = v.iter().zip(&bits).map(|(&r, &b)| r * b).sum();
+        assert_eq!(check, one, "{what}: the role check holds");
+        assert_eq!(cells(&t.wires.key_nullifier_out.digest), kn.0, "{what}");
+        let quota = value(&t.circuit, &trace, t.wires.quota).as_canonical_u64();
+        assert!((501..1 << QUOTA_BITS).contains(&quota), "{what}: Q2 holds");
+        let row = t.wires.flag_rows[i];
+        assert_eq!(
+            t.circuit.check(&trace, &publics),
+            Err(CheckError::Constraint { row }),
+            "{what}"
+        );
+        assert_eq!(
+            t.circuit.constraints_hold(&trace, &publics),
+            Err(CheckError::Constraint { row }),
+            "{what}"
         );
     }
 }
@@ -1442,6 +1537,11 @@ macro_rules! suite_tests {
             #[test]
             fn role_flags() {
                 super::role_flags::<S>();
+            }
+
+            #[test]
+            fn role_flag_mix_rejected() {
+                super::role_flag_mix_rejected::<S>();
             }
 
             #[test]

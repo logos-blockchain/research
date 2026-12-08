@@ -99,18 +99,13 @@ use super::encoding::{
 };
 use super::pol::{AgedNoteInputs, AgedNoteWires, LotteryWires, aged_note, pol_lottery};
 use crate::gadgets::{
-    BigLimbs, ChainWires, TicketWires, assert_below_vrf_order, assert_le, canonical_limbs,
-    digest_is_zero_bit, digest_lt_bit_canonical, eq_bit, from_encoding, gate, select,
-    ticket_int_wires, wins_bit,
+    BigLimbs, ChainWires, DigestEqWires, TicketWires, assert_below_vrf_order, assert_le,
+    canonical_limbs, digest_eq_bit_wires, digest_is_zero_bit, digest_lt_bit_canonical,
+    from_encoding, gate, select, ticket_int_wires, wins_bit,
 };
 use crate::{
     Circuit, CircuitBuilder, CircuitConfig, HashOut, Proof, ProveError, VerifyError, Wire,
 };
-
-/// The next gate row (the row the next `gate` call takes).
-fn next_row<S: AirSuite>(b: &CircuitBuilder<S>) -> usize {
-    b.num_gate_rows()
-}
 
 fn witnesses<S: AirSuite>(b: &mut CircuitBuilder<S>, n: usize) -> Vec<Wire> {
     (0..n).map(|_| b.witness()).collect()
@@ -139,45 +134,11 @@ fn range_rows<S: AirSuite>(
     limbs
         .iter()
         .map(|&x| {
-            let start = next_row(b);
+            let start = b.num_gate_rows();
             b.range_bits(x, bits);
-            start..next_row(b)
+            start..b.num_gate_rows()
         })
         .collect()
-}
-
-/// The wires of an equality bit of digests ([`digest_eq_bits`]).
-#[derive(Clone, Debug)]
-pub struct DigestEqWires {
-    /// The per-element equality bits.
-    pub eqs: Vec<Wire>,
-    /// The gate rows of each element's inverse gadget.
-    pub rows: Vec<Range<usize>>,
-    /// Their product: the bit `x = y`.
-    pub bit: Wire,
-}
-
-/// The bit `x = y` on all `D` elements (O5): the per-element [`eq_bit`]s
-/// (inverse gadgets: each the right bit whatever the hints) and their
-/// product, as `gadgets::digest_eq_bit`, with each element's rows.
-pub fn digest_eq_bits<S: AirSuite>(
-    b: &mut CircuitBuilder<S>,
-    x: &[Wire],
-    y: &[Wire],
-) -> DigestEqWires {
-    assert!(
-        !x.is_empty() && x.len() == y.len(),
-        "digest_eq_bits: digests of one non-zero length"
-    );
-    let mut eqs = Vec::with_capacity(x.len());
-    let mut rows = Vec::with_capacity(x.len());
-    for (&u, &v) in x.iter().zip(y) {
-        let start = next_row(b);
-        eqs.push(eq_bit(b, u, v));
-        rows.push(start..next_row(b));
-    }
-    let bit = eqs[1..].iter().fold(eqs[0], |acc, &e| b.mul(acc, e));
-    DigestEqWires { eqs, rows, bit }
 }
 
 /// The wires of Q4's unspent part ([`unspent_bit`]).
@@ -226,15 +187,15 @@ pub fn unspent_bit<S: AirSuite>(
     next_nf: &[Wire],
 ) -> UnspentBitWires {
     let (one, zero) = (S::F::ONE, S::F::ZERO);
-    let start = next_row(b);
+    let start = b.num_gate_rows();
     let low_limbs: Vec<Vec<Wire>> = low_nf.iter().map(|&x| canonical_limbs(b, x)).collect();
     let nf_limbs: Vec<Vec<Wire>> = nf.iter().map(|&x| canonical_limbs(b, x)).collect();
     let mut next_limbs = Vec::with_capacity(next_nf.len());
     let mut next_canonical_rows = Vec::with_capacity(next_nf.len());
     for &x in next_nf {
-        let s = next_row(b);
+        let s = b.num_gate_rows();
         next_limbs.push(canonical_limbs(b, x));
-        next_canonical_rows.push(s..next_row(b));
+        next_canonical_rows.push(s..b.num_gate_rows());
     }
     let low_lt = digest_lt_bit_canonical(b, low_nf, &low_limbs, nf, &nf_limbs);
     let next_lt = digest_lt_bit_canonical(b, nf, &nf_limbs, next_nf, &next_limbs);
@@ -259,7 +220,7 @@ pub fn unspent_bit<S: AirSuite>(
         is_zero,
         above,
         bit,
-        rows: start..next_row(b),
+        rows: start..b.num_gate_rows(),
     }
 }
 
@@ -488,11 +449,11 @@ pub fn poq_circuit_wires<S: AirSuite>() -> PoqCircuit<S> {
 
     // The role flags: bits, one-hot.
     let flag_rows = role.map(|r| {
-        let row = next_row(&b);
+        let row = b.num_gate_rows();
         b.assert_bool(r);
         row
     });
-    let flag_sum_row = next_row(&b);
+    let flag_sum_row = b.num_gate_rows();
     b.assert_lin(&[(one, role[0]), (one, role[1]), (one, role[2])], -one);
 
     // Q1: the slots' limbs below 2^b (L5, O1), first ≤ pol_sl ≤ last.
@@ -503,22 +464,22 @@ pub fn poq_circuit_wires<S: AirSuite>() -> PoqCircuit<S> {
     let last_le = assert_le(&mut b, &pol_sl, &window_last, bits);
 
     // Q2: index, quota < 2^20, index < quota.
-    let start = next_row(&b);
+    let start = b.num_gate_rows();
     b.range_bits(index, quota_bits);
-    let index_rows = start..next_row(&b);
+    let index_rows = start..b.num_gate_rows();
     let quota = mux3(&mut b, role, [core_quota, leader_quota, pow_quota]);
-    let start = next_row(&b);
+    let start = b.num_gate_rows();
     b.range_bits(quota, quota_bits);
-    let quota_rows = start..next_row(&b);
-    let start = next_row(&b);
+    let quota_rows = start..b.num_gate_rows();
+    let start = b.num_gate_rows();
     let diff = b.lin(&[(one, quota), (-one, index)], -one);
     b.range_bits(diff, quota_bits);
-    let diff_rows = start..next_row(&b);
+    let diff_rows = start..b.num_gate_rows();
 
     // Q3: registered.
     let zk_id = b.hash(Dst::Kdf, &core_sk);
     let core_root_out = b.merkle_root(&zk_id, &core_siblings, &core_bits);
-    let registered = digest_eq_bits(&mut b, &core_root_out.digest, &core_root);
+    let registered = digest_eq_bit_wires(&mut b, &core_root_out.digest, &core_root);
 
     // Q4: the aged nullifier root (a path follows its leaf: first), the
     // aged branch, the lottery, the unspent part.
@@ -538,26 +499,26 @@ pub fn poq_circuit_wires<S: AirSuite>() -> PoqCircuit<S> {
             set_selectors: &set_selectors,
         },
     );
-    let aged_eq = digest_eq_bits(&mut b, &aged.root.digest, &pol_eligible_aged);
+    let aged_eq = digest_eq_bit_wires(&mut b, &aged.root.digest, &pol_eligible_aged);
     let ticket_input = [&pol_epoch_nonce[..], &pol_sl, &aged.cm.digest, &staking_sk].concat();
     let ticket = b.hash(Dst::LeadV1, &ticket_input);
-    let lottery_start = next_row(&b);
+    let lottery_start = b.num_gate_rows();
     let lottery = pol_lottery(&mut b, &value, &pol_t0, &pol_t1, &ticket.digest);
     let wins = wins_bit(&mut b, &lottery.ticket.ticket, &lottery.threshold.r);
-    let lottery_rows = lottery_start..next_row(&b);
+    let lottery_rows = lottery_start..b.num_gate_rows();
     let nf = b.hash(Dst::NoteNfV1, &[&aged.cm.digest[..], &nf_key].concat());
     let unspent = unspent_bit(&mut b, &low_nf, &nf.digest, &next_nf);
     let aged_wins = b.mul(aged_eq.bit, wins);
     let leader = b.mul(aged_wins, unspent.bit);
 
     // Q0 (pow_blend_difficulty) and Q5.
-    let pow_start = next_row(&b);
+    let pow_start = b.num_gate_rows();
     let difficulty = from_encoding(&mut b, &pow_blend_difficulty, bits);
     let below_difficulty = assert_below_vrf_order(&mut b, &difficulty);
     let pow_ticket = b.hash(Dst::Empty, &[&pow_nonce[..], &pol_epoch_nonce].concat());
     let pow_int = ticket_int_wires(&mut b, &pow_ticket.digest);
     let pow_wins = wins_bit(&mut b, &pow_int.ticket, &difficulty);
-    let pow_rows = pow_start..next_row(&b);
+    let pow_rows = pow_start..b.num_gate_rows();
 
     // The mux: key and x (the Leader padding the constant 0, O4 (f)).
     let key: Vec<Wire> = (0..se)
@@ -572,9 +533,9 @@ pub fn poq_circuit_wires<S: AirSuite>() -> PoqCircuit<S> {
     let mut x = Vec::with_capacity(d);
     let mut x_rows = Vec::with_capacity(d);
     for e in 0..d {
-        let start = next_row(&b);
+        let start = b.num_gate_rows();
         x.push(select(&mut b, role[1], leader_x[e], pol_epoch_nonce[e]));
-        x_rows.push(start..next_row(&b));
+        x_rows.push(start..b.num_gate_rows());
     }
 
     // The role check: r_c·registered + r_l·leader + r_p·pow_wins = 1.
@@ -588,7 +549,7 @@ pub fn poq_circuit_wires<S: AirSuite>() -> PoqCircuit<S> {
         zero,
         [role[1], leader, t, u],
     );
-    let role_row = next_row(&b);
+    let role_row = b.num_gate_rows();
     // r_p·pow_wins + u − 1 = 0.
     gate(
         &mut b,
@@ -602,9 +563,9 @@ pub fn poq_circuit_wires<S: AirSuite>() -> PoqCircuit<S> {
     let sr_input = [&key[..], &[index], &x].concat();
     let selection_randomness = b.hash(Dst::SelectionRandomnessV1, &sr_input);
     let key_nullifier_out = b.hash(Dst::KeyNullifierV1, &selection_randomness.digest);
-    let start = next_row(&b);
+    let start = b.num_gate_rows();
     crate::gadgets::assert_digest_eq(&mut b, &key_nullifier_out.digest, &key_nullifier);
-    let key_nullifier_rows: Vec<usize> = (start..next_row(&b)).collect();
+    let key_nullifier_rows: Vec<usize> = (start..b.num_gate_rows()).collect();
     debug_assert_eq!(key_nullifier_rows.len(), d, "one gate per element");
 
     PoqCircuit {

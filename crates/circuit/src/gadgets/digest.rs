@@ -1,6 +1,8 @@
 //! Digest equality, zero test, order (spec §2.3, §2.6 O1) and distinctness
 //! (O5).
 
+use std::ops::Range;
+
 use p3_field::{Field, PrimeCharacteristicRing};
 use pq_air::AirSuite;
 
@@ -26,12 +28,43 @@ fn product<S: AirSuite>(b: &mut CircuitBuilder<S>, bits: &[Wire]) -> Wire {
 }
 
 /// The bit `x = y` on all `D` elements (O5): the product of the per-element
-/// [`eq_bit`]s. Sound: each factor is the right bit, so the product is 1 iff
-/// every element is equal — no prefix suffices.
+/// [`eq_bit`]s ([`digest_eq_bit_wires`]`.bit`).
 pub fn digest_eq_bit<S: AirSuite>(b: &mut CircuitBuilder<S>, x: &[Wire], y: &[Wire]) -> Wire {
+    digest_eq_bit_wires(b, x, y).bit
+}
+
+/// The internal wires of [`digest_eq_bit_wires`] (negative tests).
+#[derive(Clone, Debug)]
+pub struct DigestEqWires {
+    /// The per-element equality bits.
+    pub eqs: Vec<Wire>,
+    /// The gate rows of each element's inverse gadget.
+    pub rows: Vec<Range<usize>>,
+    /// Their product: the bit `x = y`.
+    pub bit: Wire,
+}
+
+/// [`digest_eq_bit`], with the per-element bits and their rows: one
+/// [`eq_bit`] per element (an inverse gadget, the right bit whatever its
+/// hints), then their product, one `mul` gate per factor after the first.
+///
+/// Sound: each factor is the right bit, so the product is 1 iff every
+/// element is equal — no prefix suffices (O5).
+pub fn digest_eq_bit_wires<S: AirSuite>(
+    b: &mut CircuitBuilder<S>,
+    x: &[Wire],
+    y: &[Wire],
+) -> DigestEqWires {
     check_lengths(x, y);
-    let eqs: Vec<Wire> = x.iter().zip(y).map(|(&u, &v)| eq_bit(b, u, v)).collect();
-    product(b, &eqs)
+    let mut eqs = Vec::with_capacity(x.len());
+    let mut rows = Vec::with_capacity(x.len());
+    for (&u, &v) in x.iter().zip(y) {
+        let start = b.num_gate_rows();
+        eqs.push(eq_bit(b, u, v));
+        rows.push(start..b.num_gate_rows());
+    }
+    let bit = product(b, &eqs);
+    DigestEqWires { eqs, rows, bit }
 }
 
 /// `x = y` on all `D` elements (O5), required: one equality per element.

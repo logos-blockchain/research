@@ -16,7 +16,7 @@
 //!   [`constant_big`], [`mul_add`], the no-wrap rule [`assert_no_wrap`].
 //! - the lottery (§2.4, O3, §4.2): [`threshold`], [`ticket_int`],
 //!   [`wins_bit`], [`assert_wins`], [`assert_below_vrf_order`].
-//! - digests: [`digest_eq_bit`], [`assert_digest_eq`],
+//! - digests: [`digest_eq_bit`] ([`digest_eq_bit_wires`]), [`assert_digest_eq`],
 //!   [`digest_is_zero_bit`] (O5); the order of §2.3, per element
 //!   ([`digest_lt_bit`], [`digest_lt_bit_canonical`]) and one-hot
 //!   ([`assert_digest_lt`]); distinctness ([`assert_distinct_when`], O5).
@@ -42,8 +42,9 @@ pub use compare::{
     lt_bit, select,
 };
 pub use digest::{
-    DistinctWires, OneHotLt, assert_digest_eq, assert_digest_lt, assert_distinct_when,
-    digest_eq_bit, digest_is_zero_bit, digest_lt_bit, digest_lt_bit_canonical,
+    DigestEqWires, DistinctWires, OneHotLt, assert_digest_eq, assert_digest_lt,
+    assert_distinct_when, digest_eq_bit, digest_eq_bit_wires, digest_is_zero_bit, digest_lt_bit,
+    digest_lt_bit_canonical,
 };
 pub use limbs::{range_limbs, range_signed, split};
 pub use lottery::{
@@ -78,7 +79,10 @@ pub(crate) fn pow2<F: PrimeCharacteristicRing>(k: usize) -> F {
 }
 
 /// Constrains `Σ c_i·w_i + c = 0` with every constant wire folded into `c`
-/// and zero coefficients dropped: a constant costs no gate slot.
+/// and zero coefficients dropped: a constant costs no gate slot. The
+/// constant's value is then a coefficient of the gate (preprocessed), not a
+/// cell: no prover can set it (the PoQ Leader padding of O4 (f), through
+/// [`select`], relies on this).
 pub(crate) fn assert_lin<S: AirSuite>(b: &mut CircuitBuilder<S>, terms: &[(S::F, Wire)], c: S::F) {
     let mut c = c;
     let mut kept = Vec::with_capacity(terms.len());

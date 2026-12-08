@@ -81,20 +81,15 @@ use crate::{
     Circuit, CircuitBuilder, CircuitConfig, HashOut, Proof, ProveError, VerifyError, Wire,
 };
 
-/// The next gate row (the row the next `gate` call takes).
-fn next_row<S: AirSuite>(b: &CircuitBuilder<S>) -> usize {
-    b.program.rows.len()
-}
-
 fn witnesses<S: AirSuite>(b: &mut CircuitBuilder<S>, n: usize) -> Vec<Wire> {
     (0..n).map(|_| b.witness()).collect()
 }
 
 /// `x = y` on every element (O5), one gate each; returns the gate rows.
 fn digest_eq_rows<S: AirSuite>(b: &mut CircuitBuilder<S>, x: &[Wire], y: &[Wire]) -> Vec<usize> {
-    let start = next_row(b);
+    let start = b.num_gate_rows();
     assert_digest_eq(b, x, y);
-    let rows: Vec<usize> = (start..next_row(b)).collect();
+    let rows: Vec<usize> = (start..b.num_gate_rows()).collect();
     debug_assert_eq!(rows.len(), x.len(), "one gate per element");
     rows
 }
@@ -262,23 +257,23 @@ pub fn assert_unspent<S: AirSuite>(
     next_nf: &[Wire],
 ) -> UnspentWires {
     let (one, zero) = (S::F::ONE, S::F::ZERO);
-    let p4_start = next_row(b);
+    let p4_start = b.num_gate_rows();
     let p4 = assert_digest_lt(b, low_nf, nf);
-    let p4_rows = p4_start..next_row(b);
+    let p4_rows = p4_start..b.num_gate_rows();
 
-    let p5_start = next_row(b);
+    let p5_start = b.num_gate_rows();
     let nf_limbs: Vec<Vec<Wire>> = nf.iter().map(|&x| canonical_limbs(b, x)).collect();
     let mut next_limbs = Vec::with_capacity(next_nf.len());
     let mut next_canonical_rows = Vec::with_capacity(next_nf.len());
     for &x in next_nf {
-        let start = next_row(b);
+        let start = b.num_gate_rows();
         next_limbs.push(canonical_limbs(b, x));
-        next_canonical_rows.push(start..next_row(b));
+        next_canonical_rows.push(start..b.num_gate_rows());
     }
     let lt = digest_lt_bit_canonical(b, nf, &nf_limbs, next_nf, &next_limbs);
     let is_zero = digest_is_zero_bit(b, next_nf);
     // −z·lt + z + lt − 1 = 0.
-    let row = next_row(b);
+    let row = b.num_gate_rows();
     gate(
         b,
         -one,
@@ -295,7 +290,7 @@ pub fn assert_unspent<S: AirSuite>(
         is_zero,
         lt,
         row,
-        p5_rows: p5_start..next_row(b),
+        p5_rows: p5_start..b.num_gate_rows(),
     }
 }
 
@@ -481,10 +476,10 @@ pub fn pol_circuit_wires<S: AirSuite>() -> PolCircuit<S> {
     let ticket = b.hash(Dst::LeadV1, &ticket_input);
 
     // P0, the lottery, P2.
-    let lottery_start = next_row(&b);
+    let lottery_start = b.num_gate_rows();
     let lottery = pol_lottery(&mut b, &value, &t0, &t1, &ticket.digest);
     let wins = assert_wins(&mut b, &lottery.ticket.ticket, &lottery.threshold.r);
-    let lottery_rows = lottery_start..next_row(&b);
+    let lottery_rows = lottery_start..b.num_gate_rows();
 
     // P1.
     let p1_rows = digest_eq_rows(&mut b, &aged.root.digest, &eligible_aged);

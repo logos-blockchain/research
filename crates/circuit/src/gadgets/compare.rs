@@ -220,6 +220,13 @@ pub fn eq_bit_wires<S: AirSuite>(b: &mut CircuitBuilder<S>, x: Wire, y: Wire) ->
 
 /// `bit ? x : y`, as `bit·(x − y) + y` (2 gate rows). `bit` must be a bit
 /// (constrained by the caller).
+///
+/// A constant `x` or `y` (a [`CircuitBuilder::constant`] wire) is folded into
+/// the coefficients of the difference gate (`assert_lin`): the constraints
+/// are `δ = x − y` with the constant a preprocessed literal, and
+/// `bit·δ + y − out = 0`. For `x` the constant 0 (the PoQ Leader padding,
+/// O4 (f)) this is `out = y − bit·y`: no cell holds the 0, so a prover
+/// cannot set it.
 pub fn select<S: AirSuite>(b: &mut CircuitBuilder<S>, bit: Wire, x: Wire, y: Wire) -> Wire {
     let (one, zero) = (S::F::ONE, S::F::ZERO);
     let delta = lin(b, &[(one, x), (-one, y)], zero);
