@@ -242,6 +242,12 @@ impl<S: AirSuite> CircuitBuilder<S> {
         w
     }
 
+    /// The gate rows recorded so far: the row the next gate takes (gadget
+    /// callers record the rows of a constraint with it).
+    pub fn num_gate_rows(&self) -> usize {
+        self.program.rows.len()
+    }
+
     /// The value of `w` if it is a [`Self::constant`] wire.
     pub(crate) fn constant_value(&self, w: Wire) -> Option<S::F> {
         self.assert_wire(w);

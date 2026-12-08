@@ -5,16 +5,19 @@
 //! its outputs, each in its §2.5 encoding — flags one element each, digests
 //! `D` elements, 64-bit integers their limbs (§2.1), `excess_value` its
 //! `K` limbs (3 × 32 / 5 × 16 bits), the lottery constants `t0`, `t1`
-//! their `⌈log2(VRF_order) / b⌉` limbs (6 × 32 / 10 × 16 bits), `msg`
-//! `bytes_to_elems` of its 32 bytes (5 / 11 elements, bound by the
-//! transcript only).
+//! (`pol_t0`, `pol_t1`, `pow_blend_difficulty`) their
+//! `⌈log2(VRF_order) / b⌉` limbs (6 × 32 / 10 × 16 bits), the PoQ quotas
+//! one element each, `msg` `bytes_to_elems` of its 32 bytes (5 / 11
+//! elements) and `k_part_*` of their 16 bytes (3 / 6 elements), the byte
+//! inputs bound by the transcript only.
 
 use std::ops::Range;
 
 use num_bigint::BigUint;
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
-use pq_primitives::{Limbs, Suite, bytes_to_elems, limb_layout, vrf_order};
+use pq_primitives::{Digest, Limbs, Suite, bytes_to_elems, limb_layout, vrf_order};
 use pq_statements::pol::{DEPTH as POL_DEPTH, PolOutputs, PolPublic, PolWitness};
+use pq_statements::poq::{CORE_DEPTH, DEPTH as POQ_DEPTH, PoqPublic, PoqWitness, QuotaRole};
 use pq_statements::transfer::{
     DEPTH, MAX_INPUTS, MAX_OUTPUTS, TransferOutputs, TransferPublic, TransferWitness,
 };
@@ -49,6 +52,9 @@ pub enum PublicEncodingError {
     /// capacity of its limbs (192 / 160): it has no encoding. A constant in
     /// `[VRF_order, 2^bits)` has one; the circuit rejects it (P0).
     ConstantOutOfRange { field: &'static str, bits: usize },
+    /// A PoQ quota (`field`) `≥ p`: it has no encoding as one element
+    /// (§2.5; KoalaBear only, where a `u32` can exceed `p`).
+    QuotaOutOfRange { field: &'static str, quota: u32 },
 }
 
 impl std::fmt::Display for PublicEncodingError {
@@ -63,6 +69,9 @@ impl std::fmt::Display for PublicEncodingError {
             Self::ExcessOutOfRange(e) => write!(f, "excess_value {e} has no encoding"),
             Self::ConstantOutOfRange { field, bits } => {
                 write!(f, "{field} ≥ 2^{bits} has no encoding")
+            }
+            Self::QuotaOutOfRange { field, quota } => {
+                write!(f, "{field} = {quota} ≥ p has no encoding")
             }
         }
     }
@@ -434,5 +443,226 @@ pub fn pol_witness<S: Suite>(w: &PolWitness<S::F>) -> Vec<S::F> {
     nodes(&mut v, "set_latest_path", &w.set_latest_path);
     v.extend(digest::<S>("reward_public_key", &w.reward_public_key.0));
     v.extend(secret::<S>("reward_randomness", &w.reward_randomness));
+    v
+}
+
+/// The bytes of `k_part_one`, `k_part_two` (spec §8.1).
+pub const K_PART_BYTES: usize = 16;
+
+/// The elements of a `k_part_*` (spec §2.5): `bytes_to_elems` of its 16
+/// bytes, 3 (Goldilocks) or 6 (KoalaBear).
+pub fn k_part_elems<F: PrimeField64>(k: &[u8; K_PART_BYTES]) -> Vec<F> {
+    bytes_to_elems(k)
+}
+
+/// The element count of a `k_part_*` (3 / 6).
+pub fn k_part_elem_count<F: PrimeField64>() -> usize {
+    bytes_to_elems::<F>(&[0; K_PART_BYTES]).len()
+}
+
+/// The positions of the PoQ public values (spec §8.1 then §8.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoqPublicLayout {
+    /// `core_quota`: one element.
+    pub core_quota: Range<usize>,
+    /// `leader_quota`: one element.
+    pub leader_quota: Range<usize>,
+    /// `pow_quota`: one element.
+    pub pow_quota: Range<usize>,
+    /// `core_root`: a digest.
+    pub core_root: Range<usize>,
+    /// `k_part_one`: 3 / 6 elements, in no constraint.
+    pub k_part_one: Range<usize>,
+    /// `k_part_two`: 3 / 6 elements, in no constraint.
+    pub k_part_two: Range<usize>,
+    /// `pol_epoch_nonce`: a digest.
+    pub pol_epoch_nonce: Range<usize>,
+    /// `pol_t0`: [`vrf_limb_count`] limbs.
+    pub pol_t0: Range<usize>,
+    /// `pol_t1`: [`vrf_limb_count`] limbs.
+    pub pol_t1: Range<usize>,
+    /// `pol_window_first_slot`: `L` limbs.
+    pub pol_window_first_slot: Range<usize>,
+    /// `pol_window_last_slot`: `L` limbs.
+    pub pol_window_last_slot: Range<usize>,
+    /// `pol_eligible_aged`: a digest.
+    pub pol_eligible_aged: Range<usize>,
+    /// `pow_blend_difficulty`: [`vrf_limb_count`] limbs.
+    pub pow_blend_difficulty: Range<usize>,
+    /// Output `key_nullifier`: a digest.
+    pub key_nullifier: Range<usize>,
+    /// The public value count.
+    pub len: usize,
+}
+
+/// The PoQ public-value layout of `S`: 47 values on Goldilocks, 89 on
+/// KoalaBear.
+pub fn poq_public_layout<S: Suite>() -> PoqPublicLayout {
+    let d = S::DIGEST_LEN;
+    let (l, _) = limb_layout::<S::F>();
+    let k = vrf_limb_count::<S>();
+    let kp = k_part_elem_count::<S::F>();
+    let mut at = 0;
+    let mut take = |n: usize| {
+        at += n;
+        at - n..at
+    };
+    let core_quota = take(1);
+    let leader_quota = take(1);
+    let pow_quota = take(1);
+    let core_root = take(d);
+    let k_part_one = take(kp);
+    let k_part_two = take(kp);
+    let pol_epoch_nonce = take(d);
+    let pol_t0 = take(k);
+    let pol_t1 = take(k);
+    let pol_window_first_slot = take(l);
+    let pol_window_last_slot = take(l);
+    let pol_eligible_aged = take(d);
+    let pow_blend_difficulty = take(k);
+    let key_nullifier = take(d);
+    PoqPublicLayout {
+        core_quota,
+        leader_quota,
+        pow_quota,
+        core_root,
+        k_part_one,
+        k_part_two,
+        pol_epoch_nonce,
+        pol_t0,
+        pol_t1,
+        pol_window_first_slot,
+        pol_window_last_slot,
+        pol_eligible_aged,
+        pow_blend_difficulty,
+        key_nullifier,
+        len: at,
+    }
+}
+
+/// The digests of the PoQ public inputs, checked: `core_root`,
+/// `pol_epoch_nonce`, `pol_eligible_aged` of `DIGEST_LEN` elements each
+/// (`check_poq` panics on another length).
+pub(crate) fn check_poq_public_digests<S: Suite>(
+    p: &PoqPublic<S::F>,
+) -> Result<(), PublicEncodingError> {
+    checked_digest::<S>("core_root", 0, &p.core_root.0)?;
+    checked_digest::<S>("pol_epoch_nonce", 0, &p.pol_epoch_nonce.0)?;
+    checked_digest::<S>("pol_eligible_aged", 0, &p.pol_eligible_aged.0)?;
+    Ok(())
+}
+
+/// A quota as one element (§2.5), or [`PublicEncodingError::QuotaOutOfRange`]
+/// if it is `≥ p`.
+fn quota_elem<F: PrimeField64>(field: &'static str, quota: u32) -> Result<F, PublicEncodingError> {
+    if u64::from(quota) < F::ORDER_U64 {
+        Ok(F::from_u32(quota))
+    } else {
+        Err(PublicEncodingError::QuotaOutOfRange { field, quota })
+    }
+}
+
+/// The PoQ public values (spec §2.6 O6): the public inputs of §8.1 —
+/// `core_quota`, `leader_quota`, `pow_quota` (one element each),
+/// `core_root`, `k_part_one`, `k_part_two` (`bytes_to_elems`, 3 / 6
+/// elements each), `pol_epoch_nonce`, `pol_t0`, `pol_t1`
+/// ([`vrf_limb_count`] limbs each), `pol_window_first_slot`,
+/// `pol_window_last_slot` (`L` limbs each), `pol_eligible_aged`,
+/// `pow_blend_difficulty` ([`vrf_limb_count`] limbs) — then the output of
+/// §8.3, `key_nullifier`, in the encodings of §2.5 ([`poq_public_layout`]).
+///
+/// Malformed input is an `Err`, never a panic: a digest of other than
+/// `DIGEST_LEN` elements ([`PublicEncodingError::DigestLength`]), a lottery
+/// constant or difficulty with no encoding
+/// ([`PublicEncodingError::ConstantOutOfRange`]), or a quota `≥ p`
+/// ([`PublicEncodingError::QuotaOutOfRange`]).
+pub fn poq_public_values<S: Suite>(
+    p: &PoqPublic<S::F>,
+    key_nullifier: &Digest<S::F>,
+) -> Result<Vec<S::F>, PublicEncodingError> {
+    let mut v = Vec::with_capacity(poq_public_layout::<S>().len);
+    v.push(quota_elem::<S::F>("core_quota", p.core_quota)?);
+    v.push(quota_elem::<S::F>("leader_quota", p.leader_quota)?);
+    v.push(quota_elem::<S::F>("pow_quota", p.pow_quota)?);
+    v.extend(checked_digest::<S>("core_root", 0, &p.core_root.0)?);
+    v.extend(k_part_elems::<S::F>(&p.k_part_one));
+    v.extend(k_part_elems::<S::F>(&p.k_part_two));
+    v.extend(checked_digest::<S>(
+        "pol_epoch_nonce",
+        0,
+        &p.pol_epoch_nonce.0,
+    )?);
+    v.extend(vrf_limbs::<S>("pol_t0", &p.pol_t0)?);
+    v.extend(vrf_limbs::<S>("pol_t1", &p.pol_t1)?);
+    v.extend(Limbs::<S::F>::from_u64(p.pol_window_first_slot).0);
+    v.extend(Limbs::<S::F>::from_u64(p.pol_window_last_slot).0);
+    v.extend(checked_digest::<S>(
+        "pol_eligible_aged",
+        0,
+        &p.pol_eligible_aged.0,
+    )?);
+    v.extend(vrf_limbs::<S>(
+        "pow_blend_difficulty",
+        &p.pow_blend_difficulty,
+    )?);
+    v.extend(checked_digest::<S>("key_nullifier", 0, &key_nullifier.0)?);
+    Ok(v)
+}
+
+/// The role flags `(r_c, r_l, r_p)` of `role`: one-hot (§8.4 Mux).
+pub fn role_flags<F: PrimeCharacteristicRing>(role: QuotaRole) -> [F; 3] {
+    [QuotaRole::Core, QuotaRole::Leader, QuotaRole::Pow].map(|r| F::from_bool(r == role))
+}
+
+/// The PoQ witness values, in the order of spec §8.2: the role flags
+/// `(r_c, r_l, r_p)` ([`role_flags`]), `index` (one element), `core_sk`
+/// (`SE`), `core_path` (20 nodes, then 20 selectors), `pol_sl` (`L` limbs),
+/// `nf_key`, `staking_sk` (`SE` each), `value` (`L` limbs), `nonce`,
+/// `cm_aged_path` (40 nodes, then 40 selectors), `low_nf`, `next_nf`,
+/// `low_leaf_path` (40 nodes, then 40 selectors), `set_aged_path` (40
+/// nodes), `set_selectors` (40 bits), `pow_nonce` (`SE`). Nodes from the
+/// leaf level up.
+///
+/// # Panics
+///
+/// On a witness of another shape (spec §8.2: it is not a witness of the
+/// statement): secrets of other than `SECRET_LEN` elements, digests of
+/// other than `DIGEST_LEN`, paths of other than 20 (core) or 40 levels.
+pub fn poq_witness<S: Suite>(w: &PoqWitness<S::F>) -> Vec<S::F> {
+    let bits = |name: &str, s: &[bool], depth: usize| {
+        assert_eq!(s.len(), depth, "poq_witness: {name} of {depth} levels");
+        s.iter().map(|&b| S::F::from_bool(b)).collect::<Vec<_>>()
+    };
+    let nodes = |v: &mut Vec<S::F>, name: &str, nodes: &[Digest<S::F>], depth: usize| {
+        assert_eq!(nodes.len(), depth, "poq_witness: {name} of {depth} levels");
+        for node in nodes {
+            v.extend(digest::<S>(name, &node.0));
+        }
+    };
+    let pol = &w.pol;
+    let mut v = Vec::new();
+    v.extend(role_flags::<S::F>(w.role));
+    v.push(S::F::from_u32(w.index));
+    v.extend(secret::<S>("core_sk", &w.core_sk));
+    nodes(&mut v, "core_path", &w.core_path.nodes, CORE_DEPTH);
+    v.extend(bits("core_path", &w.core_path.selectors, CORE_DEPTH));
+    v.extend(Limbs::<S::F>::from_u64(pol.pol_sl).0);
+    v.extend(secret::<S>("nf_key", &pol.nf_key));
+    v.extend(secret::<S>("staking_sk", &pol.staking_sk));
+    v.extend(Limbs::<S::F>::from_u64(pol.value).0);
+    v.extend(digest::<S>("nonce", &pol.nonce.0));
+    nodes(&mut v, "cm_aged_path", &pol.cm_aged_path.nodes, POQ_DEPTH);
+    v.extend(bits("cm_aged_path", &pol.cm_aged_path.selectors, POQ_DEPTH));
+    v.extend(digest::<S>("low_nf", &pol.low_leaf_nf.0));
+    v.extend(digest::<S>("next_nf", &pol.low_leaf_next_nf.0));
+    nodes(&mut v, "low_leaf_path", &pol.low_leaf_path.nodes, POQ_DEPTH);
+    v.extend(bits(
+        "low_leaf_path",
+        &pol.low_leaf_path.selectors,
+        POQ_DEPTH,
+    ));
+    nodes(&mut v, "set_aged_path", &pol.set_aged_path, POQ_DEPTH);
+    v.extend(bits("set_selectors", &pol.set_selectors, POQ_DEPTH));
+    v.extend(secret::<S>("pow_nonce", &w.pow_nonce));
     v
 }
