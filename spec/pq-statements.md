@@ -386,8 +386,8 @@ by `≤ 4.3 · 10^-7` at `α = 1/20`, below the order-2 approximation error ther
   `S = 2^58.6` (GL) / `2^56.6` (KB), below the staking target, and the lottery fell back
   to the order-1 approximation (+0.085 % relative at `α = 1/20`).
 - `k = 3` / `5` meet it: `t1_constant ≈ 2^181.2` (GL) / `2^144.2` (KB), so
-  `⌊t1_constant / S²⌋ ≥ 10600561725322235 ≈ 2^53.2` (GL) / `74163 ≈ 2^16.2` (KB) for
-  every `S < 2^64`. The loss is `< 9.4 · 10^-17` (GL) / `< 1.35 · 10^-5` (KB) for every
+  `⌊t1_constant / S²⌋ ≥ 10600561725322235 ≈ 2^53.2` (GL) / `74163 ≈ 2^16.18` (KB) for
+  every `S < 2^64`. The loss is `< 9.5 · 10^-17` (GL) / `< 1.35 · 10^-5` (KB) for every
   64-bit `S`, and `< 2.8 · 10^-17` / `< 4.0 · 10^-6` up to the hard cap; the actual
   losses are `2.0 · 10^-17` / `3.6 · 10^-6` at the hard cap and `2.0 · 10^-18` /
   `1.2 · 10^-6` at `S = 2^64 − 1` (§4.3).
@@ -736,7 +736,18 @@ permutation's input changed from the first permutation's output.
 every capacity lane, tail lane, Jive zero lane and carried capacity lane of every
 derivation of the table above, and for a digest read from other lanes (g); the second
 element of `[i, 0, …, 0]` (e) and the Leader padding (f) are values of a call's input,
-fixed by the statement AIRs, not by the hash AIR.
+fixed by the statement AIRs, not by the hash AIR. The statement AIRs (`crates/circuit`)
+embed that AIR (`CircuitBuilder::hash`, `compress`, `merkle_root`, every data lane bound
+to a wire: `crates/circuit/tests/hash.rs` `no_unbound_lane`) and fix (e) and (f): (e) the
+right input of output nonce `j` is the constant wires `[j, 0, …, 0]`
+(`statements::transfer`, `CircuitBuilder::constant`, row-0 bus tuples with literal
+fields), (f) the Leader padding is the constant 0 folded into the gate coefficients of
+the `x` mux (`statements::poq`). The statement-level (N4) tests run in all four suites:
+`tests/transfer.rs` `nonce_padding_lane_rejected` (e) and `nullifier_key_reads_first_se`
+(g); `tests/pol.rs` `lottery_ticket_tail_lane_rejected`, `entropy_tail_lane_rejected`
+and `lottery_ticket_capacity_not_carried_rejected` (h); `tests/poq.rs`
+`leader_padding_rejected` (f), `key_nullifier_tail_lane_rejected` and
+`pow_ticket_tail_lane_rejected`.
 
 **O5. Digest equality and distinctness (T6).**
 
@@ -1757,22 +1768,24 @@ cites the obligation of §2.6 that replaces it.
 
 ### 10.1 Gadgets
 
-| Circom | Constraint | Here |
-|---|---|---|
-| `hash_bn/poseidon2_hash.circom` `Poseidon2_hash` | sponge hash, DST as first input | §1.2 tagged sponge, DST in the capacity (§1.3); the length, tag, initial-rate and padding lanes are constants (§2.6 O4) |
-| `hash_bn/poseidon2_perm.circom:204` `Compression` | 2-to-1 compression | §1.4 Jive, lanes `2D..W` constant zero (§2.6 O4); key derivations as tagged hashes (§5.2) |
-| `misc/constants.circom:13-88` | the DST constants | §1.3 `Dst` |
-| `misc/constants.circom:8-11` `INV_2` | `1/2` for the Lagrange selectors | §8.4 Mux |
-| `hash_bn/merkle.circom:9-29` `compute_merkle_root` | the root from a leaf, nodes and selectors | §3.1 `path_root`; the Jive lanes constant (§2.6 O4) |
-| `hash_bn/merkle.circom:34-55` `proof_of_membership` | `out = [root computed = root]` | §3.1 (a path valid for a root); the roots compared on all `D` elements (§2.6 O5) |
-| `misc/comparator.circom:10-60` `SafeFullLessThan` | strict order of two field elements, each decomposed canonically (`Num2Bits_strict`, `:15-16`) | §2.3 digest order; §2.4, §4.2 ticket integers: canonical decomposition (§2.6 O1); for the ticket against the threshold or the difficulty, radix conversion and a borrow chain, since neither is a field element here (§2.6 O3) |
-| `misc/comparator.circom:64-80` `SafeLessThan(n)` | both operands `< 2^n`, then `in[0] < in[1]` | §6.5 C5 and Range: limb columns with bounded carries, not one field element (§2.6 O2); §8.5 Q2: one element `< 2^20` (§2.6 O1) |
-| `misc/comparator.circom:83-104` `DistinctWhenActive` | active entries pairwise distinct | §6.5 C2, by an inverse (§2.6 O5) |
-| `misc/arithmetic.circom:4-16` `Sum64` | sum of the values | §6.5 C5 (integer sums): column sums of limbs, never one field element (§2.6 O2) |
-| `ledger/notes.circom:8-17` | nullifier key | §5.2; constant lanes (§2.6 O4) |
-| `ledger/notes.circom:19-28` | public key | §5.2; constant lanes (§2.6 O4) |
-| `ledger/notes.circom:30-45` | note commitment | §5.2; constant lanes (§2.6 O4) |
-| `ledger/notes.circom:47-58` | note nullifier | §5.2; constant lanes (§2.6 O4) |
+Tests are in `crates/circuit/tests/` unless named otherwise; each runs in the four suites.
+
+| Circom | Constraint | Here | Circuit (`crates/circuit`) and tests |
+|---|---|---|---|
+| `hash_bn/poseidon2_hash.circom` `Poseidon2_hash` | sponge hash, DST as first input | §1.2 tagged sponge, DST in the capacity (§1.3); the length, tag, initial-rate and padding lanes are constants (§2.6 O4) | `CircuitBuilder::hash` on the embedded `pq_air::HashAir` (constraints 1–6; every data lane bound: `tests/hash.rs` `no_unbound_lane`); `tests/hash.rs` `hash_matches_native`, `crates/air/tests/hash.rs` (N4) |
+| `hash_bn/poseidon2_perm.circom:204` `Compression` | 2-to-1 compression | §1.4 Jive, lanes `2D..W` constant zero (§2.6 O4); key derivations as tagged hashes (§5.2) | `CircuitBuilder::compress` (Jive on `HashAir`); `tests/hash.rs` `hash_matches_native`; `tests/transfer.rs` `nonce_padding_lane_rejected` |
+| `misc/constants.circom:13-88` | the DST constants | §1.3 `Dst` | the tags in `HashAir`'s preprocessed initial capacity; `tests/hash.rs` `hash_matches_native` (every derivation of §5.2) |
+| `misc/constants.circom:8-11` `INV_2` | `1/2` for the Lagrange selectors | §8.4 Mux | no inverse needed: the role flags are one-hot bits, the muxes products and `gadgets::select` (`statements::poq`); `tests/poq.rs` `role_flags`, `role_flag_mix_rejected` |
+| `hash_bn/merkle.circom:9-29` `compute_merkle_root` | the root from a leaf, nodes and selectors | §3.1 `path_root`; the Jive lanes constant (§2.6 O4) | `CircuitBuilder::merkle_root` (levels chained by `Link`, the bit boolean and held); `tests/hash.rs` `merkle_root_matches_native_40`, `link_tamper_rejected`, `bit_not_boolean_rejected`, `bit_hold_attack_rejected` |
+| `hash_bn/merkle.circom:34-55` `proof_of_membership` | `out = [root computed = root]` | §3.1 (a path valid for a root); the roots compared on all `D` elements (§2.6 O5) | C3 gates (`statements::transfer`), `gadgets::assert_digest_eq` (P1, P3), `gadgets::digest_eq_bit_wires` (Q3, Q4); `tests/transfer.rs` `root_last_element_rejected`, `root_first_element_rejected`; `tests/pol.rs` `aged_root_element_rejected`, `latest_root_element_rejected`; `tests/poq.rs` `core_root_element_rejected`, `aged_root_element_rejected`; `tests/gadgets.rs` `digest_eq_bit_full_width` |
+| `misc/comparator.circom:10-60` `SafeFullLessThan` | strict order of two field elements, each decomposed canonically (`Num2Bits_strict`, `:15-16`) | §2.3 digest order; §2.4, §4.2 ticket integers: canonical decomposition (§2.6 O1); for the ticket against the threshold or the difficulty, radix conversion and a borrow chain, since neither is a field element here (§2.6 O3) | `gadgets::canonical_limbs`, `assert_digest_lt` (P4), `digest_lt_bit_canonical` (P5, Q4); `gadgets::ticket_int_wires`, `assert_wins` (P2), `wins_bit` (Q4, Q5); `tests/gadgets.rs` `canonical_accepts_p_minus_1`, `canonical_rejects_x_plus_p`, `digest_lt_matches_native`, `digest_lt_later_index_rejected`, `next_nf_alias_rejected`; `tests/lottery.rs` `wins_matches_native`, `ticket_alias_rejected`; `tests/pol.rs` `spent_note_aliased_next_rejected`, `ticket_element_plus_p_rejected` |
+| `misc/comparator.circom:64-80` `SafeLessThan(n)` | both operands `< 2^n`, then `in[0] < in[1]` | §6.5 C5 and Range: limb columns with bounded carries, not one field element (§2.6 O2); §8.5 Q2: one element `< 2^20` (§2.6 O1) | C5: the limb columns of `statements::transfer` with `gadgets::range_signed` carries; Q2: `CircuitBuilder::range_bits` (`statements::poq`); `tests/transfer.rs` `field_carries_p_rejected`, `field_carries_plus_one_rejected`, `last_carry_rejected`, `extreme_values`; `tests/poq.rs` `boundaries`; `tests/gadgets.rs` `range_signed_bounds` |
+| `misc/comparator.circom:83-104` `DistinctWhenActive` | active entries pairwise distinct | §6.5 C2, by an inverse (§2.6 O5) | `gadgets::assert_distinct_when` via `statements::transfer::assert_active_nullifiers_distinct`; `tests/gadgets.rs` `distinct_when`; `tests/transfer.rs` `duplicate_nullifiers_rejected`, `nullifiers_differing_in_one_element_accepted` |
+| `misc/arithmetic.circom:4-16` `Sum64` | sum of the values | §6.5 C5 (integer sums): column sums of limbs, never one field element (§2.6 O2) | C1, C4, C5 limb-wise in `statements::transfer` (no sum as one element); `tests/transfer.rs` `inactive_input_aliasing_p_rejected`, `field_carries_p_rejected`, `extreme_values` |
+| `ledger/notes.circom:8-17` | nullifier key | §5.2; constant lanes (§2.6 O4) | the input slots of `statements::transfer` (`NF_KDF_V1`, first `SE` digest elements); `tests/transfer.rs` `vectors_check`, `nullifier_key_reads_first_se` |
+| `ledger/notes.circom:19-28` | public key | §5.2; constant lanes (§2.6 O4) | `statements::transfer`, `statements::pol` (`aged_note`, shared with PoQ); `tests/{transfer,pol,poq}.rs` `vectors_check` |
+| `ledger/notes.circom:30-45` | note commitment | §5.2; constant lanes (§2.6 O4) | `statements::transfer`, `aged_note`, the PoL reward note; `tests/{transfer,pol,poq}.rs` `vectors_check` |
+| `ledger/notes.circom:47-58` | note nullifier | §5.2; constant lanes (§2.6 O4) | `statements::transfer`, `statements::pol`, `statements::poq` (`NOTE_NF_V1`); `tests/{transfer,pol,poq}.rs` `vectors_check` |
 
 ### 10.2 `mantle/transfer.circom`, `zkTransfer(4, 8, 40)`
 

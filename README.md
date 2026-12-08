@@ -1,11 +1,21 @@
 # logos-blockchain-circuits-pq
 
-Research redesign of the Logos blockchain circuits (Proof of Leadership, ZKTransfer, Proof of Quota) as post-quantum, hash-based STARK statements over Goldilocks and KoalaBear, with Poseidon2 and Rescue-Prime Optimized as the only hashes. The Rust workspace holds the primitives (`crates/primitives`) and the statements (`crates/statements`); the normative statement specification is [`spec/pq-statements.md`](spec/pq-statements.md).
+Research redesign of the Logos blockchain circuits (Proof of Leadership, ZKTransfer, Proof of Quota) as post-quantum, hash-based STARK statements over Goldilocks and KoalaBear, with Poseidon2 and Rescue-Prime Optimized as the only hashes. The normative statement specification is [`spec/pq-statements.md`](spec/pq-statements.md).
+
+## Workspace
+
+- `crates/primitives`: the four suites (`gl-p2`, `gl-rpo`, `kb-p2`, `kb-rpo`), the tagged sponge, Jive, Merkle paths, encodings.
+- `crates/statements`: the native reference of the three statements and the test vectors (`vectors/`).
+- `crates/air`: the Plonky3 hash AIRs (round-per-row permutations, sponge and Jive with the constant lanes of spec §2.6 O4) and the suite proof-hash configurations.
+- `crates/circuit`: the statement AIRs — a wire / gate / byte-range circuit builder on one batch-STARK AIR per statement and suite, the integer and digest gadgets of spec §2.6, and the ZKTransfer, PoL and PoQ circuits (`statements::{transfer, pol, poq}`, with `Prepared*` circuits that build the circuit and its key once).
+
+Preliminary cost tables (non-ZK, untuned FRI parameters, no security claim): [`docs/benchmarks/2026-12-07-hash-air-costs.md`](docs/benchmarks/2026-12-07-hash-air-costs.md) (hash AIRs), [`docs/benchmarks/2026-12-08-statement-air-costs.md`](docs/benchmarks/2026-12-08-statement-air-costs.md) (statement AIRs). Security review: the internal security review of 2026-12-07 (not published); open items for plan 2c: the internal plan 2c handover (not published).
 
 ## Verification
 
 ```sh
 cargo test --workspace
+cargo test --release -p pq-circuit       # the proving tests (ignored in debug builds)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 python3 scripts/lottery_constants.py   # lottery constants and error tables (spec §4.1, §4.3)
@@ -15,3 +25,10 @@ python3 scripts/rpo_kat.py             # independent RPO known-answer vectors (s
 `lottery_constants.py` needs `mpmath` (`pip install mpmath`).
 
 `cargo run -p pq-statements --bin gen_vectors -- vectors` regenerates `vectors/`.
+
+Cost tables:
+
+```sh
+cargo run --release -p pq-air --features parallel,test-config --bin hash_costs
+cargo run --release -p pq-circuit --features parallel --bin statement_costs
+```
