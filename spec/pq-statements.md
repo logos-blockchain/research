@@ -378,8 +378,8 @@ configuration and its generators, in this order:
    below;
 2. the hiding MMCS's generator: `from_rng(root)`, passed to `MerkleTreeHidingMmcs::new`
    (`merkle-tree/src/hiding_mmcs.rs:72-82`); it draws the salts of every Merkle tree of
-   the attempt's main, quotient and randomizer commitments
-   (`merkle-tree/src/hiding_mmcs.rs:172-179`);
+   the attempt's main, LogUp permutation-trace (`batch-stark/src/prover.rs:388`),
+   quotient and randomizer commitments (`merkle-tree/src/hiding_mmcs.rs:172-179`);
 3. the FRI MMCS: a clone of that hiding MMCS (wrapped as the extension MMCS), whose
    generator Plonky3 forks from the hiding MMCS's with `from_rng` when cloning
    (`merkle-tree/src/hiding_mmcs.rs:99-106`), before any commitment; it draws the salts
@@ -405,8 +405,10 @@ bytes of that generator's stream (min-entropy `4 · log2 p ≈ 256` bits on Gold
 `8 · log2 p ≈ 247.9` on KoalaBear), once per call:
 
 - ChaCha12 output: the trace randomization rows and the random codewords of each
-  committed batch (`fri/src/hiding_pcs.rs:263-275`), and the quotient chunks' random
-  columns and their masks `t_i` (`fri/src/hiding_pcs.rs:538-551`);
+  committed batch, i.e. of the main trace and of the LogUp permutation trace
+  (`batch-stark/src/prover.rs:388`), one key per batch (`fri/src/hiding_pcs.rs:263-275`),
+  and the quotient chunks' random columns and their masks `t_i`
+  (`fri/src/hiding_pcs.rs:538-551`);
 - straight from generator streams: the salts of every Merkle tree (the MMCS and FRI
   MMCS generators) and the randomizer polynomial's values (the PCS's generator).
 
