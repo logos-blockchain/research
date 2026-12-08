@@ -78,7 +78,7 @@ use crate::gadgets::{
     digest_lt_bit_canonical, from_encoding, gate, range_limbs, threshold_wires, ticket_int_wires,
 };
 use crate::{
-    Circuit, CircuitBuilder, CircuitConfig, HashOut, Proof, ProveError, VerifyError, Wire,
+    Circuit, CircuitBuilder, CircuitConfig, HashOut, Prepared, Proof, ProveError, VerifyError, Wire,
 };
 
 fn witnesses<S: AirSuite>(b: &mut CircuitBuilder<S>, n: usize) -> Vec<Wire> {
@@ -186,7 +186,7 @@ pub struct LotteryWires {
 /// ([`ticket_int_wires`], canonical digits). The caller compares
 /// `ticket.ticket` with `threshold.r`: required for PoL ([`assert_wins`]),
 /// a bit for PoQ.
-pub fn pol_lottery<S: AirSuite>(
+pub(crate) fn pol_lottery<S: AirSuite>(
     b: &mut CircuitBuilder<S>,
     value_enc: &[Wire],
     t0_enc: &[Wire],
@@ -587,18 +587,74 @@ pub enum PolVerifyError {
     Verify(VerifyError),
 }
 
+/// The public values of a PoL instance and its outputs: the encoding checks
+/// and `check_pol` before any proof.
+fn pol_instance<S: AirSuite>(
+    public: &PolPublic<S::F>,
+    witness: &PolWitness<S::F>,
+) -> Result<super::Instance<S::F, PolOutputs<S::F>>, PolProveError> {
+    check_pol_public_digests::<S>(public).map_err(PolProveError::Malformed)?;
+    let outputs = check_pol::<S>(public, witness).map_err(PolProveError::Statement)?;
+    let publics = pol_public_values::<S>(public, &outputs).map_err(PolProveError::Malformed)?;
+    Ok((publics, outputs))
+}
+
+/// The PoL circuit of `S` with its prover data and verifier key under one
+/// configuration, built once ([`Prepared`]): repeated proofs and
+/// verifications pay no circuit build and no preprocessed commitment.
+pub struct PreparedPol<S: AirSuite, SC: CircuitConfig<S>>(Prepared<S, SC>);
+
+impl<S: AirSuite, SC: CircuitConfig<S>> PreparedPol<S, SC> {
+    /// The circuit ([`pol_circuit`]) under `config`.
+    pub fn new(config: SC) -> Result<Self, ProveError> {
+        Prepared::new(pol_circuit::<S>(), config).map(Self)
+    }
+
+    /// The prepared circuit.
+    pub fn prepared(&self) -> &Prepared<S, SC> {
+        &self.0
+    }
+
+    /// [`prove_pol`] with the prepared circuit.
+    pub fn prove(
+        &self,
+        public: &PolPublic<S::F>,
+        witness: &PolWitness<S::F>,
+    ) -> Result<(Proof<SC>, PolOutputs<S::F>), PolProveError> {
+        let (publics, outputs) = pol_instance::<S>(public, witness)?;
+        let proof = self
+            .0
+            .prove(&publics, &pol_witness::<S>(witness))
+            .map_err(PolProveError::Prove)?;
+        Ok((proof, outputs))
+    }
+
+    /// [`verify_pol`] with the prepared verifier key.
+    pub fn verify(
+        &self,
+        public: &PolPublic<S::F>,
+        outputs: &PolOutputs<S::F>,
+        proof: &Proof<SC>,
+    ) -> Result<(), PolVerifyError> {
+        let publics = pol_public_values::<S>(public, outputs).map_err(PolVerifyError::Malformed)?;
+        self.0
+            .verify(&publics, proof)
+            .map_err(PolVerifyError::Verify)
+    }
+}
+
 /// A proof of the PoL statement for `public` and `witness`, with its
 /// outputs: the outputs are `check_pol`'s, the public values
 /// [`pol_public_values`], the witness [`pol_witness`]. A witness of another
 /// shape panics (spec §7.2: it is not a witness of the statement).
+/// One-shot: it builds the circuit and its prover data on every call;
+/// [`PreparedPol`] builds them once.
 pub fn prove_pol<S: AirSuite, SC: CircuitConfig<S>>(
     config: &SC,
     public: &PolPublic<S::F>,
     witness: &PolWitness<S::F>,
 ) -> Result<(Proof<SC>, PolOutputs<S::F>), PolProveError> {
-    check_pol_public_digests::<S>(public).map_err(PolProveError::Malformed)?;
-    let outputs = check_pol::<S>(public, witness).map_err(PolProveError::Statement)?;
-    let publics = pol_public_values::<S>(public, &outputs).map_err(PolProveError::Malformed)?;
+    let (publics, outputs) = pol_instance::<S>(public, witness)?;
     let proof = pol_circuit::<S>()
         .prove(config, &publics, &pol_witness::<S>(witness))
         .map_err(PolProveError::Prove)?;
@@ -607,7 +663,8 @@ pub fn prove_pol<S: AirSuite, SC: CircuitConfig<S>>(
 
 /// Verifies a PoL proof of `public` with the outputs `outputs`. Malformed
 /// input — a digest of another length, a lottery constant with no encoding
-/// — is an `Err`, never a panic.
+/// — is an `Err`, never a panic. One-shot, as [`prove_pol`]:
+/// [`PreparedPol::verify`] reuses the key.
 pub fn verify_pol<S: AirSuite, SC: CircuitConfig<S>>(
     config: &SC,
     public: &PolPublic<S::F>,

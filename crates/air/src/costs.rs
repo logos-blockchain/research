@@ -26,12 +26,44 @@ use crate::{AirSuite, HashAir, HashCallShape, PermutationAir};
 /// The Plonky3 revision the measurements are made with (workspace manifest).
 pub const PLONKY3_REV: &str = "0d803737b681774186cd283b1fd2d8e493655c82";
 
+/// The parameters a historical measurement was made at: every parameter the
+/// proof bytes depend on besides the AIR and the trace height.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MeasuredAt {
+    /// The Plonky3 revision.
+    pub plonky3_rev: &'static str,
+    /// FRI `log_blowup`.
+    pub log_blowup: usize,
+    /// FRI queries.
+    pub num_queries: usize,
+    /// Query proof-of-work bits.
+    pub query_pow_bits: usize,
+}
+
+/// The parameters of this build: [`PLONKY3_REV`] and the FRI parameters of
+/// `crate::config`.
+pub const CURRENT_PARAMETERS: MeasuredAt = MeasuredAt {
+    plonky3_rev: PLONKY3_REV,
+    log_blowup: LOG_BLOWUP,
+    num_queries: NUM_QUERIES,
+    query_pow_bits: QUERY_POW_BITS,
+};
+
+/// The parameters [`PROOF_BYTES_BEFORE`] was measured at (commit `d0e5a66`).
+pub const PROOF_BYTES_BEFORE_AT: MeasuredAt = MeasuredAt {
+    plonky3_rev: "0d803737b681774186cd283b1fd2d8e493655c82",
+    log_blowup: 3,
+    num_queries: 38,
+    query_pow_bits: 16,
+};
+
 /// The proof bytes of the permutation AIR before its round constants and
-/// selectors were periodic: `(suite, k, bytes)` at `2^k` permutations, same
-/// configuration and FRI parameters, measured at commit `d0e5a66` (round
-/// constants and selectors preprocessed; rows per permutation 31 / 15 / 32 /
-/// 18). Proof bytes are deterministic. The table prints them next to the new
-/// size.
+/// selectors were periodic: `(suite, k, bytes)` at `2^k` permutations,
+/// measured at commit `d0e5a66` with the parameters
+/// [`PROOF_BYTES_BEFORE_AT`] (round constants and selectors preprocessed;
+/// rows per permutation 31 / 15 / 32 / 18). Proof bytes are deterministic.
+/// The table prints them next to the new size only while this build's
+/// parameters are the same ([`proof_bytes_before`]).
 pub const PROOF_BYTES_BEFORE: [(&str, usize, usize); 12] = [
     ("gl-p2", 8, 124_681),
     ("gl-p2", 10, 165_453),
@@ -48,8 +80,15 @@ pub const PROOF_BYTES_BEFORE: [(&str, usize, usize); 12] = [
 ];
 
 /// The proof bytes of [`PROOF_BYTES_BEFORE`] for `suite` at `2^log_perms`
-/// permutations, if measured.
+/// permutations, if measured, and only while this build's parameters
+/// ([`CURRENT_PARAMETERS`]) are those it was measured at
+/// ([`PROOF_BYTES_BEFORE_AT`]): with another Plonky3 revision or other FRI
+/// parameters the column would compare different configurations, so it is
+/// omitted.
 pub fn proof_bytes_before(suite: &str, log_perms: usize) -> Option<usize> {
+    if CURRENT_PARAMETERS != PROOF_BYTES_BEFORE_AT {
+        return None;
+    }
     PROOF_BYTES_BEFORE
         .iter()
         .find(|&&(s, k, _)| s == suite && k == log_perms)
@@ -522,7 +561,29 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
             measurement at commit `d0e5a66`, round constants and selectors \
             preprocessed (rows per permutation 31 / 15 / 32 / 18), same \
             configuration and FRI parameters (`PROOF_BYTES_BEFORE`; proof \
-            bytes are deterministic).\n\n\
+            bytes are deterministic). The column is empty (—) when this \
+            build's Plonky3 revision or FRI parameters differ from those it \
+            was measured at (`PROOF_BYTES_BEFORE_AT`).\n\n\
+            **Prove times at 2^8 since the periodic columns (measured, not \
+            noise).** At 2^10 and 2^12 the prove times of commit `cd9943b` \
+            are within ±5 % of commit `d0e5a66`'s (preprocessed constants); \
+            at 2^8 some rose. Two re-runs of 2^8 alone (plan 2b Task 9, same \
+            machine, median of 3 each) reproduce it, so it is not noise:\n\n\
+            | suite | threads | prove ms at `d0e5a66` | at `cd9943b` | re-run 1 | re-run 2 |\n\
+            |---|---:|---:|---:|---:|---:|\n\
+            | gl-p2 | 1 | 847.4 | 829.2 | 762.2 | 787.3 |\n\
+            | gl-p2 | 32 | 62.5 | 72.2 | 69.5 | 70.2 |\n\
+            | gl-rpo | 1 | 1708.8 | 1945.6 | 1877.2 | 1872.7 |\n\
+            | gl-rpo | 32 | 135.0 | 158.8 | 151.4 | 151.0 |\n\
+            | kb-p2 | 1 | 721.4 | 819.2 | 795.8 | 822.8 |\n\
+            | kb-p2 | 32 | 61.7 | 70.2 | 74.2 | 75.2 |\n\n\
+            One thread: gl-rpo +10–14 %, kb-p2 +10–14 %, gl-p2 −2–10 %; the \
+            pool: +11–22 %. kb-rpo is not comparable (32 → 16 rows per \
+            permutation, half the height). The Keccak reference times at \
+            2^8 did not rise (gl-rpo 98.4 → 78.7–81.5 ms, kb-p2 173.4 → \
+            155.2–160.9 ms, one thread), so the AIR's own evaluation is not \
+            the cause; the cause is not identified. The height and the \
+            committed columns did not change on these suites.\n\n\
             | suite | permutations | trace rows | threads | proof bytes | proof bytes before \
             (preprocessed constants) | prove ms | verify ms | \
             prove ms (Keccak proof hash, reference only) |\n\

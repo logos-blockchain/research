@@ -6,9 +6,10 @@
 //! (every round kind, kb-rpo's concluding step and the idle rows), padding
 //! permutations and the wrap-around row are free without letting an output
 //! be forged, the round constants and selectors are periodic (none is
-//! preprocessed, and a trace computed with another constant is rejected), the
-//! RPO inverse S-box admits one root only, a trace of one suite is rejected by
-//! the instance of another, and the constraint degree is at most 3.
+//! preprocessed, and a trace computed with another constant is rejected,
+//! kb-rpo's concluding constants included), the RPO inverse S-box admits one
+//! root only, a trace of one suite is rejected by the instance of another,
+//! and the constraint degree is at most 3.
 
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -58,7 +59,18 @@ fn is_rpo<S: AirSuite>() -> bool {
 }
 
 /// What the transition out of row `r` of a permutation is, for messages.
+/// Paired (kb-rpo): an even row checks the pair of half-rounds of round
+/// `r / 2` (the last pair with the folded concluding step), an odd row
+/// copies the round output into the next round's row.
 fn transition_name<S: AirSuite>(r: usize) -> String {
+    if PermutationAir::<S>::paired() {
+        let rpp = PermutationAir::<S>::rows_per_permutation();
+        return match (r % 2, r + 2 == rpp) {
+            (0, true) => format!("round {} pair check with the concluding step", r / 2),
+            (0, false) => format!("round {} pair check", r / 2),
+            _ => format!("round {} output copy", r / 2),
+        };
+    }
     match S::ROUND_KINDS.get(r) {
         Some(kind) => format!("{kind:?} round"),
         None if Some(r) == PermutationAir::<S>::concluding_row() => "concluding step".to_string(),
@@ -402,6 +414,68 @@ fn tampered_round_constant_row_rejected<S: AirSuite>() {
         S::ROUND_KINDS.len() + usize::from(S::concluding_constants().is_some())
     };
     assert_eq!(tested, expected, "{}: rows with constants", S::NAME);
+}
+
+/// kb-rpo's concluding constants `c_fin` (and `M⁻¹`) are literals of the
+/// paired constraints, not periodic columns: a prover holding another
+/// `c_fin` computes the middle permutation's output row as `M·t + c_fin'`
+/// (its S-box block `t²` from its own round output `t`, every earlier row
+/// honest). The AIR reads `t̃ = M⁻¹·(o − c_fin) ≠ t` there, so the last pair
+/// check (row `rpp − 2`) and the output row's square (row `rpp − 1`) fail,
+/// and nothing else; lanes 0 and `W − 1`.
+fn tampered_concluding_constant_rejected() {
+    type S = KbRpo;
+    let n = 3;
+    let air = PermutationAir::<S>::new(n);
+    let inputs = random_inputs::<S>(n, 63);
+    let (rpp, mw, w) = (
+        PermutationAir::<S>::rows_per_permutation(),
+        PermutationAir::<S>::main_width(),
+        S::WIDTH,
+    );
+    let c_fin = S::concluding_constants().expect("kb-rpo concludes");
+    let honest = PermutationAir::<S>::row_states(&inputs[1]);
+    // The last round's output t = M⁻¹·(o − c_fin), from the honest output o.
+    let t: Vec<_> = {
+        let m_inv = S::concluding_inverse().expect("kb-rpo concludes");
+        let x: Vec<_> = honest[rpp - 1]
+            .iter()
+            .zip(c_fin)
+            .map(|(&o, &c)| o - c)
+            .collect();
+        m_inv
+            .chunks_exact(w)
+            .map(|row| row.iter().zip(&x).map(|(&m, &x)| m * x).sum())
+            .collect()
+    };
+    for lane in [0, w - 1] {
+        let mut out = t.clone();
+        S::linear_layer(RoundKind::RpoForward, &mut out);
+        for (i, (o, &c)) in out.iter_mut().zip(c_fin).enumerate() {
+            *o += c + if i == lane {
+                <S as Suite>::F::ONE
+            } else {
+                <S as Suite>::F::ZERO
+            };
+        }
+        assert_ne!(out, honest[rpp - 1], "lane {lane}: another output");
+        let mut trace = air.generate_trace(&inputs);
+        let base = (2 * rpp - 1) * mw;
+        trace.values[base..base + w].copy_from_slice(&out);
+        for (a, t) in trace.values[base + w..base + 2 * w].iter_mut().zip(&t) {
+            *a = t.square();
+        }
+        assert_eq!(
+            failing_rows(&air, &trace),
+            BTreeSet::from([2 * rpp - 2, 2 * rpp - 1]),
+            "kb-rpo: c_fin changed on lane {lane}"
+        );
+    }
+}
+
+#[test]
+fn kb_rpo_tampered_concluding_constant_rejected() {
+    tampered_concluding_constant_rejected();
 }
 
 /// The trace of `n = 3` permutations whose middle one is computed with round

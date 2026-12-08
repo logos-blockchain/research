@@ -29,7 +29,7 @@ pub use builder::LayoutFault;
 pub use builder::{CircuitBuilder, Gate, HintFn, Wire};
 pub use hash::{HashOut, LaneBinding};
 pub use layout::{CellRole, WireCell};
-pub use prove::{CircuitConfig, Proof, ProveError, VerifyError, suite_config};
+pub use prove::{CircuitConfig, Prepared, Proof, ProveError, VerifyError, suite_config};
 #[cfg(feature = "test-config")]
 pub use prove::{
     GlZkSmokeConfig, KbZkSmokeConfig, TestConfigSuite, ZkSmokeSuite, test_config, zk_smoke_config,

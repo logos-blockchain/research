@@ -60,7 +60,7 @@ use crate::gadgets::{
     DistinctWires, assert_distinct_when, assert_lin, from_i64, gate, range_limbs, range_signed,
 };
 use crate::{
-    Circuit, CircuitBuilder, CircuitConfig, HashOut, Proof, ProveError, VerifyError, Wire,
+    Circuit, CircuitBuilder, CircuitConfig, HashOut, Prepared, Proof, ProveError, VerifyError, Wire,
 };
 
 /// The wires of input slot `i`.
@@ -471,21 +471,77 @@ pub enum TransferVerifyError {
     Verify(VerifyError),
 }
 
-/// A proof of the ZKTransfer statement for `public` and `witness`, with
-/// its outputs: the outputs are `check_transfer`'s, the public values
-/// [`transfer_public_values`], the witness [`transfer_witness`]. A witness
-/// of another shape panics (spec §6.2: it is not a witness of the
-/// statement).
-pub fn prove_transfer<S: AirSuite, SC: CircuitConfig<S>>(
-    config: &SC,
+/// The public values of a ZKTransfer instance and its outputs: the encoding
+/// checks and `check_transfer` before any proof.
+fn transfer_instance<S: AirSuite>(
     public: &TransferPublic<S::F>,
     witness: &TransferWitness<S::F>,
-) -> Result<(Proof<SC>, TransferOutputs<S::F>), TransferProveError> {
+) -> Result<super::Instance<S::F, TransferOutputs<S::F>>, TransferProveError> {
     checked_digest::<S>("tx_cm_root", 0, &public.tx_cm_root.0)
         .map_err(TransferProveError::Malformed)?;
     let outputs = check_transfer::<S>(public, witness).map_err(TransferProveError::Statement)?;
     let publics =
         transfer_public_values::<S>(public, &outputs).map_err(TransferProveError::Malformed)?;
+    Ok((publics, outputs))
+}
+
+/// The ZKTransfer circuit of `S` with its prover data and verifier key under
+/// one configuration, built once ([`Prepared`]): repeated proofs and
+/// verifications pay no circuit build and no preprocessed commitment.
+pub struct PreparedTransfer<S: AirSuite, SC: CircuitConfig<S>>(Prepared<S, SC>);
+
+impl<S: AirSuite, SC: CircuitConfig<S>> PreparedTransfer<S, SC> {
+    /// The circuit ([`transfer_circuit`]) under `config`.
+    pub fn new(config: SC) -> Result<Self, ProveError> {
+        Prepared::new(transfer_circuit::<S>(), config).map(Self)
+    }
+
+    /// The prepared circuit.
+    pub fn prepared(&self) -> &Prepared<S, SC> {
+        &self.0
+    }
+
+    /// [`prove_transfer`] with the prepared circuit.
+    pub fn prove(
+        &self,
+        public: &TransferPublic<S::F>,
+        witness: &TransferWitness<S::F>,
+    ) -> Result<(Proof<SC>, TransferOutputs<S::F>), TransferProveError> {
+        let (publics, outputs) = transfer_instance::<S>(public, witness)?;
+        let proof = self
+            .0
+            .prove(&publics, &transfer_witness::<S>(witness))
+            .map_err(TransferProveError::Prove)?;
+        Ok((proof, outputs))
+    }
+
+    /// [`verify_transfer`] with the prepared verifier key.
+    pub fn verify(
+        &self,
+        public: &TransferPublic<S::F>,
+        outputs: &TransferOutputs<S::F>,
+        proof: &Proof<SC>,
+    ) -> Result<(), TransferVerifyError> {
+        let publics =
+            transfer_public_values::<S>(public, outputs).map_err(TransferVerifyError::Malformed)?;
+        self.0
+            .verify(&publics, proof)
+            .map_err(TransferVerifyError::Verify)
+    }
+}
+
+/// A proof of the ZKTransfer statement for `public` and `witness`, with
+/// its outputs: the outputs are `check_transfer`'s, the public values
+/// [`transfer_public_values`], the witness [`transfer_witness`]. A witness
+/// of another shape panics (spec §6.2: it is not a witness of the
+/// statement). One-shot: it builds the circuit and its prover data on every
+/// call; [`PreparedTransfer`] builds them once.
+pub fn prove_transfer<S: AirSuite, SC: CircuitConfig<S>>(
+    config: &SC,
+    public: &TransferPublic<S::F>,
+    witness: &TransferWitness<S::F>,
+) -> Result<(Proof<SC>, TransferOutputs<S::F>), TransferProveError> {
+    let (publics, outputs) = transfer_instance::<S>(public, witness)?;
     let proof = transfer_circuit::<S>()
         .prove(config, &publics, &transfer_witness::<S>(witness))
         .map_err(TransferProveError::Prove)?;
@@ -494,7 +550,8 @@ pub fn prove_transfer<S: AirSuite, SC: CircuitConfig<S>>(
 
 /// Verifies a ZKTransfer proof of `public` with the outputs `outputs`.
 /// Malformed input — a digest of another length, an `excess_value` with no
-/// encoding — is an `Err`, never a panic.
+/// encoding — is an `Err`, never a panic. One-shot, as [`prove_transfer`]:
+/// [`PreparedTransfer::verify`] reuses the key.
 pub fn verify_transfer<S: AirSuite, SC: CircuitConfig<S>>(
     config: &SC,
     public: &TransferPublic<S::F>,

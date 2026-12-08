@@ -202,3 +202,39 @@ fn proof_config_is_built_over_its_suite() {
         permutation::<KbP2>(),
     ]);
 }
+
+/// The historical proof bytes (`PROOF_BYTES_BEFORE`) are printed only at the
+/// parameters they were measured at: this build's are those, so every
+/// measured size is returned; the guard itself compares every parameter.
+#[test]
+fn proof_bytes_before_carries_its_parameters() {
+    use pq_air::costs::{
+        CURRENT_PARAMETERS, PROOF_BYTES_BEFORE, PROOF_BYTES_BEFORE_AT, proof_bytes_before,
+    };
+
+    assert_eq!(CURRENT_PARAMETERS, PROOF_BYTES_BEFORE_AT);
+    for &(suite, k, bytes) in &PROOF_BYTES_BEFORE {
+        assert_eq!(proof_bytes_before(suite, k), Some(bytes), "{suite} 2^{k}");
+    }
+    assert_eq!(proof_bytes_before("gl-p2", 9), None, "not measured");
+    for other in [
+        pq_air::costs::MeasuredAt {
+            plonky3_rev: "another revision",
+            ..PROOF_BYTES_BEFORE_AT
+        },
+        pq_air::costs::MeasuredAt {
+            log_blowup: 2,
+            ..PROOF_BYTES_BEFORE_AT
+        },
+        pq_air::costs::MeasuredAt {
+            num_queries: 37,
+            ..PROOF_BYTES_BEFORE_AT
+        },
+        pq_air::costs::MeasuredAt {
+            query_pow_bits: 0,
+            ..PROOF_BYTES_BEFORE_AT
+        },
+    ] {
+        assert_ne!(other, CURRENT_PARAMETERS, "{other:?}");
+    }
+}

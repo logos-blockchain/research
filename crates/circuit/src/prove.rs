@@ -9,7 +9,8 @@
 //! Merkle tree (`MerkleTreeHidingMmcs::commit`) salts every committed matrix
 //! at random, the preprocessed one included, so a key derived afresh does
 //! not match the prover's; the key must be computed once and shared
-//! ([`Circuit::setup`], [`Circuit::verify_with`]). Plan 2c must commit the
+//! ([`Circuit::setup`], [`Circuit::verify_with`], or [`Prepared`], which
+//! also saves the circuit build and the commitment on every proof). Plan 2c must commit the
 //! preprocessed trace without salts (it holds no secret) before handover 6
 //! holds in zero knowledge.
 //!
@@ -317,6 +318,58 @@ impl<S: AirSuite> Circuit<S> {
             return Err(VerifyError::Shape);
         }
         Ok(())
+    }
+}
+
+/// A circuit with its prover data under one configuration, computed once
+/// ([`Circuit::setup`]) and reused by every proof and verification: the
+/// circuit build and the preprocessed commitment are paid once, not per
+/// proof. The verifier key is the `common` part of that data, derived from
+/// the circuit and the configuration alone (handover 6); one key shared by
+/// prover and verifier also holds under the ZK smoke configuration, whose
+/// hiding commitment of the preprocessed trace is salted at random.
+pub struct Prepared<S: AirSuite, SC: CircuitConfig<S>> {
+    circuit: Circuit<S>,
+    config: SC,
+    data: ProverData<SC>,
+}
+
+impl<S: AirSuite, SC: CircuitConfig<S>> Prepared<S, SC> {
+    /// `circuit` under `config`, with its prover data.
+    pub fn new(circuit: Circuit<S>, config: SC) -> Result<Self, ProveError> {
+        let data = circuit.setup(&config)?;
+        Ok(Self {
+            circuit,
+            config,
+            data,
+        })
+    }
+
+    /// The circuit.
+    pub fn circuit(&self) -> &Circuit<S> {
+        &self.circuit
+    }
+
+    /// The configuration.
+    pub fn config(&self) -> &SC {
+        &self.config
+    }
+
+    /// The verifier key: the preprocessed commitment and the packed lookups.
+    pub fn key(&self) -> &CommonData<SC> {
+        &self.data.common
+    }
+
+    /// [`Circuit::prove_with`] with the prepared data.
+    pub fn prove(&self, publics: &[S::F], witness: &[S::F]) -> Result<Proof<SC>, ProveError> {
+        self.circuit
+            .prove_with(&self.config, &self.data, publics, witness)
+    }
+
+    /// [`Circuit::verify_with`] with the prepared key.
+    pub fn verify(&self, publics: &[S::F], proof: &Proof<SC>) -> Result<(), VerifyError> {
+        self.circuit
+            .verify_with(&self.config, &self.data.common, publics, proof)
     }
 }
 

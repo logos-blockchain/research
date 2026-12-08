@@ -20,7 +20,7 @@ use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use p3_lookup::LookupTerminal;
 use pq_air::AirSuite;
 use pq_circuit::{
-    CellRole, CheckError, Circuit, CircuitBuilder, LayoutFault, Shape, VerifyError, Wire,
+    CellRole, CheckError, Circuit, CircuitBuilder, LayoutFault, Prepared, Shape, VerifyError, Wire,
     WitnessError, suite_config, test_config, zk_smoke_config,
 };
 use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo};
@@ -590,6 +590,38 @@ macro_rules! suite_tests {
                     m.circuit.verify(&config, &publics, &proof),
                     Err(VerifyError::Rejected(_))
                 ));
+            }
+
+            /// A prepared circuit (built and committed once) proves and
+            /// verifies repeatedly with its one key, rejects a changed
+            /// public value, and its proofs verify against a key derived
+            /// afresh (non-ZK); under the ZK smoke configuration its shared
+            /// key is the one the prover used.
+            #[test]
+            #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
+            fn prepared_proves_repeatedly() {
+                let (publics, witness) = mul_chain_io::<S>();
+                let prepared =
+                    Prepared::new(mul_chain::<S>().circuit, test_config::<S>()).expect("setup");
+                for _ in 0..2 {
+                    let proof = prepared.prove(&publics, &witness).expect("prover");
+                    prepared.verify(&publics, &proof).expect("verifier");
+                    prepared
+                        .circuit()
+                        .verify(prepared.config(), &publics, &proof)
+                        .expect("a fresh key");
+                    let mut tampered = publics.clone();
+                    tampered[1] += F::ONE;
+                    assert!(matches!(
+                        prepared.verify(&tampered, &proof),
+                        Err(VerifyError::Rejected(_))
+                    ));
+                }
+                let zk = Prepared::new(mul_chain::<S>().circuit, zk_smoke_config::<S>())
+                    .expect("ZK setup");
+                let proof = zk.prove(&publics, &witness).expect("ZK prover");
+                zk.verify(&publics, &proof)
+                    .expect("ZK verifier, shared key");
             }
         }
     };

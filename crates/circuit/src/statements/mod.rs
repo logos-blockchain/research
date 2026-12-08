@@ -13,3 +13,6 @@ pub mod encoding;
 pub mod pol;
 pub mod poq;
 pub mod transfer;
+
+/// The public values of an instance (inputs, then outputs) and its outputs.
+type Instance<F, O> = (Vec<F>, O);

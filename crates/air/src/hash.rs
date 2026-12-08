@@ -135,8 +135,10 @@
 //! ending there. A host reading one lane per row (a port) may read any input
 //! lane on any row of its permutation and digest element `e` on row
 //! `digest_row − D + 1 + e` (`pq-circuit`: lane `(D + s) mod W` at slot `s`,
-//! with as many ports per row as `W + 1` slots need). The host must keep
-//! this contract:
+//! with as many ports per row as `W + 1` slots need: one where a permutation
+//! has more than `W` rows, two on kb-rpo, whose paired layout has 16 rows
+//! for `W + 1 = 25` slots, its second port reading slots `16..25` on rows
+//! `0..9`). The host must keep this contract:
 //!
 //! - **Bind every lane it relies on.** Every absorbed data cell (the mask's
 //!   lanes) and every Jive input lane is a free hash input by design, and a
@@ -145,20 +147,24 @@
 //!   a prover-chosen value: exactly the O4 attack. The fixed values of O4 (e)
 //!   and (f) are the host's to constrain.
 //! - **Next-row selectors are `0` on the last row.** `Absorb`, `Hold`,
-//!   `DigestWindow` and the permutation's periodic round, concluding and idle
-//!   selectors read the next row, and the host trace's last row has row 0 as
-//!   its next row: there they, and any next-row selector the host adds, must
-//!   be `0`. [`HashAir::preprocessed_rows`] ends on the output row of a
-//!   call's last permutation, where the three mode selectors are `0`; the
-//!   periodic ones are `0` on every output row, and a host height that is a
-//!   multiple of `rows_per_permutation()` ends on one.
+//!   `DigestWindow` and the permutation's periodic next-row selectors — the
+//!   round-kind, concluding and idle selectors; on kb-rpo (paired) `pair`,
+//!   `pair_last` and `odd` — read the next row, and the host trace's last
+//!   row has row 0 as its next row: there they, and any next-row selector
+//!   the host adds, must be `0`. [`HashAir::preprocessed_rows`] ends on the
+//!   output row of a call's last permutation, where the three mode
+//!   selectors are `0`; the periodic next-row selectors are `0` on every
+//!   output row, and a host height that is a multiple of
+//!   `rows_per_permutation()` ends on one. (kb-rpo's `last` is `1` on the
+//!   output row; it gates `A = T(s)²`, which reads the current row only.)
 //! - **Every row holds a permutation.** The periodic round constraints hold
 //!   on every row: the host rows after the hash rows are padding
 //!   permutations ([`HashAir::padding_rows`]: the zero state's, every
 //!   absorbed and digest cell zero) with zero preprocessed cells.
-//! - **Openings.** The constraints read the next main row of the state, the
-//!   absorbed cells and the digest ([`HashAir::next_row_columns`]): a host
-//!   overriding `main_next_row_columns` lists them at its offset. They read
+//! - **Openings.** The constraints read the next main row of the state (on
+//!   kb-rpo also its S-box block: the pair check reads the odd row's `A'`),
+//!   the absorbed cells and the digest ([`HashAir::next_row_columns`]): a
+//!   host overriding `main_next_row_columns` lists them at its offset. They read
 //!   the current preprocessed and periodic rows only, so
 //!   `preprocessed_next_row_columns` may leave them out (a periodic column
 //!   has no next-row value in Plonky3).

@@ -59,7 +59,7 @@
 //!   (`aged_note`: keys, `cm`, its path, the aged set leaf
 //!   `eligible_leaf(cm_root_aged, nf_root_aged)` and its path under
 //!   `set_selectors`) and `aged` = the equality bit with `pol_eligible_aged`
-//!   on all `D` elements (O5); the lottery ([`pol_lottery`]: `pol_t0`,
+//!   on all `D` elements (O5); the lottery (`pol_lottery`: `pol_t0`,
 //!   `pol_t1 < VRF_order` (Q0, required), `r = threshold(value, pol_t0,
 //!   pol_t1)` (O3), the ticket integer of `hash(LEAD_V1, pol_epoch_nonce ‖
 //!   pol_sl ‖ cm ‖ staking_sk)` on canonical digits) and `wins` =
@@ -104,7 +104,7 @@ use crate::gadgets::{
     from_encoding, gate, select, ticket_int_wires, wins_bit,
 };
 use crate::{
-    Circuit, CircuitBuilder, CircuitConfig, HashOut, Proof, ProveError, VerifyError, Wire,
+    Circuit, CircuitBuilder, CircuitConfig, HashOut, Prepared, Proof, ProveError, VerifyError, Wire,
 };
 
 fn witnesses<S: AirSuite>(b: &mut CircuitBuilder<S>, n: usize) -> Vec<Wire> {
@@ -669,20 +669,78 @@ pub enum PoqVerifyError {
     Verify(VerifyError),
 }
 
+/// The public values of a PoQ instance and its output: the encoding checks
+/// and `check_poq` before any proof.
+fn poq_instance<S: AirSuite>(
+    public: &PoqPublic<S::F>,
+    witness: &PoqWitness<S::F>,
+) -> Result<super::Instance<S::F, Digest<S::F>>, PoqProveError> {
+    check_poq_public_digests::<S>(public).map_err(PoqProveError::Malformed)?;
+    let key_nullifier = check_poq::<S>(public, witness).map_err(PoqProveError::Statement)?;
+    let publics =
+        poq_public_values::<S>(public, &key_nullifier).map_err(PoqProveError::Malformed)?;
+    Ok((publics, key_nullifier))
+}
+
+/// The PoQ circuit of `S` with its prover data and verifier key under one
+/// configuration, built once ([`Prepared`]): repeated proofs and
+/// verifications pay no circuit build and no preprocessed commitment. One
+/// circuit serves every role (the role is witness data).
+pub struct PreparedPoq<S: AirSuite, SC: CircuitConfig<S>>(Prepared<S, SC>);
+
+impl<S: AirSuite, SC: CircuitConfig<S>> PreparedPoq<S, SC> {
+    /// The circuit ([`poq_circuit`]) under `config`.
+    pub fn new(config: SC) -> Result<Self, ProveError> {
+        Prepared::new(poq_circuit::<S>(), config).map(Self)
+    }
+
+    /// The prepared circuit.
+    pub fn prepared(&self) -> &Prepared<S, SC> {
+        &self.0
+    }
+
+    /// [`prove_poq`] with the prepared circuit.
+    pub fn prove(
+        &self,
+        public: &PoqPublic<S::F>,
+        witness: &PoqWitness<S::F>,
+    ) -> Result<(Proof<SC>, Digest<S::F>), PoqProveError> {
+        let (publics, key_nullifier) = poq_instance::<S>(public, witness)?;
+        let proof = self
+            .0
+            .prove(&publics, &poq_witness::<S>(witness))
+            .map_err(PoqProveError::Prove)?;
+        Ok((proof, key_nullifier))
+    }
+
+    /// [`verify_poq`] with the prepared verifier key.
+    pub fn verify(
+        &self,
+        public: &PoqPublic<S::F>,
+        key_nullifier: &Digest<S::F>,
+        proof: &Proof<SC>,
+    ) -> Result<(), PoqVerifyError> {
+        let publics =
+            poq_public_values::<S>(public, key_nullifier).map_err(PoqVerifyError::Malformed)?;
+        self.0
+            .verify(&publics, proof)
+            .map_err(PoqVerifyError::Verify)
+    }
+}
+
 /// A proof of the PoQ statement for `public` and `witness`, with its output
 /// `key_nullifier` (`check_poq`'s); the public values [`poq_public_values`],
 /// the witness [`poq_witness`]. A public digest of another length is
 /// [`PoqProveError::Malformed`]; a witness of another shape panics (spec
-/// §8.2: it is not a witness of the statement).
+/// §8.2: it is not a witness of the statement). One-shot: it builds the
+/// circuit and its prover data on every call; [`PreparedPoq`] builds them
+/// once.
 pub fn prove_poq<S: AirSuite, SC: CircuitConfig<S>>(
     config: &SC,
     public: &PoqPublic<S::F>,
     witness: &PoqWitness<S::F>,
 ) -> Result<(Proof<SC>, Digest<S::F>), PoqProveError> {
-    check_poq_public_digests::<S>(public).map_err(PoqProveError::Malformed)?;
-    let key_nullifier = check_poq::<S>(public, witness).map_err(PoqProveError::Statement)?;
-    let publics =
-        poq_public_values::<S>(public, &key_nullifier).map_err(PoqProveError::Malformed)?;
+    let (publics, key_nullifier) = poq_instance::<S>(public, witness)?;
     let proof = poq_circuit::<S>()
         .prove(config, &publics, &poq_witness::<S>(witness))
         .map_err(PoqProveError::Prove)?;
@@ -691,7 +749,8 @@ pub fn prove_poq<S: AirSuite, SC: CircuitConfig<S>>(
 
 /// Verifies a PoQ proof of `public` with the output `key_nullifier`.
 /// Malformed input — a digest of another length, a constant or difficulty
-/// with no encoding, a quota `≥ p` — is an `Err`, never a panic.
+/// with no encoding, a quota `≥ p` — is an `Err`, never a panic. One-shot,
+/// as [`prove_poq`]: [`PreparedPoq::verify`] reuses the key.
 pub fn verify_poq<S: AirSuite, SC: CircuitConfig<S>>(
     config: &SC,
     public: &PoqPublic<S::F>,
