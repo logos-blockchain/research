@@ -125,7 +125,10 @@ fn permutation_counts<S: Suite>() {
             assert!(
                 !matches!(
                     dst,
-                    Dst::ProofLeafV1 | Dst::ProofTranscriptV1 | Dst::RewardRandomnessV1
+                    Dst::ProofLeafV1
+                        | Dst::ProofTranscriptV1
+                        | Dst::ProofRngV1
+                        | Dst::RewardRandomnessV1
                 ),
                 "{}: a checker hashes with the reserved {dst:?}",
                 S::NAME

@@ -110,8 +110,8 @@ impl<F> Digest<F> {
 
 /// Domain separation tags: the 13 statement tags, named after the circom constants
 /// (`misc/constants.circom`), the wallet tag `REWARD_RANDOMNESS_V1` (spec §11.3),
-/// then two reserved for proof-system hashing (spec §1.5). No statement uses the
-/// last three.
+/// then three reserved for proof-system hashing (spec §1.5). No statement uses the
+/// last four.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Dst {
     Empty,
@@ -133,11 +133,14 @@ pub enum Dst {
     ProofLeafV1,
     /// Reserved: the proof system's Fiat–Shamir sponge (spec §1.5).
     ProofTranscriptV1,
+    /// Reserved: the prover's RNG hedge (spec §1.5); never absorbed by a
+    /// transcript or a Merkle tree.
+    ProofRngV1,
 }
 
 impl Dst {
     /// Every tag, in declaration order: `Dst::ALL[d as usize] == d`.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Empty,
         Self::Kdf,
         Self::NfKdfV1,
@@ -154,6 +157,7 @@ impl Dst {
         Self::RewardRandomnessV1,
         Self::ProofLeafV1,
         Self::ProofTranscriptV1,
+        Self::ProofRngV1,
     ];
 
     /// The ASCII name: exactly as in the circom circuits for the statement tags
@@ -176,6 +180,7 @@ impl Dst {
             Self::RewardRandomnessV1 => b"REWARD_RANDOMNESS_V1",
             Self::ProofLeafV1 => b"PROOF_LEAF_V1",
             Self::ProofTranscriptV1 => b"PROOF_TRANSCRIPT_V1",
+            Self::ProofRngV1 => b"PROOF_RNG_V1",
         }
     }
 }

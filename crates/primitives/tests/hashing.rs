@@ -82,10 +82,11 @@ fn hash_handles_multi_block_input<S: Suite>() {
 }
 
 fn tags_are_distinct_with_len_digest_minus_one<S: Suite>() {
-    // 13 statement tags, the wallet tag (spec §11.3) and the 2 reserved for
-    // proof-system hashing (spec §1.5).
+    // 13 statement tags, the wallet tag (spec §11.3) and the 3 reserved for
+    // proof-system hashing (spec §1.5), the RNG hedge's among them.
     let tags: Vec<_> = Dst::ALL.iter().map(|&d| dst_tag::<S>(d)).collect();
-    assert_eq!(tags.len(), 16);
+    assert_eq!(tags.len(), 17);
+    assert!(Dst::ALL.contains(&Dst::ProofRngV1));
     for t in &tags {
         assert_eq!(t.len(), S::DIGEST_LEN - 1);
         assert!(t.iter().any(|e| *e != S::F::ZERO), "all-zero tag");
@@ -172,11 +173,11 @@ fn suite_parameters() {
 }
 
 /// The 13 circom DST names (`misc/constants.circom`), the wallet's
-/// `REWARD_RANDOMNESS_V1` (spec §11.3), then the two reserved for proof-system
+/// `REWARD_RANDOMNESS_V1` (spec §11.3), then the three reserved for proof-system
 /// hashing (spec §1.5).
 #[test]
 fn dst_ascii_names() {
-    let expected: [(Dst, &[u8]); 16] = [
+    let expected: [(Dst, &[u8]); 17] = [
         (Dst::Empty, b""),
         (Dst::Kdf, b"KDF"),
         (Dst::NfKdfV1, b"NF_KDF_V1"),
@@ -193,6 +194,7 @@ fn dst_ascii_names() {
         (Dst::RewardRandomnessV1, b"REWARD_RANDOMNESS_V1"),
         (Dst::ProofLeafV1, b"PROOF_LEAF_V1"),
         (Dst::ProofTranscriptV1, b"PROOF_TRANSCRIPT_V1"),
+        (Dst::ProofRngV1, b"PROOF_RNG_V1"),
     ];
     assert_eq!(Dst::ALL.to_vec(), expected.map(|(d, _)| d).to_vec());
     for (dst, ascii) in expected {

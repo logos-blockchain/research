@@ -163,10 +163,10 @@ Goldilocks: negligible, but a separate term.
 `KEY_NULLIFIER_V1` (the *statement tags*); then the *wallet tag*
 `REWARD_RANDOMNESS_V1` (logos-lips, branch `tl/unique_commitments`,
 `wallet-technical-standard.md` § "Leader Reward Notes"), which only the wallet
-derivation of `reward_randomness` uses (§11.3); then two tags reserved for proof-system
-hashing (§1.5), `PROOF_LEAF_V1` and `PROOF_TRANSCRIPT_V1`. No statement uses the last
-three (`crates/statements/tests/permutations.rs` checks every hash of the three
-checkers).
+derivation of `reward_randomness` uses (§11.3); then three tags reserved for
+proof-system hashing (§1.5), `PROOF_LEAF_V1`, `PROOF_TRANSCRIPT_V1` and `PROOF_RNG_V1`.
+No statement uses the last four (`crates/statements/tests/permutations.rs` checks every
+hash of the three checkers).
 
 `tag(dst) ∈ F_p^{D−1}`:
 
@@ -178,8 +178,8 @@ checkers).
 3. The tag is `state[D..2D−1]`, the first `D − 1` squeezed elements.
 
 The tags are constants of the suite (computed once). The derivation has no length
-encoding; it is only applied to the 16 fixed names, none of which ends in a NUL byte,
-and the resulting 16 tags are checked pairwise distinct and non-zero for every suite. A
+encoding; it is only applied to the 17 fixed names, none of which ends in a NUL byte,
+and the resulting 17 tags are checked pairwise distinct and non-zero for every suite. A
 non-zero tag also separates the main sponge (capacity `[n, tag]`) from the tag
 derivation itself (capacity zero).
 
@@ -249,8 +249,9 @@ hashing applies `P` to four kinds of input:
 
 Proof-system hashing applies `P` only to inputs built as follows:
 
-- *Sponges* (Merkle leaves, the Fiat–Shamir transcript). The capacity starts as
-  `[len, tag(PROOF_LEAF_V1)]` for a leaf of `len` elements, or
+- *Sponges* (Merkle leaves, the Fiat–Shamir transcript, the prover's RNG hedge). The
+  capacity starts as `[len, tag(PROOF_LEAF_V1)]` for a leaf of `len` elements,
+  `[len, tag(PROOF_RNG_V1)]` for an RNG hedge of `len` elements, or
   `[0, tag(PROOF_TRANSCRIPT_V1)]` for the transcript (tags as in §1.3). Before *every*
   permutation, lane `W − 1` (the last rate lane) is set to the reserved constant `1`;
   the data occupy lanes `D..W−1`, so a block absorbs `R − 1` elements (7 on
@@ -263,30 +264,105 @@ Proof-system hashing applies `P` only to inputs built as follows:
   map. Plonky3's `TruncatedPermutation` as is (`P(l ‖ r ‖ 0)`, the inputs of J) is
   excluded. `W − 2D ≥ 4` in every suite, so lane `2D` and lane `W − 1` are distinct.
 
+**Leaf and RNG-hedge sponges** (fixed length `len`, bound by the capacity). Split the
+input into blocks of `R − 1` elements, the last one zero-filled. For each block,
+overwrite lanes `D..W−1` with it, set lane `W − 1` to `1` and apply `P`; if
+`len = 0`, apply `P` once to the start state (rate zero, lane `W − 1` set to `1`). The
+digest is `state[D..2D]` (`R − 1 ≥ D` in every suite). Every block writes all of lanes
+`D..W−1`, so only the capacity carries from one block to the next; for a fixed `len`
+the zero-filled blocks determine the input, as in §1.2.
+
+**Transcript (duplex).** The state starts as capacity `[0, tag(PROOF_TRANSCRIPT_V1)]`
+and a zero rate, with an empty input queue and an empty output queue.
+
+- *Duplex.* If the input queue holds `m ≥ 1` elements, overwrite lanes `D..D+m` with
+  them in order and lanes `D+m..W−1` with zero (nothing is added), then empty the
+  queue; if it is empty (a squeeze), the rate is left as it is. Set lane `W − 1` to
+  `1`, apply `P`, and set the output queue to lanes `D, D+1, …, W−2`, in this order.
+- *Observe* `x ∈ F_p`: empty the output queue, append `x` to the input queue, and
+  duplex if it now holds `R − 1` elements. An extension element is observed as its
+  `k` coefficients in Plonky3's basis order (`BasedVectorSpace`), a digest as its `D`
+  elements, a Merkle cap as its digests in order.
+- *Sample* a base element: duplex if the input queue is non-empty or the output queue
+  is empty; then take the first element of the output queue. A sample of the
+  extension of degree `k` is `k` successive base samples (they may span a duplex), the
+  `i`-th the coefficient of the `i`-th basis element; no sample is rejected (with `P`
+  ideal, each base sample is uniform on `F_p` up to the generic terms of §1.2, so the
+  extension sample is uniform on `F_{p^k}`).
+- *Sample `b` bits* (`2^b < p`): one base sample `s`, read as `[s] mod 2^b` (its low
+  `b` bits); each value has probability within `1/p` of `2^{−b}`. FRI query indices are
+  drawn this way.
+- *Proof of work* of `g ≥ 1` bits (every grinding site of the proof: lookup,
+  out-of-domain, batch, commit, query; §2.6 O6): the witness `w ∈ F_p` is observed,
+  then `g` bits are sampled, and `w` is valid iff they are zero. The prover searches
+  for `w` in any order; the verifier repeats the observe and the sample. With `g = 0`
+  nothing is observed or sampled.
+
+*Note (non-normative).* Sampling and proof of work follow Plonky3's conventions
+(`challenger/src/duplex_challenger.rs:282-288` for the bit sample,
+`challenger/src/grinding_challenger.rs:76-82` for `check_witness`) with this duplex
+and `P`. Plonky3's own `DuplexChallenger` differs (rate first, absorbed count added to a
+capacity lane, outputs read last lane first) and is excluded above.
+
+The duplex does not encode how many elements a duplex absorbs (`[x]` and `[x, 0]`
+followed by a sample give the same permutation input), so the transcript is injective
+only on a fixed sequence of operations. Its sequence is fixed: every count is a
+constant of the statement, the suite and the configuration, which are absorbed first
+(§2.6 O6), or is absorbed before the elements it counts (the length prefixes of O6,
+the degree bits; Plonky3 prefixes its bounded lists), and Plonky3's prover and verifier
+states enforce its interaction pattern step by step, a pattern whose fingerprint is
+in the seed they absorb (§2.6 O6).
+
+**RNG hedge (`PROOF_RNG_V1`).** Every random value of a proof attempt (the salts of the
+hiding Merkle trees, the random codewords, the randomizer polynomial) is drawn from a
+generator seeded by `σ`, the `D`-element digest of the RNG-hedge sponge above over
+`witness ‖ public values ‖ bytes_to_elems(e)`: the statement's witness elements in a
+fixed order (a constant length per statement and suite), the public values of §2.5 in
+the order of the proof's public values, and `e`, 32 bytes of fresh operating-system
+entropy (5 elements on Goldilocks, 11 on KoalaBear, §2.2), drawn anew for each attempt.
+With `e` uniform, `σ` is uniform (`P` ideal); with `e` predictable or repeated, `σ`
+stays unpredictable to anyone without the witness. `σ` and the hedge's inputs are
+secret: no transcript and no Merkle tree absorbs them, and no other hash uses the tag.
+The generator that expands `σ` is the prover's.
+
 Disjoint by construction, for every block and every node:
 
 - a proof-sponge input and J: lane `W − 1` is `1`, in J it is `0`;
 - a proof compression input and J: lane `2D` is `1`, in J it is `0`;
 - a proof sponge's first block and S1, S2: capacity lanes `1..D` hold a proof tag,
-  and the 16 tags are pairwise distinct and non-zero (checked for every suite);
+  and the 17 tags are pairwise distinct and non-zero (checked for every suite);
+- an RNG hedge's first block and a leaf's or the transcript's first block: capacity
+  lanes `1..D` hold `tag(PROOF_RNG_V1)`, resp. another proof tag;
 - a proof-sponge input and a proof compression input: lane `W − 1` is `1`, resp. `0`.
 
-The remaining coincidences need a permutation output (a sponge capacity after a
-block, or a digest `l`, `r` of a node) to hit a value the other use fixes: a proof
-sponge's later capacity or a node's `l` hitting an S1/S2 capacity, or a statement
-sponge's later capacity hitting a proof starting capacity, has probability
-`≤ 15/p^{D−1}` per query (the IV-hit term of §1.2): of the `p^D` capacities, the
-statement starting capacities number `14p + 1` (`[n, tag]` for the 13 statement tags
-and the wallet tag and any `n`, and the zero capacity of S2, which is not a tag) and
-the proof starting capacities `p + 1` (`[len, tag(PROOF_LEAF_V1)]` for any `len`, and
-`[0, tag(PROOF_TRANSCRIPT_V1)]`), both `≤ 15p`; `15/p^{D−1}` is `2^-188.1` on
-Goldilocks, `2^-244.0` on KoalaBear. A later input of one use equal to one of `E`
-inputs evaluated by the other has probability `≤ E/p^D` (a generic collision on the
-`D` output lanes). The zero-knowledge proof (plan 2) assumes this separation, with
-these terms (reserved capacities, a reserved sponge lane and a reserved compression
-lane), rather than an independent permutation instance. No statement uses the two
-proof tags (`crates/statements/tests/permutations.rs` checks every hash of the three
-checkers). The wiring into the prover is plan 2's.
+Three groups of inputs must stay apart: the statement inputs (S1–S3, J), the proof's
+public hashing (leaves, nodes and the transcript, which the verifier recomputes and a
+simulator programs), and the RNG hedge (secret inputs). Leaves, nodes and the
+transcript need not be separated from each other: no statement or witness value enters
+them. The remaining coincidences need a permutation output (a sponge capacity after a
+block, or a digest `l`, `r` of a node) to hit a starting capacity of another group: a
+proof sponge's later capacity or a node's `l` hitting an S1/S2 capacity, a statement
+sponge's later capacity hitting a proof starting capacity, or a later capacity of the
+hedge and of a leaf or transcript sponge hitting each other's starting capacities. Of
+the `p^D` capacities, the starting capacities number `14p + 1` for the statements
+(`[n, tag]` for the 13 statement tags and the wallet tag and any `n`, and the zero
+capacity of S2, which is not a tag), `p + 1` for the public proof hashing
+(`[len, tag(PROOF_LEAF_V1)]` for any `len`, and `[0, tag(PROOF_TRANSCRIPT_V1)]`) and `p`
+for the hedge (`[len, tag(PROOF_RNG_V1)]` for any `len`). A query of one group can hit
+the starting capacities of the other two: `(p + 1) + p = 2p + 1` for a statement
+query, `(14p + 1) + p = 15p + 1` for a public proof query, `(14p + 1) + (p + 1) = 15p
++ 2` for a hedge query (a node's `l` meets only the `14p + 1` statement capacities: a
+node and a hedge block differ in lane `W − 1`). All are `≤ 15p + 2 ≤ 16p`, so the
+probability is `≤ 16/p^{D−1}` per query (the IV-hit term of §1.2):
+`log2 16 − (D − 1) · log2 p` is `4 − 191.999999999 = −188.0` on Goldilocks and
+`4 − 247.91 = −243.9` on KoalaBear, i.e. `2^-188.0` and `2^-243.9` per query, `2^-60.0`
+and `2^-115.9` at `q = 2^128`. A later input of one group equal to one of `E` inputs
+evaluated by another has probability `≤ E/p^D` (a generic collision on the `D` output
+lanes). The zero-knowledge proof (plan 2) assumes this separation, with these terms
+(reserved capacities, a reserved sponge lane and a reserved compression lane), rather
+than an independent permutation instance. No statement uses the three proof tags
+(`crates/statements/tests/permutations.rs` checks every hash of the three checkers).
+The wiring into the prover is plan 2's.
 
 ## 2. Encodings
 
@@ -332,9 +408,9 @@ integer and becomes one element. A chunk is below `2^56` resp. `2^24`, hence bel
 so nothing is reduced. The empty input gives no element. Used for the DST names (§1.3)
 and the byte inputs `msg` and `k_part_*` (§2.5). It has no length encoding and is not
 injective across lengths: `"A"` and `"A\0"` give the same elements. Every use has a
-fixed length (the 16 DST names; `msg` 32 bytes; `k_part_one`, `k_part_two` 16 bytes
-each), and a byte input is absorbed only at its fixed length or length-prefixed, the
-Fiat–Shamir transcript included (§2.6 O6).
+fixed length (the 17 DST names; `msg` 32 bytes; `k_part_one`, `k_part_two` 16 bytes
+each), and a byte input is absorbed only at its fixed length or length-prefixed; the
+Fiat–Shamir transcript does both (its byte length, then the elements, §2.6 O6).
 
 ### 2.3 Digest order
 
@@ -407,10 +483,10 @@ an element is read as an integer). With `b = 32` on Goldilocks and `b = 16` on K
 | `t0`, `t1`, `pol_t0`, `pol_t1`, `pow_blend_difficulty` | little-endian base-`2^b` limbs, `⌈log2(VRF_order) / b⌉` of them: 6 (Goldilocks, `⌈192.0 / 32⌉`), 10 (KoalaBear, `⌈154.94 / 16⌉`) | every limb `< 2^b`, and the value `< VRF_order` (else `PublicOutOfRange`) |
 | digests | `D` elements | canonical by type |
 | flags | one element each | a bit |
-| `msg` (32 bytes), `k_part_one`, `k_part_two` (16 bytes each) | bytes, absorbed into the Fiat–Shamir transcript at their fixed length with `bytes_to_elems` (§2.2): `msg` as 5 elements (Goldilocks) or 11 (KoalaBear), each `k_part_*` as 3 or 6 | none: in no constraint; a verifier rejects another length |
+| `msg` (32 bytes), `k_part_one`, `k_part_two` (16 bytes each) | bytes, absorbed into the Fiat–Shamir transcript at their fixed length, as their byte length then `bytes_to_elems` (§2.2): `msg` as 1 + 5 elements (Goldilocks) or 1 + 11 (KoalaBear), each `k_part_*` as 1 + 3 or 1 + 6 | none: in no constraint; a verifier rejects another length |
 
-The exact layout of the transcript is fixed with the proof system; what it absorbs, and
-when, is §2.6 O6.
+What the transcript absorbs, in which order and encoding, is §2.6 O6; the transcript
+itself is the duplex of §1.5.
 
 Quotas are `u32` in the reference implementation. A quota `≥ p` (possible on KoalaBear
 only) has no encoding as one element, so the native checker rejects it as well: the
@@ -782,16 +858,83 @@ a proof absorbs:
 - the full proof-system configuration, i.e. every parameter the verifier depends on
   (permutation and proof hashing, §1.5; extension degree; blowup; number of queries;
   grinding; FRI parameters; trace shape);
-- the verifying key: the AIR and the commitment to its preprocessed columns (the
-  constant lanes of O4, the round constants), fixed by the verifier for each statement
-  and suite and never taken from the proof;
+- the verifying key: the AIR (its circuit digest, below) and the commitment to its
+  preprocessed columns (the constant lanes of O4, the round constants), fixed by the
+  verifier for each statement and suite and never taken from the proof;
 - every public input and every public output, in the encodings of §2.5. The outputs are
   public values of the proof exactly as the inputs: ZKTransfer `N_0 … N_3`,
   `C_0 … C_7` and `excess_value` (§6.3); PoL `entropy_contribution` and
   `reward_commitment` (§7.3); PoQ `key_nullifier` (§8.3);
-- every byte input at its fixed length (§2.2, §2.5): `msg` (32 bytes, 5 elements on
-  Goldilocks, 11 on KoalaBear), `k_part_one` and `k_part_two` (16 bytes, 3 or 6 elements
-  each). A verifier given a byte input of another length rejects it.
+- every byte input at its fixed length, length-prefixed (§2.2, §2.5): `msg` (32 bytes,
+  5 elements on Goldilocks, 11 on KoalaBear), `k_part_one` and `k_part_two` (16 bytes,
+  3 or 6 elements each). A verifier given a byte input of another length rejects it.
+
+**Layout (normative).** The transcript is the duplex of §1.5. Before any prover
+message it absorbs the *binding*, in this order, each item length-prefixed: a byte
+string `b` as `[|b|] ‖ bytes_to_elems(b)` (its byte length as one element, then §2.2;
+the encoding of Plonky3's `observe_seed`), a list of elements as its element count
+followed by the elements.
+
+1. The statement ID, a byte string (ASCII): `"logos-pq/ZKTransfer/v1"`,
+   `"logos-pq/PoL/v1"` or `"logos-pq/PoQ/v1"`.
+2. The suite name, a byte string (ASCII): `"gl-p2"`, `"gl-rpo"`, `"kb-p2"` or
+   `"kb-rpo"` (§1.1).
+3. The configuration, a list of 13 elements in this order: the extension degree `k`;
+   `log2` of the blowup; the number of queries; the proof-of-work bits of each
+   grinding site in transcript order (lookup, out-of-domain, batch, commit, query); the
+   number of random codewords of the hiding PCS; `log2` of the FRI folding arity
+   (Plonky3's `max_log_arity`); `log2` of the FRI final-polynomial length; the Merkle
+   cap height; `SALT_ELEMS`.
+4. The circuit digest, a list of `D` elements: the leaf sponge of §1.5 (capacity
+   `[len, tag(PROOF_LEAF_V1)]`) over a fixed serialization of the statement's AIR: its
+   shape (trace and preprocessed widths, number of public values, constraint degree,
+   lookup layout), every value of its periodic columns (the round constants and
+   selectors, the port selectors) and the field constants of its constraints (kb-rpo's
+   `c_fin` and `M⁻¹`). The verifier evaluates these from its own AIR, and the transcript
+   binds them only through this digest (Plonky3 absorbs only the widths). The
+   serialization is fixed with the prover and pinned by a known digest per statement
+   and suite; a change of the AIR changes the digest and the statement ID's version.
+5. The byte inputs, each a byte string at its fixed length: ZKTransfer and PoL `msg`
+   (`[32]` and 5 elements on Goldilocks, 11 on KoalaBear); PoQ `k_part_one`, then
+   `k_part_two` (`[16]` and 3 or 6 elements each). The verifier rejects a byte input of
+   another length before absorbing anything.
+
+The prover and the verifier build the binding from the statement ID, the suite, the
+configuration, the AIR and the byte inputs (never from the proof) and absorb it into
+the challenger before Plonky3 starts; Plonky3's own absorptions follow, as Plonky3 makes them (next note).
+The public values of the proof are the public inputs and outputs of §2.5, so items 1–5
+and Plonky3's absorptions together cover the list above.
+
+*Note (non-normative): what Plonky3 absorbs next* (`p3-batch-stark` at the revision of
+§1.1). The prover (`batch-stark/src/prover.rs:269`) and the verifier
+(`batch-stark/src/verifier/mod.rs:744`) start from `config.initialise_challenger()`, a
+clone of the configured challenger (`uni-stark/src/config.rs:177-179`), and Plonky3
+observes its seed into that state rather than resetting it
+(`challenger/src/fs/state/prover.rs:72-77`), so the binding precedes:
+
+6. its domain-separator seed, `observe_seed` of `protocol_id ‖ pattern_hash ‖
+   u32_be(|label|) ‖ label ‖ 0x80` (`challenger/src/fs/domain_separator.rs:136-148`,
+   `challenger/src/fs/transcript_field.rs:49-67`): a 64-byte protocol identifier
+   (version 1, name `"p3-batch-stark"`, zero padding, name length), the 32-byte
+   fingerprint of the interaction pattern (instance count, public-value counts, lookup
+   and out-of-domain proof-of-work bits, whether there are preprocessed columns, lookups
+   and a randomization commitment, the extension's modulus, degree and algebra
+   identity), and the label: instance count, trace widths and preprocessed widths, each
+   a big-endian `u64` (`batch-stark/src/transcript.rs:408-432`). The fingerprint is a
+   Keccak-256 hash of a rendering of this static pattern, computed inside Plonky3
+   (`challenger/src/fs/pattern/sequence.rs:114-124`): a constant of the statement, the
+   suite and the configuration, not a hash of proof data; the transcript's only
+   permutation is `P`;
+7. the extended-trace degree bits of every instance, each as an extension element (`k`
+   elements: the value, then `k − 1` zeros) (`batch-stark/src/transcript.rs:591-600`);
+8. the main-trace commitment, then the public values of every instance as base
+   elements (`batch-stark/src/transcript.rs:605-616`);
+9. the preprocessed commitment of the verifying key, the verifier's own
+   (`batch-stark/src/transcript.rs:619-624`);
+10. then the first challenges: with lookups, the lookup proof of work and the lookup
+   challenges (`batch-stark/src/transcript.rs:632-662`), else the constraint challenge,
+   which has no proof of work. The FRI layer later observes its own seeds
+   (`"p3-fri-pcs"`, `"p3-fri"`) and parameters when it is reached, after `ζ`.
 
 The Fiat–Shamir-compiled proof system must be simulation-extractable, at least
 simulation-sound with `msg` part of the statement (plan 2 prover, plan 3 prover).
@@ -810,8 +953,8 @@ variable length makes `"A"` and `"A\0"` one transcript input.
 input or output element changed (each in turn, e.g. one element of `N_0`, one limb of
 `excess_value`, one element of `key_nullifier`); another statement ID, suite or
 configuration parameter; another `msg`, `k_part_one` or `k_part_two`; a `msg` of 31 or
-33 bytes (a trailing zero byte removed or appended); a preprocessed commitment supplied
-with the proof instead of the verifier's.
+33 bytes or a `k_part_*` of 15 or 17 bytes (a trailing zero byte removed or appended); a
+preprocessed commitment supplied with the proof instead of the verifier's.
 
 ## 3. Trees
 
