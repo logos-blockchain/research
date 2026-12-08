@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use p3_field::{Field, PrimeField64};
+use p3_field::{Field, PackedValue, PrimeField64};
 use p3_goldilocks::{Goldilocks, Poseidon2Goldilocks, default_goldilocks_poseidon2_12};
 use p3_koala_bear::{KoalaBear, Poseidon2KoalaBear, default_koalabear_poseidon2_24};
 // p3-rescue is deprecated upstream (planned for removal); RPO is a required
@@ -51,8 +51,8 @@ pub trait Suite: private::Sealed + Clone + Copy + Send + Sync + 'static {
     /// packing (`<F as Field>::Packing`, SIMD with the target's vector
     /// features, `F` itself otherwise): lane `k` of the result is `permute`
     /// of lane `k`. Poseidon2 through Plonky3's packed Poseidon2 (the same
-    /// instance), RPO through [`crate::CirculantRpo`]. Panics unless
-    /// `state.len() == WIDTH`.
+    /// instance), `kb-rpo` through [`crate::CirculantRpo`], `gl-rpo` through
+    /// Plonky3's scalar RPO lane by lane. Panics unless `state.len() == WIDTH`.
     fn permute_packed(state: &mut [<Self::F as Field>::Packing]);
 
     /// Tagged sponge hash of a variable-length input (spec §1.2).
@@ -234,7 +234,7 @@ macro_rules! suite {
 
             fn permute_packed(state: &mut [<$field as Field>::Packing]) {
                 #[cfg(feature = "trace")]
-                for _ in 0..<<$field as Field>::Packing as p3_field::PackedValue>::WIDTH {
+                for _ in 0..<<$field as Field>::Packing as PackedValue>::WIDTH {
                     crate::trace::count_permutation();
                 }
                 static PERM: OnceLock<$packed_perm> = OnceLock::new();
@@ -262,7 +262,9 @@ suite!(
     /// Goldilocks, Rescue-Prime Optimized width 12 (eprint 2022/1577).
     GlRpo, "gl-rpo", Goldilocks, 12, 4, 3, 3,
     RpoGoldilocks, RpoGoldilocks::from_standard_constants(),
-    packed: CirculantRpo<Goldilocks, 12, 7>, CirculantRpo::gl_rpo()
+    // Lane by lane: an AVX2 packed Goldilocks mul costs ≈ 4 scalar muls, so
+    // `CirculantRpo::gl_rpo` lost (PoL prove 3328 ms vs 2369 ms lane by lane).
+    packed: Lanes<RpoGoldilocks>, Lanes(RpoGoldilocks::from_standard_constants())
 );
 suite!(
     /// KoalaBear, Poseidon2 width 24, Plonky3 default constants.
@@ -277,6 +279,27 @@ suite!(
     KbRpoPermutation, KbRpoPermutation::new(),
     packed: CirculantRpo<KoalaBear, 24, 3>, CirculantRpo::kb_rpo()
 );
+
+/// A scalar permutation applied to each lane of a packed state in turn.
+#[derive(Clone, Debug)]
+struct Lanes<P>(P);
+
+impl<F, PF, P, const W: usize> Permutation<[PF; W]> for Lanes<P>
+where
+    F: Field,
+    PF: PackedValue<Value = F>,
+    P: Permutation<[F; W]>,
+{
+    fn permute_mut(&self, state: &mut [PF; W]) {
+        for lane in 0..PF::WIDTH {
+            let mut x: [F; W] = core::array::from_fn(|i| state[i].as_slice()[lane]);
+            self.0.permute_mut(&mut x);
+            for (p, x) in state.iter_mut().zip(x) {
+                p.as_slice_mut()[lane] = x;
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
