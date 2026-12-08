@@ -302,18 +302,26 @@ and a zero rate, with an empty input queue and an empty output queue.
   then `g` bits are sampled, and `w` is valid iff they are zero. The prover searches
   for `w` in any order; the verifier repeats the observe and the sample. With `g = 0`
   nothing is observed or sampled, and the witness, which Plonky3 still carries in the
-  proof at some sites (the out-of-domain one always), must be `0`: the prover sends
-  `0` and the verifier rejects any other value, so no proof element is left free.
+  proof at every site, must be `0`: the prover sends `0` and the verifier rejects any
+  other value, so no proof element is left free.
 
 *Note (non-normative).* Sampling and proof of work follow Plonky3's conventions
 (`challenger/src/duplex_challenger.rs:282-288` for the bit sample,
 `challenger/src/grinding_challenger.rs:76-82` for `check_witness`) with this duplex and
 `P`, except at `g = 0`: Plonky3's default `check_witness` accepts any witness there
 (`challenger/src/grinding_challenger.rs:77-79`), so the prover's challenger overrides
-it to accept only `w = 0`. Plonky3's verifier calls it at every site whatever `g`
-(`challenger/src/fs/state/verifier.rs:355-382`). Plonky3's own `DuplexChallenger`
-differs (rate first, absorbed count added to a capacity lane, outputs read last lane
-first) and is excluded above.
+it to accept only `w = 0`. Plonky3's proof always carries the out-of-domain, FRI
+batch, FRI commit (one per round) and FRI query witnesses, and the lookup witness when
+the instance has lookups. At `g = 0` Plonky3's verifiers already reject a nonzero
+witness themselves: the FRI verifier the batch, commit and query witnesses, before any
+transcript operation, and then skips those steps (`fri/src/verifier.rs:418-448`;
+`fri/src/pcs_transcript.rs:463`, `fri/src/transcript.rs:528, 560`); the batch verifier
+the out-of-domain and lookup witnesses (`batch-stark/src/transcript.rs:873-879,
+952-958`), which it then passes to `check_witness` at `g = 0`
+(`challenger/src/fs/state/verifier.rs:355-382`). Those two sites are the only ones
+where `check_witness` runs at `g = 0`; the override keeps the rule for any other
+caller. Plonky3's own `DuplexChallenger` differs (rate first, absorbed count added to
+a capacity lane, outputs read last lane first) and is excluded above.
 
 The duplex does not encode how many elements a duplex absorbs (`[x]` and `[x, 0]`
 followed by a sample give the same permutation input), so the transcript is injective
