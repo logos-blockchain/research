@@ -280,11 +280,53 @@ impl<S: AirSuite> Circuit<S> {
                 return Err(error);
             }
         }
-        let report = check_all_constraints(&self.air, main, publics, Some(1));
+        self.check_constraints(trace, publics)
+    }
+
+    /// Every constraint on every row, as [`Self::check`] runs them, with no
+    /// bus check (negative tests: a trace rejected by a bus satisfies every
+    /// gate and hash constraint).
+    #[cfg(feature = "test-config")]
+    #[doc(hidden)]
+    pub fn constraints_hold(
+        &self,
+        trace: &Trace<S::F>,
+        publics: &[S::F],
+    ) -> Result<(), CheckError> {
+        self.check_constraints(trace, publics)
+    }
+
+    fn check_constraints(&self, trace: &Trace<S::F>, publics: &[S::F]) -> Result<(), CheckError> {
+        let report = check_all_constraints(&self.air, &trace.main, publics, Some(1));
         match report.failures.first() {
             Some(failure) => Err(CheckError::Constraint { row: failure.row }),
             None => Ok(()),
         }
+    }
+
+    /// The wires whose wire-bus tuples do not balance in `trace`, in wire
+    /// order (negative tests: which cells disagree with their source), and
+    /// whether the byte bus balances.
+    #[cfg(feature = "test-config")]
+    #[doc(hidden)]
+    pub fn bus_report(&self, trace: &Trace<S::F>, publics: &[S::F]) -> (Vec<Wire>, bool) {
+        let balances = bus_balances(&self.air, &trace.main, publics);
+        let mut wires: Vec<Wire> = balances
+            .get(WIRE_BUS)
+            .into_iter()
+            .flatten()
+            .filter(|(_, m)| !m.is_zero())
+            .map(|(tuple, _)| {
+                let id = u32::try_from(tuple[0].as_canonical_u64()).expect("a bus id");
+                Wire(id - 1)
+            })
+            .collect();
+        wires.sort_unstable_by_key(|w| w.index());
+        wires.dedup();
+        let bytes_balance = balances
+            .get(BYTE_BUS)
+            .is_none_or(|tuples| tuples.values().all(|m| m.is_zero()));
+        (wires, bytes_balance)
     }
 }
 

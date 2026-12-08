@@ -26,9 +26,10 @@
 //! - `set_selectors` is one set of bits, the bit ports of both set paths
 //!   (each bit wire's two cells, a source and a use): a latest
 //!   witness of another set is rejected (P3), and a trace whose latest set
-//!   path uses that set's bits is rejected by the wire bus.
+//!   path uses that set's bits is rejected by the wire bus alone (its
+//!   control, with matching bits, passes).
 //! - N6 (release): the honest proof is rejected with any one public element
-//!   changed, and with a `msg` one element short; malformed public inputs
+//!   changed, and with a `msg` one element short or long; malformed public inputs
 //!   are an `Err` of the encoder, `prove_pol` and `verify_pol`.
 //!
 //! Negative tests build the adversarial witness by changing witness values
@@ -828,14 +829,76 @@ fn path_calls(root_call: usize) -> Range<usize> {
     root_call + 1 - DEPTH..root_call + 1
 }
 
+/// The trace of `publics`, `witness` whose latest set path is `path` (each
+/// level's Jive input ordered by `path`'s bit and its bit cells set to it),
+/// with the path's root carried into `latest`'s digest wires, as a cheating
+/// prover would lay it out. With `w`'s own latest path and selectors it is
+/// the honest trace. Returns the trace and the path's root.
+fn latest_path_trace<S: AirSuite>(
+    t: &PolCircuit<S>,
+    w: &PolWitness<S::F>,
+    publics: &[S::F],
+    witness: &[S::F],
+    path: &MerklePath<S::F>,
+) -> (Trace<S::F>, Digest<S::F>) {
+    let d = S::DIGEST_LEN;
+    let latest_calls = path_calls(t.wires.latest_root.call());
+    let bit_col = t.circuit.hash_columns().expect("hash part").bit;
+    let leaf = imt_leaf::<S>(&w.low_leaf_nf, &w.low_leaf_next_nf);
+    let nf_root = path_root::<S>(&leaf, &w.low_leaf_path);
+    let mut acc = eligible_leaf::<S>(&w.cm_root_latest, &nf_root);
+    let mut inputs = Vec::with_capacity(DEPTH);
+    for (sibling, &bit) in path.nodes.iter().zip(&path.selectors) {
+        let (l, r) = if bit {
+            (sibling.clone(), acc.clone())
+        } else {
+            (acc.clone(), sibling.clone())
+        };
+        let mut x = vec![S::F::ZERO; S::WIDTH];
+        x[..d].copy_from_slice(&l.0);
+        x[d..2 * d].copy_from_slice(&r.0);
+        inputs.push(x);
+        acc = S::compress(&l, &r);
+    }
+    let perms: Vec<usize> = latest_calls
+        .clone()
+        .map(|c| first_perm(&t.circuit, c))
+        .collect();
+    let overrides: Vec<(Wire, S::F)> = t
+        .wires
+        .latest_root
+        .digest
+        .iter()
+        .copied()
+        .zip(acc.0.clone())
+        .collect();
+    let mut trace = t
+        .circuit
+        .trace_with_overrides_and_hash_witness(publics, witness, &overrides, |ps| {
+            for (&k, x) in perms.iter().zip(&inputs) {
+                ps[k].input = x.clone();
+                ps[k].absorbed = x.clone();
+            }
+        })
+        .expect("trace");
+    for (c, &bit) in latest_calls.zip(&path.selectors) {
+        for row in t.circuit.hash_call_rows(c) {
+            trace.set(row, bit_col, S::F::from_bool(bit));
+        }
+    }
+    (trace, acc)
+}
+
 /// `set_selectors` is one set of 40 bits, a port of both set paths. A
 /// latest witness of another set `s'` (the note's nullifier is unspent
 /// there too) with the aged set's selectors is rejected by P3; a trace
 /// whose latest set path takes the bits of `s'` (its Jive inputs ordered by
 /// them, its root the honest `eligible_latest`) is rejected by the wire
-/// bus.
+/// bus, and by nothing else: the same construction with the aged set's own
+/// latest path and bits passes, and the cheating trace satisfies every
+/// constraint and the byte bus, its only unbalanced wires being the
+/// `set_selectors` bits where the two sets' positions differ.
 fn set_selectors_must_match<S: AirSuite>() {
-    let d = S::DIGEST_LEN;
     let t = pol_circuit_wires::<S>();
     let aged_calls = path_calls(t.wires.aged.root.call());
     let latest_calls = path_calls(t.wires.latest_root.call());
@@ -858,7 +921,23 @@ fn set_selectors_must_match<S: AirSuite>() {
             [CellRole::Source, CellRole::Use]
         );
     }
-    let (ledger, p, mut w) = instance::<S>(900);
+    let (ledger, p, honest) = instance::<S>(900);
+
+    // Control: the construction with the note's own set (matching bits).
+    let [publics, witness] = io::<S>(&p, &honest);
+    let own = MerklePath {
+        nodes: honest.set_latest_path.clone(),
+        selectors: honest.set_selectors.clone(),
+    };
+    let (trace, root) = latest_path_trace(&t, &honest, &publics, &witness, &own);
+    assert_eq!(root, p.eligible_latest);
+    assert_eq!(
+        t.circuit.check(&trace, &publics),
+        Ok(()),
+        "the control trace"
+    );
+
+    let mut w = honest.clone();
     let s = set_index(&w);
     let other = (s + 1) % ledger.num_sets();
     let nf = note_nf::<S>(&w);
@@ -885,50 +964,29 @@ fn set_selectors_must_match<S: AirSuite>() {
     );
 
     // The cheating trace: the latest set path under the other set's bits.
-    let leaf = imt_leaf::<S>(&w.low_leaf_nf, &w.low_leaf_next_nf);
-    let nf_root = path_root::<S>(&leaf, &w.low_leaf_path);
-    let mut acc = eligible_leaf::<S>(&w.cm_root_latest, &nf_root);
-    let mut inputs = Vec::with_capacity(DEPTH);
-    for (sibling, &bit) in other_path.nodes.iter().zip(&other_path.selectors) {
-        let (l, r) = if bit {
-            (sibling.clone(), acc.clone())
-        } else {
-            (acc.clone(), sibling.clone())
-        };
-        let mut x = vec![S::F::ZERO; S::WIDTH];
-        x[..d].copy_from_slice(&l.0);
-        x[d..2 * d].copy_from_slice(&r.0);
-        inputs.push(x);
-        acc = S::compress(&l, &r);
-    }
-    assert_eq!(acc, p.eligible_latest, "the other set's honest path");
-    let perms: Vec<usize> = latest_calls
-        .clone()
-        .map(|c| first_perm(&t.circuit, c))
-        .collect();
-    let overrides: Vec<(Wire, S::F)> = t
-        .wires
-        .latest_root
-        .digest
-        .iter()
-        .copied()
-        .zip(acc.0.clone())
-        .collect();
-    let mut trace = t
-        .circuit
-        .trace_with_overrides_and_hash_witness(&publics, &witness, &overrides, |ps| {
-            for (&k, x) in perms.iter().zip(&inputs) {
-                ps[k].input = x.clone();
-                ps[k].absorbed = x.clone();
-            }
-        })
-        .expect("trace");
-    for (c, &bit) in latest_calls.zip(&other_path.selectors) {
-        for row in t.circuit.hash_call_rows(c) {
-            trace.set(row, bit_col, S::F::from_bool(bit));
-        }
-    }
+    let (trace, root) = latest_path_trace(&t, &w, &publics, &witness, &other_path);
+    assert_eq!(root, p.eligible_latest, "the other set's honest path");
     assert_eq!(t.circuit.check(&trace, &publics), Err(CheckError::Bus));
+    assert_eq!(
+        t.circuit.constraints_hold(&trace, &publics),
+        Ok(()),
+        "no constraint fails: only the bus rejects"
+    );
+    let differing: Vec<Wire> = t
+        .wires
+        .witness
+        .set_selectors
+        .iter()
+        .zip(other_path.selectors.iter().zip(&w.set_selectors))
+        .filter(|(_, (a, b))| a != b)
+        .map(|(&bit, _)| bit)
+        .collect();
+    assert!(!differing.is_empty());
+    assert_eq!(
+        t.circuit.bus_report(&trace, &publics),
+        (differing, true),
+        "only the differing set_selectors bits are unbalanced"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1091,7 +1149,8 @@ where
 }
 
 /// N6, public part: the honest proof fails `verify` with any one public
-/// element changed; malformed inputs are an `Err` of `verify_pol`.
+/// element changed, or with a `msg` one element short or long; malformed
+/// inputs are an `Err` of `verify_pol`.
 fn public_values_bound<S: AirSuite, SC: CircuitConfig<S>>(config: &SC) {
     let v = read_vectors::<S>(&vectors_dir::<S>()).expect("vectors");
     let case = &v.pol;
@@ -1139,6 +1198,15 @@ fn public_values_bound<S: AirSuite, SC: CircuitConfig<S>>(config: &SC) {
         Err(VerifyError::PublicLength {
             expected: layout.len,
             got: layout.len - 1
+        })
+    );
+    let mut long = publics.clone();
+    long.insert(layout.msg.end, S::F::ZERO);
+    assert_eq!(
+        t.circuit.verify(config, &long, &proof),
+        Err(VerifyError::PublicLength {
+            expected: layout.len,
+            got: layout.len + 1
         })
     );
 }
