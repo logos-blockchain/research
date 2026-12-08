@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/air", "crates/circuit", "crates/primitives", "crates/statements"]
+members = [
+    "crates/air",
+    "crates/circuit",
+    "crates/primitives",
+    "crates/prover",
+    "crates/statements",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -39,5 +45,7 @@ serde_json = "1.0"
 shake = { version = "0.1.0", default-features = false }
 
 pq-air = { path = "crates/air" }
+pq-circuit = { path = "crates/circuit" }
 pq-primitives = { path = "crates/primitives" }
+pq-prover = { path = "crates/prover" }
 pq-statements = { path = "crates/statements" }

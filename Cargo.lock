@@ -699,6 +699,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pq-prover"
+version = "0.1.0"
+dependencies = [
+ "p3-batch-stark",
+ "p3-challenger",
+ "p3-commit",
+ "p3-dft",
+ "p3-field",
+ "p3-fri",
+ "p3-maybe-rayon",
+ "p3-merkle-tree",
+ "p3-symmetric",
+ "p3-uni-stark",
+ "pq-air",
+ "pq-circuit",
+ "pq-primitives",
+ "pq-statements",
+ "rand",
+]
+
+[[package]]
 name = "pq-statements"
 version = "0.1.0"
 dependencies = [

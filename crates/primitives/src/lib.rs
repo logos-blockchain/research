@@ -1,11 +1,13 @@
 //! Primitives of the post-quantum Logos circuits: the four hash suites
 //! (Poseidon2 / RPO over Goldilocks / KoalaBear), the tagged sponge, the Jive
-//! compression, the field encodings, the Merkle trees and the lottery.
+//! compression, the field encodings, the Merkle trees, the lottery and the
+//! native reference of the proof-system hashing (spec §1.5).
 //! Normative description: `spec/pq-statements.md` §1–§4.
 
 mod encode;
 mod lottery;
 mod merkle;
+mod proof_hash;
 mod rpo;
 mod sponge;
 mod suite;
@@ -17,6 +19,7 @@ pub use encode::{
 };
 pub use lottery::{lottery_constants, t0_constant, t1_constant, threshold, wins};
 pub use merkle::{Imt, ImtError, MerklePath, SparseTree, imt_leaf, path_root};
+pub use proof_hash::{ProofTranscript, proof_compress, proof_leaf_hash, proof_rate};
 pub use rpo::{KbRpoPermutation, gl_rpo_round_constants};
 pub use sponge::dst_tag;
 pub use suite::{Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, Suite};

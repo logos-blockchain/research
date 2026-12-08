@@ -1,0 +1,175 @@
+//! Proof-system hashing of spec §1.5, native reference: the Merkle-leaf
+//! sponge, the Merkle-node compression and the Fiat–Shamir transcript
+//! (duplex) of the proof system, kept apart from the statement hashing of
+//! §1.2–§1.4.
+//!
+//! State layout as in §1.2: `state[0..D]` is the capacity, `state[D..W]` the
+//! rate. Every proof-sponge permutation has lane `W − 1` set to the reserved
+//! constant `1`, so a block carries `R − 1` data elements in lanes
+//! `D..W − 1`; a node permutes `l ‖ r ‖ 1 ‖ 0^{W−2D−1}`.
+//!
+//! The prover's Plonky3 types (crate `pq-prover`) must give the same outputs.
+
+use std::collections::VecDeque;
+
+use p3_field::{BasedVectorSpace, PrimeCharacteristicRing, PrimeField64};
+
+use crate::suite::{Digest, Dst, Suite};
+
+/// Elements of data per proof-sponge block: `R − 1 = W − D − 1` (7 on
+/// Goldilocks, 14 on KoalaBear).
+pub const fn proof_rate<S: Suite>() -> usize {
+    S::WIDTH - S::DIGEST_LEN - 1
+}
+
+/// The Merkle-leaf hash of §1.5: capacity `[len, tag(PROOF_LEAF_V1)]`, input
+/// written over lanes `D..W − 1` in zero-filled blocks of `R − 1`, lane
+/// `W − 1` set to `1` before each permutation (one permutation for the
+/// empty input); the digest is `state[D..2D]`.
+pub fn proof_leaf_hash<S: Suite>(input: &[S::F]) -> Digest<S::F> {
+    let state = proof_sponge::<S>(Dst::ProofLeafV1, input);
+    Digest(state[S::DIGEST_LEN..2 * S::DIGEST_LEN].to_vec())
+}
+
+/// The state of a proof sponge of `dst` (a proof tag) after absorbing
+/// `input` (§1.5, *Leaf and RNG-hedge sponges*).
+fn proof_sponge<S: Suite>(dst: Dst, input: &[S::F]) -> Vec<S::F> {
+    let (w, d) = (S::WIDTH, S::DIGEST_LEN);
+    let len = input.len() as u64;
+    assert!(len < S::F::ORDER_U64, "proof sponge: input length below p");
+    let mut state = vec![S::F::ZERO; w];
+    state[0] = S::F::from_u64(len);
+    state[1..d].copy_from_slice(&crate::dst_tag::<S>(dst));
+    if input.is_empty() {
+        state[w - 1] = S::F::ONE;
+        S::permute(&mut state);
+    }
+    for block in input.chunks(proof_rate::<S>()) {
+        state[d..w - 1].fill(S::F::ZERO);
+        state[d..d + block.len()].copy_from_slice(block);
+        state[w - 1] = S::F::ONE;
+        S::permute(&mut state);
+    }
+    state
+}
+
+/// The Merkle-node compression of §1.5: Jive_2 (§1.4) on
+/// `x = l ‖ r ‖ 1 ‖ 0^{W−2D−1}`, output `i < D` is
+/// `(x + P(x))[i] + (x + P(x))[D + i]`. Panics unless both digests have `D`
+/// elements.
+pub fn proof_compress<S: Suite>(l: &Digest<S::F>, r: &Digest<S::F>) -> Digest<S::F> {
+    let d = S::DIGEST_LEN;
+    assert!(
+        l.0.len() == d && r.0.len() == d,
+        "proof_compress: digests must have DIGEST_LEN elements"
+    );
+    let mut x = vec![S::F::ZERO; S::WIDTH];
+    x[..d].copy_from_slice(&l.0);
+    x[d..2 * d].copy_from_slice(&r.0);
+    x[2 * d] = S::F::ONE;
+    let mut y = x.clone();
+    S::permute(&mut y);
+    Digest((0..d).map(|i| x[i] + y[i] + x[d + i] + y[d + i]).collect())
+}
+
+/// The Fiat–Shamir transcript of §1.5 (*Transcript (duplex)*): capacity
+/// `[0, tag(PROOF_TRANSCRIPT_V1)]`, observations queued and written over the
+/// rate (lanes `D..D + m`, the rest of `D..W − 1` zeroed), lane `W − 1` set
+/// to `1` before each permutation, samples read from lanes `D..W − 1` in
+/// order.
+#[derive(Clone, Debug)]
+pub struct ProofTranscript<S: Suite> {
+    state: Vec<S::F>,
+    input: Vec<S::F>,
+    output: VecDeque<S::F>,
+}
+
+impl<S: Suite> ProofTranscript<S> {
+    /// A transcript that has observed `binding` (spec §2.6 O6, items 1–5).
+    pub fn new(binding: &[S::F]) -> Self {
+        let mut state = vec![S::F::ZERO; S::WIDTH];
+        state[1..S::DIGEST_LEN].copy_from_slice(&crate::dst_tag::<S>(Dst::ProofTranscriptV1));
+        let mut t = Self {
+            state,
+            input: Vec::new(),
+            output: VecDeque::new(),
+        };
+        for &x in binding {
+            t.observe(x);
+        }
+        t
+    }
+
+    /// The duplex step: write the queued input (if any) over the rate, set
+    /// lane `W − 1` to `1`, permute, refill the output queue.
+    fn duplex(&mut self) {
+        let (w, d) = (S::WIDTH, S::DIGEST_LEN);
+        if !self.input.is_empty() {
+            self.state[d..w - 1].fill(S::F::ZERO);
+            self.state[d..d + self.input.len()].copy_from_slice(&self.input);
+            self.input.clear();
+        }
+        self.state[w - 1] = S::F::ONE;
+        S::permute(&mut self.state);
+        self.output.clear();
+        self.output.extend(&self.state[d..w - 1]);
+    }
+
+    /// Observes one base element.
+    pub fn observe(&mut self, x: S::F) {
+        self.output.clear();
+        self.input.push(x);
+        if self.input.len() == proof_rate::<S>() {
+            self.duplex();
+        }
+    }
+
+    /// Observes an element of an extension (its coefficients in Plonky3's
+    /// basis order).
+    pub fn observe_ext<EF: BasedVectorSpace<S::F>>(&mut self, x: &EF) {
+        for &c in x.as_basis_coefficients_slice() {
+            self.observe(c);
+        }
+    }
+
+    /// Samples one base element.
+    pub fn sample(&mut self) -> S::F {
+        if !self.input.is_empty() || self.output.is_empty() {
+            self.duplex();
+        }
+        self.output.pop_front().expect("output after a duplex")
+    }
+
+    /// Samples an extension element: one base sample per coefficient.
+    pub fn sample_ext<EF: BasedVectorSpace<S::F>>(&mut self) -> EF {
+        EF::from_basis_coefficients_fn(|_| self.sample())
+    }
+
+    /// Samples `bits` bits (`2^bits < p`): the low bits of one base sample.
+    pub fn sample_bits(&mut self, bits: usize) -> usize {
+        assert!(bits < usize::BITS as usize && (1u64 << bits) < S::F::ORDER_U64);
+        (self.sample().as_canonical_u64() & ((1u64 << bits) - 1)) as usize
+    }
+
+    /// The proof-of-work check of `bits` bits on `witness`: at `bits = 0`
+    /// nothing is observed or sampled and only `0` passes; otherwise observe
+    /// `witness`, then `bits` sampled bits must be zero.
+    pub fn check_witness(&mut self, bits: usize, witness: S::F) -> bool {
+        if bits == 0 {
+            return witness == S::F::ZERO;
+        }
+        self.observe(witness);
+        self.sample_bits(bits) == 0
+    }
+
+    /// The smallest passing proof-of-work witness of `bits` bits (`0` at
+    /// `bits = 0`), with the transcript advanced past its check.
+    pub fn grind(&mut self, bits: usize) -> S::F {
+        let witness = (0..S::F::ORDER_U64)
+            .map(S::F::from_u64)
+            .find(|&w| self.clone().check_witness(bits, w))
+            .expect("a proof-of-work witness exists");
+        assert!(self.check_witness(bits, witness));
+        witness
+    }
+}
