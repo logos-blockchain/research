@@ -256,6 +256,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "p3-batch-stark"
+version = "0.8.0"
+source = "git+https://github.com/Plonky3/Plonky3?rev=0d803737b681774186cd283b1fd2d8e493655c82#0d803737b681774186cd283b1fd2d8e493655c82"
+dependencies = [
+ "hashbrown",
+ "p3-air",
+ "p3-challenger",
+ "p3-commit",
+ "p3-field",
+ "p3-lookup",
+ "p3-matrix",
+ "p3-maybe-rayon",
+ "p3-uni-stark",
+ "p3-util",
+ "serde",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "p3-challenger"
 version = "0.8.0"
 source = "git+https://github.com/Plonky3/Plonky3?rev=0d803737b681774186cd283b1fd2d8e493655c82#0d803737b681774186cd283b1fd2d8e493655c82"
@@ -375,6 +395,23 @@ dependencies = [
  "p3-poseidon2",
  "p3-symmetric",
  "rand",
+]
+
+[[package]]
+name = "p3-lookup"
+version = "0.8.0"
+source = "git+https://github.com/Plonky3/Plonky3?rev=0d803737b681774186cd283b1fd2d8e493655c82#0d803737b681774186cd283b1fd2d8e493655c82"
+dependencies = [
+ "hashbrown",
+ "itertools",
+ "num-bigint",
+ "p3-air",
+ "p3-field",
+ "p3-matrix",
+ "p3-maybe-rayon",
+ "serde",
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -614,6 +651,30 @@ dependencies = [
  "pq-primitives",
  "rand",
  "rayon",
+]
+
+[[package]]
+name = "pq-circuit"
+version = "0.1.0"
+dependencies = [
+ "p3-air",
+ "p3-batch-stark",
+ "p3-challenger",
+ "p3-commit",
+ "p3-dft",
+ "p3-field",
+ "p3-fri",
+ "p3-goldilocks",
+ "p3-koala-bear",
+ "p3-lookup",
+ "p3-matrix",
+ "p3-merkle-tree",
+ "p3-symmetric",
+ "p3-uni-stark",
+ "pq-air",
+ "pq-circuit",
+ "pq-primitives",
+ "rand",
 ]
 
 [[package]]

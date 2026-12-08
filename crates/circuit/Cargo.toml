@@ -1,0 +1,35 @@
+[package]
+name = "pq-circuit"
+description = "Circuit builder of the PQ Logos statements: wires, gates, byte range checks and a wire bus on one batch-STARK AIR."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+p3-air.workspace = true
+p3-batch-stark.workspace = true
+p3-challenger.workspace = true
+p3-commit.workspace = true
+p3-dft.workspace = true
+p3-field.workspace = true
+p3-fri.workspace = true
+p3-goldilocks.workspace = true
+p3-koala-bear.workspace = true
+p3-lookup.workspace = true
+p3-matrix.workspace = true
+p3-merkle-tree.workspace = true
+p3-symmetric.workspace = true
+p3-uni-stark.workspace = true
+pq-air.workspace = true
+pq-primitives.workspace = true
+rand = { workspace = true, optional = true, features = ["std_rng"] }
+
+[features]
+# The Keccak test configurations (`test_config`) and the zero-knowledge smoke
+# configuration (`zk_smoke_config`, fixed seeds): tests only, off by default.
+test-config = ["pq-air/test-config", "dep:rand"]
+
+[dev-dependencies]
+# The crate's own tests build it with the test configurations.
+pq-circuit = { path = ".", features = ["test-config"] }
