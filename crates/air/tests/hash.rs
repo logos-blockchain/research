@@ -760,7 +760,7 @@ fn no_free_cell<S: AirSuite>() {
 }
 
 /// The preprocessed columns follow the schedule (module documentation of
-/// `hash.rs`): the permutation's columns repeated, the mask (on every row of
+/// `hash.rs`): the mask (on every row of
 /// a permutation, where its absorbed cells are held), the initial capacity
 /// `[n, tag(dst)]` on the first row of a sponge call, and the mode
 /// selectors; no next-row selector (absorb, hold, window) is set on the last
@@ -774,8 +774,6 @@ fn preprocessed_shape<S: AirSuite>() {
     assert_eq!(prep.height(), air.height());
     let (w, d) = (S::WIDTH, S::DIGEST_LEN);
     let rpp = rows_per_permutation::<S>();
-    let perm_prep = PermutationAir::<S>::preprocessed_rows();
-    let pp = PermutationAir::<S>::prep_width();
     let rate = w - d;
     let sel = |s: ModeSelector| HashAir::<S>::selector_column(s);
     let mask = HashAir::<S>::mask_columns();
@@ -793,12 +791,6 @@ fn preprocessed_shape<S: AirSuite>() {
             continue;
         }
         let r = row % rpp;
-        assert_eq!(
-            v[..pp],
-            perm_prep[r * pp..(r + 1) * pp],
-            "{} row {row}",
-            S::NAME
-        );
         let c = call_of(&air, k);
         let j = k - air.first_permutation(c);
         let count = air.schedule[c].permutations::<S>();
@@ -849,11 +841,90 @@ fn preprocessed_shape<S: AirSuite>() {
         }
     }
     assert_eq!(
-        pp + w + d + 6,
+        w + d + 6,
         HashAir::<S>::prep_width(),
         "{}: preprocessed width",
         S::NAME
     );
+}
+
+/// No round constant or round selector is preprocessed: the hash AIR's
+/// preprocessed columns are the mask, the initial capacity and the six mode
+/// selectors (schedule data), and its periodic columns are the permutation
+/// AIR's (per-permutation data, one period per permutation).
+fn no_round_constant_in_preprocessed<S: AirSuite>() {
+    let (air, _) = table_instance::<S>(22);
+    let (w, d) = (S::WIDTH, S::DIGEST_LEN);
+    assert_eq!(HashAir::<S>::prep_width(), w + d + 6, "{}", S::NAME);
+    assert_eq!(HashAir::<S>::mask_columns(), 0..w, "{}", S::NAME);
+    assert_eq!(
+        HashAir::<S>::selector_column(ModeSelector::DigestWindow) + 1,
+        HashAir::<S>::prep_width()
+    );
+    assert_eq!(PermutationAir::<S>::prep_width(), 0, "{}", S::NAME);
+    let periodic = PermutationAir::<S>::periodic_columns();
+    assert_eq!(HashAir::<S>::periodic_columns(), periodic, "{}", S::NAME);
+    assert_eq!(&*air.periodic_columns(), &periodic[..], "{}", S::NAME);
+    assert_eq!(air.num_periodic_columns(), periodic.len(), "{}", S::NAME);
+}
+
+/// A schedule whose calls end mid-trace (three permutations, four
+/// permutation slots): the padding slot holds the permutation of the zero
+/// state, with every mode cell zero, and satisfies every constraint (the
+/// periodic round constraints hold on it too); a padding row altered — its
+/// state, an S-box cell, an absorbed or a digest cell — is rejected, and
+/// only inside the padding permutation.
+fn idle_padding_permutations_check<S: AirSuite>() {
+    let shapes = vec![
+        HashCallShape::Jive,
+        shape::<S>(derivation("public key")),
+        HashCallShape::Jive,
+    ];
+    let (air, calls) = instance::<S>(shapes, 23);
+    assert_eq!(air.num_perms(), 3);
+    let rpp = rows_per_permutation::<S>();
+    assert_eq!(air.height(), 4 * rpp, "{}", S::NAME);
+    let trace = air.generate_trace(&calls);
+    assert!(satisfied(&air, &trace), "{}", S::NAME);
+    let padding = 3 * rpp..4 * rpp;
+    let w = trace.width();
+    let mut zero = vec![S::F::ZERO; S::WIDTH];
+    S::permute(&mut zero);
+    assert_eq!(PermutationAir::<S>::outputs(&trace, 3), zero, "{}", S::NAME);
+    assert_eq!(
+        PermutationAir::<S>::inputs(&trace, 3),
+        vec![S::F::ZERO; S::WIDTH]
+    );
+    for row in padding.clone() {
+        let cells = &trace.values[row * w..(row + 1) * w];
+        assert!(
+            cells[HashAir::<S>::absorbed_columns().start..]
+                .iter()
+                .all(|v| v.is_zero()),
+            "{}: padding row {row}: absorbed or digest cell",
+            S::NAME
+        );
+    }
+    let a = HashAir::<S>::absorbed_columns().start;
+    let h = HashAir::<S>::digest_columns().start;
+    let rows = [
+        padding.start,
+        padding.start + 1,
+        padding.start + rpp / 2,
+        padding.end - 1,
+    ];
+    for row in rows {
+        for col in [0, S::WIDTH - 1, S::WIDTH, a, a + S::WIDTH - 1, h] {
+            let mut bad = trace.clone();
+            bad.values[row * w + col] += S::F::ONE;
+            let failing: BTreeSet<usize> = failures(&air, &bad).iter().map(|f| f.0).collect();
+            assert!(
+                !failing.is_empty() && failing.iter().all(|r| padding.contains(r)),
+                "{}: padding cell (row {row}, column {col}) changed: failures {failing:?}",
+                S::NAME
+            );
+        }
+    }
 }
 
 /// Sponge: the absorbed block is held on every row of its permutation, as a
@@ -1140,6 +1211,16 @@ macro_rules! suite_tests {
             }
 
             #[test]
+            fn no_round_constant_in_preprocessed() {
+                super::no_round_constant_in_preprocessed::<S>();
+            }
+
+            #[test]
+            fn idle_padding_permutations_check() {
+                super::idle_padding_permutations_check::<S>();
+            }
+
+            #[test]
             fn sponge_absorbed_held() {
                 super::sponge_absorbed_held::<S>();
             }
@@ -1271,10 +1352,11 @@ fn witness_is_the_native_sponge() {
 }
 
 /// A host AIR that embeds a [`HashAir`] through its public hook
-/// (`HashAir::eval_rows`, `HashAir::preprocessed_rows`) at a column offset:
-/// `HOST` host main columns and `HOST` host preprocessed columns before the
-/// hash AIR's, which the host leaves unconstrained (filled with arbitrary
-/// values), and no constraint of its own.
+/// (`HashAir::eval_rows`, `HashAir::preprocessed_rows`,
+/// `HashAir::periodic_columns`) at a column offset: `HOST` host main,
+/// preprocessed and periodic columns before the hash AIR's, which the host
+/// leaves unconstrained (filled with arbitrary values), and no constraint of
+/// its own.
 struct Embedded<S: AirSuite> {
     hash: HashAir<S>,
 }
@@ -1306,6 +1388,20 @@ impl<S: AirSuite> BaseAir<S::F> for Embedded<S> {
     fn preprocessed_next_row_columns(&self) -> Vec<usize> {
         Vec::new()
     }
+
+    /// The hash AIR's periodic columns, after `HOST` periodic columns of the
+    /// host's own (arbitrary, unread).
+    fn num_periodic_columns(&self) -> usize {
+        HOST + self.hash.num_periodic_columns()
+    }
+
+    fn periodic_columns(&self) -> std::borrow::Cow<'_, [Vec<S::F>]> {
+        let rpp = rows_per_permutation::<S>();
+        let host = (0..HOST).map(|c| (0..rpp).map(|r| S::F::from_usize(3 * r + c)).collect());
+        host.chain(self.hash.periodic_columns().iter().cloned())
+            .collect::<Vec<_>>()
+            .into()
+    }
 }
 
 impl<S: AirSuite, AB: p3_air::AirBuilder<F = S::F>> p3_air::Air<AB> for Embedded<S> {
@@ -1313,12 +1409,19 @@ impl<S: AirSuite, AB: p3_air::AirBuilder<F = S::F>> p3_air::Air<AB> for Embedded
         use p3_air::WindowAccess;
         let main = builder.main();
         let prep = builder.preprocessed().clone();
+        let periodic = builder.periodic_values().to_vec();
         let (local, next, prep) = (
             main.current_slice(),
             main.next_slice(),
             prep.current_slice(),
         );
-        HashAir::<S>::eval_rows(builder, &local[HOST..], &next[HOST..], &prep[HOST..]);
+        HashAir::<S>::eval_rows(
+            builder,
+            &local[HOST..],
+            &next[HOST..],
+            &prep[HOST..],
+            &periodic[HOST..],
+        );
     }
 }
 

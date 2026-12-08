@@ -7,7 +7,7 @@ use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use p3_lookup::{Count, InteractionBuilder};
 use p3_matrix::Matrix;
 use p3_matrix::dense::RowMajorMatrix;
-use pq_air::{AirSuite, HashCall, PermutationWitness};
+use pq_air::{AirSuite, HashAir, HashCall, PermutationWitness};
 use pq_primitives::Digest;
 
 use crate::Circuit;
@@ -72,7 +72,8 @@ impl<S: AirSuite> Circuit<S> {
     /// The main trace for `publics` and `witness`: every wire's value (hints
     /// and hash calls evaluated in declaration order), the gate cells, the
     /// hash part (every call's permutations, absorbed cells, digest window
-    /// and Merkle bit), and the byte multiplicities. A query outside
+    /// and Merkle bit, then permutations of the zero state), and the byte
+    /// multiplicities. A query outside
     /// `0..256` has no table entry to count it: the trace is produced and
     /// [`Self::check`] reports [`CheckError::Byte`].
     pub fn trace(&self, publics: &[S::F], witness: &[S::F]) -> Result<Trace<S::F>, WitnessError> {
@@ -162,9 +163,14 @@ impl<S: AirSuite> Circuit<S> {
         if let (Some(hash), Some(cols)) = (&self.hash, self.air.hash_cols()) {
             let mut perms = hash.witness(&calls.calls);
             edit(&mut perms);
+            // The calls' rows, then padding permutations up to the height:
+            // the periodic round constraints hold on every row.
             let part = hash.trace_from_witness(&perms);
             let hw = part.width;
-            for (r, row) in part.values.chunks_exact(hw).enumerate() {
+            let padding = HashAir::<S>::padding_rows();
+            let rows = part.values.iter().chain(padding.iter().cycle());
+            let rows = rows.take(height * hw).copied().collect::<Vec<_>>();
+            for (r, row) in rows.chunks_exact(hw).enumerate() {
                 main.values[r * width + cols.main.start..r * width + cols.main.end]
                     .copy_from_slice(row);
             }
@@ -264,9 +270,11 @@ where
             Some(p) => (row_of(p, row), row_of(p, next)),
             None => (Vec::new(), Vec::new()),
         };
+        let periodic = air.periodic_values(row);
         let mut builder = BalanceBuilder {
             main: RowWindow::from_two_rows(&main_local, &main_next),
             prep: RowWindow::from_two_rows(&prep_local, &prep_next),
+            periodic: &periodic,
             publics,
             row,
             height,
@@ -282,6 +290,7 @@ where
 struct BalanceBuilder<'a, F> {
     main: RowWindow<'a, F>,
     prep: RowWindow<'a, F>,
+    periodic: &'a [F],
     publics: &'a [F],
     row: usize,
     height: usize,
@@ -324,7 +333,7 @@ impl<'a, F: Field> AirBuilder for BalanceBuilder<'a, F> {
     }
 
     fn periodic_values(&self) -> &[F] {
-        &[]
+        self.periodic
     }
 }
 

@@ -1,17 +1,20 @@
-//! The statement AIR: one AIR per circuit, its preprocessed trace from the
-//! layout alone, its constraints and its bus interactions (layout module
-//! documentation for the columns and the buses).
+//! The statement AIR: one AIR per circuit, its preprocessed trace and
+//! periodic columns from the layout alone, its constraints and its bus
+//! interactions (layout module documentation for the columns and the
+//! buses).
 //!
 //! # Constraints, per row
 //!
 //! - Gate: `q_m·w0·w1 + Σ_k q_k·w_k + q_c = 0` (degree 3).
 //! - Hash part (circuits with hash calls), with `a`, `h`, `bit` the absorbed,
 //!   digest and bit cells, primes the next row's:
-//!   - the `HashAir` constraints on its columns (`HashAir::eval_rows`,
-//!     degree 3);
+//!   - the `HashAir` constraints on its columns (`HashAir::eval_rows`, with
+//!     the round constants and selectors periodic; degree 3);
 //!   - `jive_row · bit · (1 − bit) = 0` (degree 3): a Merkle bit is boolean;
 //!   - `Hold · (bit' − bit) = 0` (degree 2): the bit is held across its
-//!     permutation, like the absorbed cells (`HashAir`'s `Hold`);
+//!     permutation, like the absorbed cells (`HashAir`'s `Hold`). Link
+//!     reads the bit on a level's row 0 and the input port on its row `W`:
+//!     the hold makes them one value;
 //!   - for `e < D`, `link · (1 − bit') · (a'_e − h_e) = 0` and
 //!     `link · bit' · (a'_{D+e} − h_e) = 0` (degree 3): on the digest row of
 //!     a call followed by a Merkle level, the level's accumulator half
@@ -30,8 +33,9 @@
 //! 2. bus `"wire"`: `(id_k, w_k)` with count `cnt_k`, `k = 0..4`.
 //! 3. bus `"wire"` (hash part): the input port `(pin_id, Σ_l pin_sel_l · a_l
 //!    + pin_sel_W · bit)` with count `pin_cnt`, then the output port
-//!    `(pout_id, Σ_e pout_sel_e · h_e)` with count `pout_cnt`. Their values
-//!    have degree 2: each sits alone in its fraction column (`1 + 2`).
+//!    `(pout_id, Σ_e pout_sel_e · h_e)` with count `pout_cnt`. The selectors
+//!    are periodic, the ids and counts preprocessed. Their values have
+//!    degree 2: each sits alone in its fraction column (`1 + 2`).
 //! 4. bus `"byte"`: `(w0)` with count `q_rng`; `(table)` with count `−mult`.
 //!
 //! Every count is a preprocessed column or `first` times a constant, never a
@@ -43,11 +47,15 @@
 //! Next-row reads: the hash part's constraints read the next row of the
 //! `HashAir` state, absorbed and digest columns (`HashAir::next_row_columns`)
 //! and of `bit`; `main_next_row_columns` lists exactly these (none without a
-//! hash part). No constraint reads the next preprocessed row. Every
-//! next-row selector (`Absorb`, `Hold`, `DigestWindow`, `link`) is `0` on
-//! the trace's last row (layout: the last call's digest row ends the hash
-//! rows, and no Merkle level follows it).
+//! hash part). No constraint reads the next preprocessed row (nor could a
+//! periodic one be read there). Every next-row selector (`Absorb`, `Hold`,
+//! `DigestWindow`, `link`, and the periodic round, concluding and idle
+//! selectors) is `0` on the trace's last row: the height is a multiple of
+//! the rows per permutation, so the last row is a permutation's output row,
+//! of the last call or of a padding permutation, and no Merkle level
+//! follows the last call.
 
+use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -66,11 +74,24 @@ use crate::layout::{BYTE_BUS, HashCols, MAIN, PREP, Row0Tuple, Row0Value, WIRE_B
 
 /// The hash part of a statement AIR: its columns and the declared per-row
 /// bounds of its port counts.
-#[derive(Clone, Debug)]
-pub(crate) struct HashPart {
+#[derive(Debug)]
+pub(crate) struct HashPart<F> {
     pub(crate) cols: HashCols,
+    /// The periodic columns (`HashCols::periodic_columns`).
+    pub(crate) periodic: Arc<Vec<Vec<F>>>,
     pub(crate) pin_weight: u32,
     pub(crate) pout_weight: u32,
+}
+
+impl<F> Clone for HashPart<F> {
+    fn clone(&self) -> Self {
+        Self {
+            cols: self.cols.clone(),
+            periodic: Arc::clone(&self.periodic),
+            pin_weight: self.pin_weight,
+            pout_weight: self.pout_weight,
+        }
+    }
 }
 
 /// The AIR of one circuit of suite `S`. Built by
@@ -82,7 +103,7 @@ pub struct StatementAir<S: AirSuite> {
     n_public: usize,
     row0: Vec<Row0Tuple<S::F>>,
     weights: [u32; 4],
-    hash: Option<HashPart>,
+    hash: Option<HashPart<S::F>>,
     prep: Arc<RowMajorMatrix<S::F>>,
     _suite: PhantomData<S>,
 }
@@ -107,7 +128,7 @@ impl<S: AirSuite> StatementAir<S> {
         n_public: usize,
         row0: Vec<Row0Tuple<S::F>>,
         weights: [u32; 4],
-        hash: Option<HashPart>,
+        hash: Option<HashPart<S::F>>,
         prep: Arc<RowMajorMatrix<S::F>>,
     ) -> Self {
         Self {
@@ -235,6 +256,18 @@ impl<S: AirSuite> BaseAir<S::F> for StatementAir<S> {
     fn num_public_values(&self) -> usize {
         self.n_public
     }
+
+    /// The hash part's (layout module): none without hash calls.
+    fn num_periodic_columns(&self) -> usize {
+        self.hash.as_ref().map_or(0, |h| h.cols.periodic_width)
+    }
+
+    fn periodic_columns(&self) -> Cow<'_, [Vec<S::F>]> {
+        match &self.hash {
+            None => Cow::Borrowed(&[]),
+            Some(h) => Cow::Borrowed(&h.periodic[..]),
+        }
+    }
 }
 
 impl<S: AirSuite, AB: InteractionBuilder<F = S::F>> Air<AB> for StatementAir<S> {
@@ -280,7 +313,7 @@ impl<S: AirSuite, AB: InteractionBuilder<F = S::F>> Air<AB> for StatementAir<S> 
 
 impl<S: AirSuite> StatementAir<S> {
     /// The hash part's constraints and ports (module documentation).
-    fn eval_hash<AB: InteractionBuilder<F = S::F>>(&self, builder: &mut AB, hash: &HashPart) {
+    fn eval_hash<AB: InteractionBuilder<F = S::F>>(&self, builder: &mut AB, hash: &HashPart<S::F>) {
         let d = S::DIGEST_LEN;
         let cols = &hash.cols;
         let main = builder.main();
@@ -289,7 +322,9 @@ impl<S: AirSuite> StatementAir<S> {
         let p = prep.current_slice();
         let (hl, hn) = (&local[cols.main.clone()], &next[cols.main.clone()]);
         let hp = &p[cols.prep.clone()];
-        HashAir::<S>::eval_rows(builder, hl, hn, hp);
+        let periodic = builder.periodic_values().to_vec();
+        HashAir::<S>::eval_rows(builder, hl, hn, hp, &periodic[cols.periodic.clone()]);
+        let per = |c: usize| -> AB::Expr { periodic[c].into() };
 
         let a_cols = HashAir::<S>::absorbed_columns();
         let (a, a_next) = (&hl[a_cols.clone()], &hn[a_cols]);
@@ -311,25 +346,25 @@ impl<S: AirSuite> StatementAir<S> {
             builder.assert_zero(right * (a_next[d + e].into() - h[e].into()));
         }
 
-        // The input port: lane l of a, or the bit.
+        // The input port: lane l of a, or the bit (periodic selectors).
         let pin = a
             .iter()
             .chain([&local[cols.bit]])
             .zip(cols.pin_sel.clone())
             .fold(AB::Expr::ZERO, |acc, (&cell, sel)| {
-                acc + pre(sel) * cell.into()
+                acc + per(sel) * cell.into()
             });
         builder.push_interaction(
             WIRE_BUS,
             [pre(cols.pin_id), pin],
             Count::bounded(pre(cols.pin_cnt), hash.pin_weight),
         );
-        // The output port: digest element e.
+        // The output port: digest element e (periodic selectors).
         let pout = h
             .iter()
             .zip(cols.pout_sel.clone())
             .fold(AB::Expr::ZERO, |acc, (&cell, sel)| {
-                acc + pre(sel) * cell.into()
+                acc + per(sel) * cell.into()
             });
         builder.push_interaction(
             WIRE_BUS,

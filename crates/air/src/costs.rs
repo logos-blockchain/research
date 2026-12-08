@@ -26,6 +26,36 @@ use crate::{AirSuite, HashAir, HashCallShape, PermutationAir};
 /// The Plonky3 revision the measurements are made with (workspace manifest).
 pub const PLONKY3_REV: &str = "0d803737b681774186cd283b1fd2d8e493655c82";
 
+/// The proof bytes of the permutation AIR before its round constants and
+/// selectors were periodic: `(suite, k, bytes)` at `2^k` permutations, same
+/// configuration and FRI parameters, measured at commit `d0e5a66` (round
+/// constants and selectors preprocessed; rows per permutation 31 / 15 / 32 /
+/// 18). Proof bytes are deterministic. The table prints them next to the new
+/// size.
+pub const PROOF_BYTES_BEFORE: [(&str, usize, usize); 12] = [
+    ("gl-p2", 8, 124_681),
+    ("gl-p2", 10, 165_453),
+    ("gl-p2", 12, 193_233),
+    ("gl-rpo", 8, 112_871),
+    ("gl-rpo", 10, 141_931),
+    ("gl-rpo", 12, 189_712),
+    ("kb-p2", 8, 129_273),
+    ("kb-p2", 10, 164_653),
+    ("kb-p2", 12, 216_017),
+    ("kb-rpo", 8, 128_725),
+    ("kb-rpo", 10, 166_481),
+    ("kb-rpo", 12, 211_437),
+];
+
+/// The proof bytes of [`PROOF_BYTES_BEFORE`] for `suite` at `2^log_perms`
+/// permutations, if measured.
+pub fn proof_bytes_before(suite: &str, log_perms: usize) -> Option<usize> {
+    PROOF_BYTES_BEFORE
+        .iter()
+        .find(|&&(s, k, _)| s == suite && k == log_perms)
+        .map(|&(_, _, bytes)| bytes)
+}
+
 /// The shape of a suite's permutation AIR and of its proof hash.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Shape {
@@ -39,8 +69,11 @@ pub struct Shape {
     pub digest: usize,
     /// Main trace columns.
     pub main_columns: usize,
-    /// Preprocessed columns.
+    /// Preprocessed columns (none: the round constants and selectors are
+    /// periodic).
     pub preprocessed_columns: usize,
+    /// Periodic columns: evaluated by the verifier, never committed.
+    pub periodic_columns: usize,
     /// Trace rows per permutation.
     pub rows_per_permutation: usize,
     /// The maximum constraint degree (Plonky3's symbolic evaluation).
@@ -49,6 +82,8 @@ pub struct Shape {
     pub hash_main_columns: usize,
     /// The sponge / Jive AIR's preprocessed columns.
     pub hash_preprocessed_columns: usize,
+    /// The sponge / Jive AIR's periodic columns (the permutation's).
+    pub hash_periodic_columns: usize,
     /// The sponge / Jive AIR's maximum constraint degree, on a schedule of
     /// one Jive call and one two-permutation sponge call.
     pub hash_max_degree: usize,
@@ -124,6 +159,7 @@ fn shape<S: AirSuite>(field: &'static str) -> Shape {
         digest: S::DIGEST_LEN,
         main_columns: PermutationAir::<S>::main_width(),
         preprocessed_columns: PermutationAir::<S>::prep_width(),
+        periodic_columns: PermutationAir::<S>::periodic_width(),
         rows_per_permutation: PermutationAir::<S>::rows_per_permutation(),
         max_degree: get_max_constraint_degree::<S::F, _>(
             &air,
@@ -132,6 +168,7 @@ fn shape<S: AirSuite>(field: &'static str) -> Shape {
         ),
         hash_main_columns: HashAir::<S>::main_width(),
         hash_preprocessed_columns: HashAir::<S>::prep_width(),
+        hash_periodic_columns: HashAir::<S>::periodic_width(),
         hash_max_degree: get_max_constraint_degree::<S::F, _>(
             &hash,
             AirLayout::from_air(&hash),
@@ -153,15 +190,15 @@ macro_rules! measure {
             let air = PermutationAir::<S>::new(n);
             let config = <S as ProofHashSuite>::proof_config();
             // The degree and the verifier key come from the AIR alone (its
-            // height and preprocessed trace), never from the prover's trace;
-            // the prover derives its own preprocessed data the same way.
+            // height and periodic columns), never from the prover's trace;
+            // there is no preprocessed trace to commit.
             let degree_bits = air.height().trailing_zeros() as usize;
-            let (_, vk) = setup_preprocessed(&config, &air, degree_bits)
-                .expect("verifier key")
-                .expect("preprocessed columns");
-            let (prover_data, _) = setup_preprocessed(&config, &air, degree_bits)
-                .expect("prover preprocessed data")
-                .expect("preprocessed columns");
+            assert!(
+                setup_preprocessed(&config, &air, degree_bits)
+                    .expect("preprocessing")
+                    .is_none(),
+                "no preprocessed column"
+            );
             let inputs: Vec<Vec<<S as Suite>::F>> = (0..n)
                 .map(|p| {
                     (0..S::WIDTH)
@@ -175,11 +212,11 @@ macro_rules! measure {
             for _ in 0..reps {
                 let trace = trace.clone();
                 let t = Instant::now();
-                let proof = prove_with_preprocessed(&config, &air, trace, &[], Some(&prover_data))
-                    .expect("prover");
+                let proof =
+                    prove_with_preprocessed(&config, &air, trace, &[], None).expect("prover");
                 prove_ms.push(ms(t));
                 let t = Instant::now();
-                verify_with_preprocessed(&config, &air, &proof, &[], Some(&vk))
+                verify_with_preprocessed(&config, &air, &proof, &[], None)
                     .unwrap_or_else(|e| panic!("{}: verifier: {e:?}", S::NAME));
                 verify_ms.push(ms(t));
                 proof_bytes = postcard::to_allocvec(&proof)
@@ -189,18 +226,14 @@ macro_rules! measure {
             #[cfg(feature = "test-config")]
             let keccak_prove_ms = Some({
                 let config = $keccak;
-                let (prover_data, vk) = setup_preprocessed(&config, &air, degree_bits)
-                    .expect("Keccak preprocessed data")
-                    .expect("preprocessed columns");
                 let mut times = Vec::new();
                 for _ in 0..reps {
                     let trace = trace.clone();
                     let t = Instant::now();
-                    let proof =
-                        prove_with_preprocessed(&config, &air, trace, &[], Some(&prover_data))
-                            .expect("Keccak prover");
+                    let proof = prove_with_preprocessed(&config, &air, trace, &[], None)
+                        .expect("Keccak prover");
                     times.push(ms(t));
-                    verify_with_preprocessed(&config, &air, &proof, &[], Some(&vk))
+                    verify_with_preprocessed(&config, &air, &proof, &[], None)
                         .unwrap_or_else(|e| panic!("{}: Keccak verifier: {e:?}", S::NAME));
                 }
                 median(times)
@@ -286,20 +319,21 @@ fn ms(t: Instant) -> f64 {
 /// shape, after a header line.
 pub fn csv(shapes: &[Shape], rows: &[Measurement]) -> String {
     let mut out = String::from(
-        "suite,field,width,digest,main_columns,preprocessed_columns,rows_per_permutation,\
-         max_degree,log_perms,permutations,trace_rows,threads,proof_bytes,prove_ms,verify_ms,\
-         prove_ms_keccak_reference\n",
+        "suite,field,width,digest,main_columns,preprocessed_columns,periodic_columns,\
+         rows_per_permutation,max_degree,log_perms,permutations,trace_rows,threads,proof_bytes,\
+         proof_bytes_before,prove_ms,verify_ms,prove_ms_keccak_reference\n",
     );
     for m in rows {
         let s = shape_of(shapes, m.suite);
         out += &format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.2},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.2},{}\n",
             s.suite,
             s.field,
             s.width,
             s.digest,
             s.main_columns,
             s.preprocessed_columns,
+            s.periodic_columns,
             s.rows_per_permutation,
             s.max_degree,
             m.log_perms,
@@ -307,6 +341,7 @@ pub fn csv(shapes: &[Shape], rows: &[Measurement]) -> String {
             m.trace_rows,
             m.threads,
             m.proof_bytes,
+            proof_bytes_before(m.suite, m.log_perms).map_or(String::new(), |b| b.to_string()),
             m.prove_ms,
             m.verify_ms,
             m.keccak_prove_ms
@@ -402,9 +437,15 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
          scalars (packed values one lane at a time): no SIMD in the proof \
          hash.\n\
          - AIR: `PermutationAir`, independent permutations, one row per round \
-         (RPO: per half-round), selectors and round constants preprocessed. \
-         The sponge / Jive AIR (`HashAir`) adds `W + D` main columns and \
-         `W + D + 6` preprocessed ones (shape below); it is not measured here.\n\
+         (RPO: per half-round), rows per permutation a power of two (idle \
+         rows, identity transitions, before the output row: gl-p2 30 rounds \
+         in 32 rows, gl-rpo 14 in 16, kb-rpo 16 and the concluding step in \
+         32), round constants and selectors **periodic** (one period per \
+         permutation, evaluated by the verifier, not committed): no \
+         preprocessed column. Padding: permutations of the zero state. The \
+         sponge / Jive AIR (`HashAir`) adds `W + D` main columns and \
+         `W + D + 6` preprocessed ones (schedule data; shape below); it is \
+         not measured here.\n\
          \n\
          ## Measurement\n\
          \n\
@@ -436,18 +477,19 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
          \n\
          ## Shape per suite\n\
          \n\
-         | suite | field | W | D | main columns | preprocessed columns | rows per permutation | max constraint degree |\n\
-         |---|---|---:|---:|---:|---:|---:|---:|\n"
+         | suite | field | W | D | main columns | preprocessed columns | periodic columns | rows per permutation | max constraint degree |\n\
+         |---|---|---:|---:|---:|---:|---:|---:|---:|\n"
     );
     for s in shapes {
         out += &format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             s.suite,
             s.field,
             s.width,
             s.digest,
             s.main_columns,
             s.preprocessed_columns,
+            s.periodic_columns,
             s.rows_per_permutation,
             s.max_degree
         );
@@ -456,33 +498,46 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
             `HashAir`: the permutation AIR's columns, then the absorbed cells \
             (`W`, held on every row of a permutation) and the digest (`D`, \
             held on the `D` rows ending at a call's output row); \
-            preprocessed, the permutation's, then the mask (`W`), the initial \
-            capacity (`D`) and six mode selectors (`First`, `Absorb`, `Hold`, \
-            `SpongeDigest`, `JiveDigest`, `DigestWindow`). Same rows per \
-            permutation as above.\n\n\
-            | suite | main columns | preprocessed columns | max constraint degree |\n\
-            |---|---:|---:|---:|\n";
+            preprocessed, the mask (`W`), the initial capacity (`D`) and six \
+            mode selectors (`First`, `Absorb`, `Hold`, `SpongeDigest`, \
+            `JiveDigest`, `DigestWindow`); periodic, the permutation's. Same \
+            rows per permutation as above.\n\n\
+            | suite | main columns | preprocessed columns | periodic columns | max constraint degree |\n\
+            |---|---:|---:|---:|---:|\n";
     for s in shapes {
         out += &format!(
-            "| {} | {} | {} | {} |\n",
-            s.suite, s.hash_main_columns, s.hash_preprocessed_columns, s.hash_max_degree
+            "| {} | {} | {} | {} | {} |\n",
+            s.suite,
+            s.hash_main_columns,
+            s.hash_preprocessed_columns,
+            s.hash_periodic_columns,
+            s.hash_max_degree
         );
     }
     out += "\n## Proof size and times\n\n\
-            | suite | permutations | trace rows | threads | proof bytes | prove ms | verify ms | \
+            \"Proof bytes before (preprocessed constants)\": the same \
+            measurement at commit `d0e5a66`, round constants and selectors \
+            preprocessed (rows per permutation 31 / 15 / 32 / 18), same \
+            configuration and FRI parameters (`PROOF_BYTES_BEFORE`; proof \
+            bytes are deterministic).\n\n\
+            | suite | permutations | trace rows | threads | proof bytes | proof bytes before \
+            (preprocessed constants) | prove ms | verify ms | \
             prove ms (Keccak proof hash, reference only) |\n\
-            |---|---:|---:|---:|---:|---:|---:|---:|\n";
+            |---|---:|---:|---:|---:|---:|---:|---:|---:|\n";
     for m in rows {
         let keccak = m
             .keccak_prove_ms
             .map_or("—".to_string(), |t| format!("{t:.1}"));
+        let before =
+            proof_bytes_before(m.suite, m.log_perms).map_or("—".to_string(), |b| b.to_string());
         out += &format!(
-            "| {} | 2^{} | {} | {} | {} | {:.1} | {:.2} | {} |\n",
+            "| {} | 2^{} | {} | {} | {} | {} | {:.1} | {:.2} | {} |\n",
             m.suite,
             m.log_perms,
             m.trace_rows,
             m.threads,
             m.proof_bytes,
+            before,
             m.prove_ms,
             m.verify_ms,
             keccak

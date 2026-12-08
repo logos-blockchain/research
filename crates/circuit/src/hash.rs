@@ -16,10 +16,12 @@
 //! ([`LaneBinding`]):
 //!
 //! - **Port**: the lane is a cell of its wire on the wire bus — a use, or
-//!   the source of a witness or hint wire whose first cell it is. Row `r` of
-//!   a permutation exposes its input lane `r` (sponge: the rate lane
-//!   `D + r`, input element `j·R + r` of permutation `j`; Jive: lane `r`);
-//!   a Merkle level exposes its `bit` on its row 0.
+//!   the source of a witness or hint wire whose first cell it is. Row
+//!   `r < W` of a permutation exposes absorbed lane `(D + r) mod W`, the
+//!   same in every permutation (periodic selectors; layout module): a
+//!   sponge's input element `j·R + r` (rate lane `D + r` of permutation
+//!   `j`) on row `r`, a Jive lane `l` on row `(l − D) mod W`; a Merkle level
+//!   exposes its `bit` on its row `W`.
 //! - **Witness**: the lane is the only cell of a witness or hint wire (a
 //!   free input, nothing else reads it), or a Merkle sibling lane (free
 //!   witness by definition).

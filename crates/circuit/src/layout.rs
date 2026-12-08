@@ -9,19 +9,27 @@
 //! parts run in parallel from row 0; the height is the next power of two of
 //! `max(gate rows, hash rows, 256)` (the byte table needs 256 rows; the hash
 //! rows are the calls' permutations, `PermutationAir::rows_per_permutation()`
-//! rows each). Each part owns a contiguous range of main and of preprocessed
-//! columns: [`MAIN`] and [`PREP`] for the gate and byte parts, [`HashCols`]
-//! after them for the hash part.
+//! rows each). Each part owns a contiguous range of main, preprocessed and
+//! periodic columns: [`MAIN`] and [`PREP`] for the gate and byte parts,
+//! [`HashCols`] after them for the hash part (the only part with periodic
+//! columns).
 //!
-//! | part | main | preprocessed |
-//! |------|------|--------------|
-//! | gate | `w0..w3` | `q_m, q_0..q_3, q_c`, `id_0..id_3`, `cnt_0..cnt_3` |
-//! | byte | `mult` | `table`, `q_rng` |
-//! | (all) | | `first` |
-//! | hash | `HashAir` main (state, S-box cells, absorbed `a`, digest `h`), `bit` | `HashAir` preprocessed (round constants and selectors, mask, IV, mode selectors), `pin_sel_0..pin_sel_W`, `pin_id`, `pin_cnt`, `pout_sel_0..pout_sel_{D−1}`, `pout_id`, `pout_cnt`, `link`, `jive_row` |
+//! | part | main | preprocessed | periodic |
+//! |------|------|--------------|----------|
+//! | gate | `w0..w3` | `q_m, q_0..q_3, q_c`, `id_0..id_3`, `cnt_0..cnt_3` | |
+//! | byte | `mult` | `table`, `q_rng` | |
+//! | (all) | | `first` | |
+//! | hash | `HashAir` main (state, S-box cells, absorbed `a`, digest `h`), `bit` | `HashAir` preprocessed (mask, IV, mode selectors), `pin_id`, `pin_cnt`, `pout_id`, `pout_cnt`, `link`, `jive_row` | `HashAir` periodic (round constants and selectors), `pin_sel_0..pin_sel_W`, `pout_sel_0..pout_sel_{D−1}` |
+//!
+//! Periodic columns have one period per permutation
+//! (`PermutationAir::rows_per_permutation()`, a power of two dividing the
+//! height): they hold what every permutation repeats, and the verifier
+//! evaluates them itself. Preprocessed columns hold the schedule.
 //!
 //! Padding rows: every main and preprocessed cell zero (but `table` on rows
-//! `0..256`).
+//! `0..256`), except the hash part's main cells, which hold permutations of
+//! the zero state (`HashAir::padding_rows`): the periodic round constraints
+//! hold on every row.
 //!
 //! # The wire bus
 //!
@@ -46,16 +54,25 @@
 //! # Hash ports
 //!
 //! Each row of the hash part has one input port and one output port, both
-//! on the wire bus, with one-hot preprocessed selectors:
+//! on the wire bus, with one-hot **periodic** selectors (the same pattern in
+//! every permutation) and preprocessed ids and counts (the schedule):
 //!
 //! - input: `(pin_id, Σ_l pin_sel_l · a_l + pin_sel_W · bit)` with count
-//!   `pin_cnt`: row `r` of a permutation exposes its input lane `r` (sponge:
-//!   rate lane `D + r`; Jive: lane `r`), a Merkle level its `bit` on row 0;
-//! - output: `(pout_id, Σ_e pout_sel_e · h_e)` with count `pout_cnt`: the
-//!   `e`-th row of a call's digest window exposes digest element `e`.
+//!   `pin_cnt`: row `r < W` of a permutation exposes absorbed lane
+//!   `(D + r) mod W`, row `W` the bit. A sponge's input element `j·R + r` is
+//!   its permutation `j`'s rate lane `D + r`, on row `r`; a Jive input lane
+//!   `l ∈ D..2D` is on row `l − D`, `l ∈ 0..D` on row `W − D + l`; a Merkle
+//!   level's bit on row `W` (held across the permutation, read by Link on
+//!   row 0). Needs `rows_per_permutation() > W`.
+//! - output: `(pout_id, Σ_e pout_sel_e · h_e)` with count `pout_cnt`: row
+//!   `rows_per_permutation() − D + e` of a permutation (the `e`-th row of a
+//!   call's digest window, on its last permutation) exposes digest element
+//!   `e`.
 //!
-//! The port values have degree 2 (selector times cell): each tuple sits
-//! alone in its LogUp fraction column (degree 3).
+//! A port is on the bus only where its preprocessed count is non-zero: the
+//! periodic selector fixes which cell a row's port reads, the schedule
+//! whether it reads it. The port values have degree 2 (selector times
+//! cell): each tuple sits alone in its LogUp fraction column (degree 3).
 //!
 //! # The byte bus
 //!
@@ -153,13 +170,15 @@ pub(crate) struct HashCols {
     pub(crate) bit: usize,
     /// Preprocessed: the `HashAir` columns.
     pub(crate) prep: Range<usize>,
-    /// Preprocessed: the input-port selectors, lanes `0..W` then `bit`.
+    /// Periodic: the `HashAir` columns.
+    pub(crate) periodic: Range<usize>,
+    /// Periodic: the input-port selectors, lanes `0..W` then `bit`.
     pub(crate) pin_sel: Range<usize>,
     /// Preprocessed: the input port's bus id.
     pub(crate) pin_id: usize,
     /// Preprocessed: the input port's bus count.
     pub(crate) pin_cnt: usize,
-    /// Preprocessed: the output-port selectors, digest elements `0..D`.
+    /// Periodic: the output-port selectors, digest elements `0..D`.
     pub(crate) pout_sel: Range<usize>,
     /// Preprocessed: the output port's bus id.
     pub(crate) pout_id: usize,
@@ -174,6 +193,8 @@ pub(crate) struct HashCols {
     pub(crate) main_width: usize,
     /// Total preprocessed width.
     pub(crate) prep_width: usize,
+    /// Total periodic width.
+    pub(crate) periodic_width: usize,
 }
 
 impl HashCols {
@@ -182,26 +203,74 @@ impl HashCols {
         let main = MAIN.width..MAIN.width + HashAir::<S>::main_width();
         let bit = main.end;
         let prep = PREP.width..PREP.width + HashAir::<S>::prep_width();
-        let pin_sel = prep.end..prep.end + S::WIDTH + 1;
-        let (pin_id, pin_cnt) = (pin_sel.end, pin_sel.end + 1);
-        let pout_sel = pin_cnt + 1..pin_cnt + 1 + S::DIGEST_LEN;
-        let (pout_id, pout_cnt) = (pout_sel.end, pout_sel.end + 1);
-        let (link, jive_row) = (pout_cnt + 1, pout_cnt + 2);
+        let (pin_id, pin_cnt) = (prep.end, prep.end + 1);
+        let (pout_id, pout_cnt) = (prep.end + 2, prep.end + 3);
+        let (link, jive_row) = (prep.end + 4, prep.end + 5);
+        let periodic = 0..HashAir::<S>::periodic_width();
+        let pin_sel = periodic.end..periodic.end + S::WIDTH + 1;
+        let pout_sel = pin_sel.end..pin_sel.end + S::DIGEST_LEN;
         Self {
             main,
             bit,
             prep,
+            periodic,
             pin_sel,
             pin_id,
             pin_cnt,
-            pout_sel,
+            pout_sel: pout_sel.clone(),
             pout_id,
             pout_cnt,
             link,
             jive_row,
             main_width: bit + 1,
             prep_width: jive_row + 1,
+            periodic_width: pout_sel.end,
         }
+    }
+
+    /// The hash part's periodic columns, one period per permutation: the
+    /// `HashAir`'s, the input-port selectors ([`pin_lane`]), the
+    /// output-port selectors ([`pout_elem`]).
+    pub(crate) fn periodic_columns<S: AirSuite>(&self) -> Vec<Vec<S::F>> {
+        let rpp = PermutationAir::<S>::rows_per_permutation();
+        let one_hot = |at: fn(usize) -> Option<usize>, n: usize| -> Vec<Vec<S::F>> {
+            (0..n)
+                .map(|k| {
+                    (0..rpp)
+                        .map(|r| S::F::from_bool(at(r) == Some(k)))
+                        .collect()
+                })
+                .collect()
+        };
+        let mut columns = HashAir::<S>::periodic_columns();
+        columns.extend(one_hot(pin_lane::<S>, S::WIDTH + 1));
+        columns.extend(one_hot(pout_elem::<S>, S::DIGEST_LEN));
+        debug_assert_eq!(columns.len(), self.periodic_width);
+        columns
+    }
+}
+
+/// The input lane row `r` of a permutation exposes on the input port:
+/// lane `(D + r) mod W` for `r < W`, `W` (the bit) for `r = W`, none after
+/// (module documentation).
+pub(crate) fn pin_lane<S: AirSuite>(r: usize) -> Option<usize> {
+    let w = S::WIDTH;
+    match r {
+        r if r < w => Some((S::DIGEST_LEN + r) % w),
+        r if r == w => Some(w),
+        _ => None,
+    }
+}
+
+/// The digest element row `r` of a permutation exposes on the output port:
+/// `e` on row `rows_per_permutation() − D + e` (the digest window), none
+/// before.
+pub(crate) fn pout_elem<S: AirSuite>(r: usize) -> Option<usize> {
+    let rpp = PermutationAir::<S>::rows_per_permutation();
+    if r < rpp {
+        r.checked_sub(rpp - S::DIGEST_LEN)
+    } else {
+        None
     }
 }
 
@@ -280,7 +349,8 @@ impl<S: AirSuite> HashPlan<S> {
     }
 
     /// The input port of lane `lane` of `call` (hash module: sponge input
-    /// `i`, Jive lane `l`, Merkle bit lane `2D`).
+    /// `i`, Jive lane `l`, Merkle bit lane `2D`): the row whose periodic
+    /// selector is that lane ([`pin_lane`]).
     fn pin(&self, call: usize, lane: usize) -> Origin {
         let (w, d) = (S::WIDTH, S::DIGEST_LEN);
         match self.air.schedule[call] {
@@ -293,11 +363,11 @@ impl<S: AirSuite> HashPlan<S> {
                 }
             }
             HashCallShape::Jive if lane == 2 * d => Origin::Pin {
-                row: self.row(call, 0, 0),
+                row: self.row(call, 0, w),
                 sel: w,
             },
             HashCallShape::Jive => Origin::Pin {
-                row: self.row(call, 0, lane),
+                row: self.row(call, 0, (lane + w - d) % w),
                 sel: lane,
             },
         }
@@ -555,8 +625,10 @@ impl<F: Field> PrepTrace<F> {
     }
 }
 
-/// The hash calls' plan, if any. Row `r` of a permutation exposes input
-/// lane `r`: the rows must cover a sponge's rate and Jive's `2D` lanes.
+/// The hash calls' plan, if any. Rows `0..W` of a permutation expose the
+/// input lanes and row `W` the bit ([`pin_lane`]), the last `D` rows the
+/// digest ([`pout_elem`]): a permutation needs more than `W` rows, and
+/// Jive's `2D` lanes fit in `W`.
 fn hash_plan<S: AirSuite>(program: &Program<S::F>) -> Option<HashPlan<S>> {
     if program.calls.is_empty() {
         return None;
@@ -564,7 +636,7 @@ fn hash_plan<S: AirSuite>(program: &Program<S::F>) -> Option<HashPlan<S>> {
     let (w, d) = (S::WIDTH, S::DIGEST_LEN);
     let rpp = PermutationAir::<S>::rows_per_permutation();
     assert!(
-        rpp >= w - d && rpp >= 2 * d,
+        rpp > w && 2 * d <= w,
         "{}: {rpp} rows per permutation do not cover the exposed lanes",
         S::NAME
     );
@@ -623,8 +695,8 @@ fn fill_hash_prep<S: AirSuite>(
 }
 
 /// The wire-bus entries placed in the trace: the row-0 tuples, the
-/// preprocessed ids, counts and port selectors, the per-slot and per-port
-/// count bounds, and every wire's cells.
+/// preprocessed ids and counts, the per-slot and per-port count bounds, and
+/// every wire's cells.
 struct Placement<F> {
     row0: Vec<Row0Tuple<F>>,
     weights: [u32; 4],
@@ -705,12 +777,17 @@ impl<F: Field> Placement<F> {
             }
             Origin::Pin { row, sel } => {
                 let cols = cols.expect("a hash part");
+                let rpp = PermutationAir::<S>::rows_per_permutation();
+                assert_eq!(
+                    pin_lane::<S>(row % rpp),
+                    Some(sel),
+                    "the periodic input-port selector of row {row}"
+                );
                 if on_bus {
                     assert!(
                         prep.get(row, cols.pin_id).is_zero(),
                         "one input port per row"
                     );
-                    prep.set(row, cols.pin_sel.start + sel, F::ONE);
                     prep.set(row, cols.pin_id, id);
                     prep.set(row, cols.pin_cnt, from_count(e.count));
                 }
@@ -724,11 +801,16 @@ impl<F: Field> Placement<F> {
             }
             Origin::Pout { row, elem } => {
                 let cols = cols.expect("a hash part");
+                let rpp = PermutationAir::<S>::rows_per_permutation();
+                assert_eq!(
+                    pout_elem::<S>(row % rpp),
+                    Some(elem),
+                    "the periodic output-port selector of row {row}"
+                );
                 assert!(
                     prep.get(row, cols.pout_id).is_zero(),
                     "one output port per row"
                 );
-                prep.set(row, cols.pout_sel.start + elem, F::ONE);
                 prep.set(row, cols.pout_id, id);
                 prep.set(row, cols.pout_cnt, from_count(e.count));
                 self.pout_weight = self.pout_weight.max(count);
@@ -780,6 +862,7 @@ pub(crate) fn compile<S: AirSuite>(program: Program<S::F>, faults: &[LayoutFault
     let placed = Placement::new::<S>(&program, &entries, &mut prep, cols.as_ref());
 
     let hash = cols.map(|cols| HashPart {
+        periodic: Arc::new(cols.periodic_columns::<S>()),
         cols,
         pin_weight: placed.pin_weight,
         pout_weight: placed.pout_weight,

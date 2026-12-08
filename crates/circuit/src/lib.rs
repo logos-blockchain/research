@@ -71,7 +71,8 @@ pub struct HashColumns {
     pub prep: Range<usize>,
     /// Preprocessed: `link`.
     pub link: usize,
-    /// Preprocessed: the input port's selectors, lanes `0..W` then the bit.
+    /// Periodic: the input port's selectors, lanes `0..W` then the bit (one
+    /// period per permutation; `BaseAir::periodic_columns` of the AIR).
     pub pin_sel: Range<usize>,
     /// Preprocessed: the input port's bus id (`0` on a row without one).
     pub pin_id: usize,

@@ -22,7 +22,11 @@ fn generator_runs_on_all_suites() {
     for (shape, rpp) in shapes.iter().zip(rpp) {
         assert_eq!(shape.rows_per_permutation, rpp, "{}", shape.suite);
         assert_eq!(shape.max_degree, 3, "{}", shape.suite);
-        assert!(shape.main_columns > 0 && shape.preprocessed_columns > 0);
+        // The round constants and selectors are periodic: no preprocessed
+        // column.
+        assert!(shape.main_columns > 0 && shape.periodic_columns > 0);
+        assert_eq!(shape.preprocessed_columns, 0, "{}", shape.suite);
+        assert!(rpp.is_power_of_two(), "{}", shape.suite);
     }
     // The sponge / Jive AIR's shape, from `HashAir` itself.
     let hash = [
@@ -40,6 +44,11 @@ fn generator_runs_on_all_suites() {
     for (shape, (main, prep)) in shapes.iter().zip(hash) {
         assert_eq!(shape.hash_main_columns, main, "{}", shape.suite);
         assert_eq!(shape.hash_preprocessed_columns, prep, "{}", shape.suite);
+        assert_eq!(
+            shape.hash_periodic_columns, shape.periodic_columns,
+            "{}",
+            shape.suite
+        );
         assert_eq!(shape.hash_max_degree, 3, "{}", shape.suite);
         assert_eq!(
             main,
@@ -53,7 +62,7 @@ fn generator_runs_on_all_suites() {
             shapes[0].hash_main_columns,
             shapes[0].hash_preprocessed_columns
         ),
-        (52, 36),
+        (52, 22),
         "gl-p2"
     );
     assert_eq!(
@@ -61,7 +70,7 @@ fn generator_runs_on_all_suites() {
             shapes[2].hash_main_columns,
             shapes[2].hash_preprocessed_columns
         ),
-        (81, 65),
+        (81, 39),
         "kb-p2"
     );
 
@@ -95,6 +104,8 @@ fn generator_runs_on_all_suites() {
         "prove ms (Keccak proof hash, reference only)",
         "not a permitted proof hash",
         "Sponge / Jive AIR shape",
+        "periodic columns",
+        "proof bytes before (preprocessed constants)",
     ]) {
         assert!(table.contains(needle), "table lacks {needle:?}");
     }

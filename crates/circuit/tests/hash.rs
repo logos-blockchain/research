@@ -342,8 +342,9 @@ fn bit_not_boolean_rejected<S: AirSuite>() {
 }
 
 /// The bit is held across its level's permutation: flipping it from a middle
-/// row to the level's output row (still boolean, so only the hold sees it)
-/// is rejected at the transition into that row.
+/// row after its port row `W` to the level's output row (still boolean, and
+/// neither the port nor Link reads it there, so only the hold sees it) is
+/// rejected at the transition into that row.
 fn bit_held<S: AirSuite>() {
     let p = path_circuit::<S>(3);
     let (sk, path, leaf) = path_io::<S>(p.depth, 10, &[]);
@@ -353,7 +354,8 @@ fn bit_held<S: AirSuite>() {
     let bit = p.circuit.hash_columns().expect("hash part").bit;
     for level in 0..p.depth {
         let rows = p.circuit.hash_call_rows(level_call(&p, level));
-        let middle = rows.start + rows.len() / 2;
+        let middle = rows.start + S::WIDTH + 1;
+        assert!(middle < rows.end, "a row after the bit's port");
         let mut trace = honest.clone();
         for r in middle..rows.end {
             trace.set(r, bit, S::F::ONE - trace.get(r, bit));
@@ -507,18 +509,22 @@ fn exact_power_of_two_height_checks() {
 }
 
 /// The row and input-port selector exposing data lane `lane` of a call of
-/// `shape` whose rows start at `start`: row `r` of a permutation exposes
-/// input lane `r` (sponge: rate lane `D + r` of permutation `lane / R`;
-/// Jive: lane `r`).
+/// `shape` whose rows start at `start`: row `r < W` of a permutation
+/// exposes absorbed lane `(D + r) mod W` (sponge: rate lane `D + r` of
+/// permutation `lane / R`; Jive: lane `l` on row `(l − D) mod W`).
 fn port_of<S: AirSuite>(shape: HashCallShape, start: usize, lane: usize) -> (usize, usize) {
-    let (rpp, d) = (PermutationAir::<S>::rows_per_permutation(), S::DIGEST_LEN);
-    let rate = S::WIDTH - d;
+    let (rpp, d, w) = (
+        PermutationAir::<S>::rows_per_permutation(),
+        S::DIGEST_LEN,
+        S::WIDTH,
+    );
+    let rate = w - d;
     match shape {
         HashCallShape::Sponge { .. } => {
             let (j, r) = (lane / rate, lane % rate);
             (start + j * rpp + r, d + r)
         }
-        HashCallShape::Jive => (start + lane, lane),
+        HashCallShape::Jive => (start + (lane + w - d) % w, lane),
     }
 }
 
@@ -526,8 +532,8 @@ fn port_of<S: AirSuite>(shape: HashCallShape, start: usize, lane: usize) -> (usi
 /// permutations (ports from a public, a constant, a digest; lanes laid out
 /// as their wire), a compression (a digest port, constants), a leaf and a
 /// Merkle path (Link and sibling lanes). The lanes are the mask's, and every
-/// `Port` lane has its port (selector and bus id) in the compiled
-/// preprocessed trace, not only in the layout's own report.
+/// `Port` lane has its port (periodic selector, preprocessed bus id) in the
+/// compiled AIR, not only in the layout's own report.
 fn no_unbound_lane<S: AirSuite>() {
     let d = S::DIGEST_LEN;
     let l = limb_layout::<S::F>().0;
@@ -582,8 +588,9 @@ fn no_unbound_lane<S: AirSuite>() {
             );
         }
     }
-    // Every Port lane has its port in the compiled preprocessed trace: the
-    // lane's selector and a bus id on the row that exposes it.
+    // Every Port lane has its port in the compiled AIR: the lane's periodic
+    // selector and a preprocessed bus id on the row that exposes it.
+    let periodic = circuit.air().periodic_columns();
     for (call, shape) in schedule.iter().enumerate() {
         let start = circuit.hash_call_rows(call).start;
         let lanes = match shape {
@@ -595,9 +602,10 @@ fn no_unbound_lane<S: AirSuite>() {
                 continue;
             }
             let (row, sel) = port_of::<S>(*shape, start, lane);
-            let cell = |c: usize| prep.get(row, c).expect("cell");
+            let selector = periodic[cols.pin_sel.start + sel][row % rpp];
+            let id = prep.get(row, cols.pin_id).expect("cell");
             assert!(
-                !cell(cols.pin_sel.start + sel).is_zero() && !cell(cols.pin_id).is_zero(),
+                selector == S::F::ONE && !id.is_zero(),
                 "call {call}, lane {lane}: no port on row {row}"
             );
         }

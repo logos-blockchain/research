@@ -116,9 +116,15 @@ pub trait AirSuite: Suite {
 /// AIR row. Panics unless `round < ROUND_KINDS.len()` and
 /// `state.len() == WIDTH`.
 pub fn apply_round<S: AirSuite>(round: usize, state: &mut [S::F]) {
+    apply_round_with::<S>(S::ROUND_KINDS[round], S::round_constants(round), state);
+}
+
+/// A round of kind `kind` with the constants `c` (`WIDTH` of them) in place
+/// of the suite's: [`apply_round`], and the test hook of a prover holding
+/// other constants (`PermutationAir::row_states_with`). Panics unless
+/// `state.len() == WIDTH`.
+pub(crate) fn apply_round_with<S: AirSuite>(kind: RoundKind, c: &[S::F], state: &mut [S::F]) {
     assert_eq!(state.len(), S::WIDTH, "state length must equal WIDTH");
-    let kind = S::ROUND_KINDS[round];
-    let c = S::round_constants(round);
     let add_constants = |s: &mut [S::F]| s.iter_mut().zip(c).for_each(|(x, c)| *x += *c);
     match kind {
         RoundKind::Full => {

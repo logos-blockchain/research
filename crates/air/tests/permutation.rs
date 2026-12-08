@@ -3,8 +3,10 @@
 //! its outputs equal the native permutation, it proves and verifies, a single
 //! changed cell is caught, a whole row replaced by a consistent one is caught,
 //! and the transition into every row is the one that catches a replaced tail
-//! (every round kind and kb-rpo's concluding step), padding and the
-//! wrap-around row are unconstrained without letting an output be forged, the
+//! (every round kind, kb-rpo's concluding step and the idle rows), padding
+//! permutations and the wrap-around row are free without letting an output
+//! be forged, the round constants and selectors are periodic (none is
+//! preprocessed, and a trace computed with another constant is rejected), the
 //! RPO inverse S-box admits one root only, a trace of one suite is rejected by
 //! the instance of another, and the constraint degree is at most 3.
 
@@ -59,7 +61,8 @@ fn is_rpo<S: AirSuite>() -> bool {
 fn transition_name<S: AirSuite>(r: usize) -> String {
     match S::ROUND_KINDS.get(r) {
         Some(kind) => format!("{kind:?} round"),
-        None => "concluding step".to_string(),
+        None if Some(r) == PermutationAir::<S>::concluding_row() => "concluding step".to_string(),
+        None => "idle row".to_string(),
     }
 }
 
@@ -94,24 +97,57 @@ fn honest_trace<S: AirSuite>(n: usize) {
     }
 }
 
-/// One row per round, kb-rpo's concluding row, then the output row: gl-p2
-/// has 30 rounds, kb-p2 31, gl-rpo 14 half-rounds, kb-rpo 16 half-rounds and
-/// the concluding step.
+/// One row per round, kb-rpo's concluding row, idle rows up to a power of
+/// two, then the output row: gl-p2 has 30 rounds (one idle row, 32), kb-p2
+/// 31 (32, none idle), gl-rpo 14 half-rounds (one idle row, 16), kb-rpo 16
+/// half-rounds and the concluding step (14 idle rows, 32: a statement
+/// circuit's one-lane-per-row ports need more than `W = 24` rows).
 #[test]
 fn rows_per_permutation() {
-    assert_eq!(PermutationAir::<GlP2>::rows_per_permutation(), 31);
+    assert_eq!(PermutationAir::<GlP2>::rows_per_permutation(), 32);
     assert_eq!(PermutationAir::<KbP2>::rows_per_permutation(), 32);
-    assert_eq!(PermutationAir::<GlRpo>::rows_per_permutation(), 15);
-    assert_eq!(PermutationAir::<KbRpo>::rows_per_permutation(), 18);
+    assert_eq!(PermutationAir::<GlRpo>::rows_per_permutation(), 16);
+    assert_eq!(PermutationAir::<KbRpo>::rows_per_permutation(), 32);
     assert_eq!(PermutationAir::<GlP2>::concluding_row(), None);
     assert_eq!(PermutationAir::<GlRpo>::concluding_row(), None);
     assert_eq!(PermutationAir::<KbRpo>::concluding_row(), Some(16));
+    assert_eq!(PermutationAir::<GlP2>::idle_rows(), 30..31);
+    assert_eq!(PermutationAir::<KbP2>::idle_rows(), 31..31);
+    assert_eq!(PermutationAir::<GlRpo>::idle_rows(), 14..15);
+    assert_eq!(PermutationAir::<KbRpo>::idle_rows(), 17..31);
     // kb-p2 fills a power of two exactly: no padding row, so the last row is
     // an output row and the wrap-around transition to row 0 is exercised.
     assert_eq!(PermutationAir::<KbP2>::new(4).height(), 128);
     assert_eq!(PermutationAir::<GlP2>::new(3).height(), 128);
     assert_eq!(PermutationAir::<GlRpo>::new(3).height(), 64);
-    assert_eq!(PermutationAir::<KbRpo>::new(3).height(), 64);
+    assert_eq!(PermutationAir::<KbRpo>::new(3).height(), 128);
+}
+
+/// A periodic column's period must divide the trace height: every suite's
+/// rows per permutation are a power of two, so every power-of-two height of
+/// whole permutations is a multiple of it; the idle rows lie between the
+/// last round (or kb-rpo's concluding row) and the output row.
+fn rows_per_permutation_is_power_of_two<S: AirSuite>() {
+    let rpp = PermutationAir::<S>::rows_per_permutation();
+    assert!(rpp.is_power_of_two(), "{}: {rpp}", S::NAME);
+    let used = S::ROUND_KINDS.len() + usize::from(S::concluding_constants().is_some());
+    assert_eq!(
+        PermutationAir::<S>::idle_rows(),
+        used..rpp - 1,
+        "{}",
+        S::NAME
+    );
+    for n in [1, 3, 17] {
+        assert!(PermutationAir::<S>::new(n).height().is_multiple_of(rpp));
+    }
+    for column in PermutationAir::<S>::periodic_columns() {
+        assert_eq!(
+            column.len(),
+            rpp,
+            "{}: one period = one permutation",
+            S::NAME
+        );
+    }
 }
 
 /// Changing any single cell of a middle-permutation row makes the constraints
@@ -164,20 +200,34 @@ fn boundaries<S: AirSuite>() {
     let rpp = PermutationAir::<S>::rows_per_permutation();
     let w = trace.width();
 
-    // Padding rows with arbitrary state and consistent auxiliary cells pass:
-    // fill them with an output row of another trace (no round constant and no
-    // selector there, like padding).
+    // Padding: whole permutations of the zero state (the round constants
+    // and selectors are periodic, so padding rows are round rows too). Any
+    // other permutation passes there (padding is a free permutation, tied to
+    // no input), a bare state does not.
     let used = n * rpp;
     assert!(used < trace.height(), "{}: no padding row", S::NAME);
+    let zero = vec![S::F::ZERO; S::WIDTH];
+    for p in n..trace.height() / rpp {
+        assert_eq!(PermutationAir::<S>::inputs(&trace, p), zero, "{}", S::NAME);
+    }
     let other = air.generate_trace(&random_inputs::<S>(n, 12));
     let mut spliced = trace.clone();
     for row in used..trace.height() {
-        spliced.values[row * w..(row + 1) * w]
-            .copy_from_slice(&other.values[(rpp - 1) * w..rpp * w]);
+        let r = row % rpp;
+        spliced.values[row * w..(row + 1) * w].copy_from_slice(&other.values[r * w..(r + 1) * w]);
     }
     assert!(
         satisfied(&air, &spliced),
-        "{}: padding rows constrained",
+        "{}: a padding permutation rejected",
+        S::NAME
+    );
+    let mut bare = trace.clone();
+    for row in used..trace.height() {
+        bare.values[row * w..(row + 1) * w].copy_from_slice(&other.values[(rpp - 1) * w..rpp * w]);
+    }
+    assert!(
+        !satisfied(&air, &bare),
+        "{}: padding rows unconstrained",
         S::NAME
     );
 
@@ -206,14 +256,18 @@ fn boundaries<S: AirSuite>() {
     );
 }
 
-/// Preprocessed columns: the round constants, one selector per round kind of
-/// the suite and (kb-rpo) the concluding selector. On the concluding row the
-/// constants are the concluding step's and only the concluding selector is
-/// set; on output and padding rows every cell is zero.
-fn preprocessed_shape<S: AirSuite>() {
+/// No preprocessed column (`no_round_constant_in_preprocessed`): the round
+/// constants, one selector per round kind of the suite, (kb-rpo) the
+/// concluding selector and (idle rows) the idle selector are periodic, one
+/// period per permutation. On the concluding row the constants are the
+/// concluding step's and only the concluding selector is set; on idle rows
+/// only the idle selector; on the output row every cell is zero.
+fn periodic_shape<S: AirSuite>() {
     let n = 3;
     let air = PermutationAir::<S>::new(n);
-    let prep = air.preprocessed_trace().expect("preprocessed columns");
+    assert_eq!(PermutationAir::<S>::prep_width(), 0, "{}", S::NAME);
+    assert_eq!(air.preprocessed_width(), 0, "{}", S::NAME);
+    assert!(air.preprocessed_trace().is_none(), "{}", S::NAME);
     let kinds = PermutationAir::<S>::selector_kinds();
     let expected_kinds = if is_rpo::<S>() {
         vec![RoundKind::RpoForward, RoundKind::RpoInverse]
@@ -222,46 +276,97 @@ fn preprocessed_shape<S: AirSuite>() {
     };
     assert_eq!(kinds, expected_kinds, "{}", S::NAME);
     let concluding = S::concluding_constants();
-    let sel_count = kinds.len() + usize::from(concluding.is_some());
-    assert_eq!(prep.width(), S::WIDTH + sel_count, "{}", S::NAME);
-    assert_eq!(
-        PermutationAir::<S>::prep_width(),
-        prep.width(),
-        "{}",
-        S::NAME
-    );
-    assert_eq!(air.preprocessed_width(), prep.width(), "{}", S::NAME);
-    assert_eq!(prep.height(), air.height(), "{}", S::NAME);
+    let idle = PermutationAir::<S>::idle_rows();
+    let sel_count = kinds.len() + usize::from(concluding.is_some()) + usize::from(!idle.is_empty());
+    let columns = PermutationAir::<S>::periodic_columns();
+    assert_eq!(columns.len(), S::WIDTH + sel_count, "{}", S::NAME);
+    assert_eq!(air.num_periodic_columns(), columns.len(), "{}", S::NAME);
+    assert_eq!(&*air.periodic_columns(), &columns[..], "{}", S::NAME);
     let rpp = PermutationAir::<S>::rows_per_permutation();
     let rounds = S::ROUND_KINDS.len();
-    for row in 0..prep.height() {
-        let values = prep.row_slice(row).expect("row").to_vec();
+    for r in 0..rpp {
+        let values: Vec<S::F> = columns.iter().map(|col| col[r]).collect();
         let (c, sel) = values.split_at(S::WIDTH);
-        let (p, r) = (row / rpp, row % rpp);
-        if p < n && r < rounds {
-            assert_eq!(c, S::round_constants(r), "{} row {row}", S::NAME);
+        let mut expected = vec![S::F::ZERO; sel_count];
+        if r < rounds {
+            assert_eq!(c, S::round_constants(r), "{} row {r}", S::NAME);
             for (k, kind) in kinds.iter().enumerate() {
-                let expected = S::F::from_bool(*kind == S::ROUND_KINDS[r]);
-                assert_eq!(sel[k], expected, "{} row {row}", S::NAME);
+                expected[k] = S::F::from_bool(*kind == S::ROUND_KINDS[r]);
             }
-            assert!(
-                sel[kinds.len()..].iter().all(|v| *v == S::F::ZERO),
-                "{} row {row}: concluding selector on a round row",
+        } else if Some(r) == PermutationAir::<S>::concluding_row() {
+            assert_eq!(Some(c), concluding, "{} row {r}", S::NAME);
+            expected[kinds.len()] = S::F::ONE;
+        } else {
+            assert!(c.iter().all(|v| v.is_zero()), "{} row {r}", S::NAME);
+            if idle.contains(&r) {
+                expected[sel_count - 1] = S::F::ONE;
+            }
+        }
+        assert_eq!(sel, expected, "{} row {r}: selectors", S::NAME);
+    }
+}
+
+/// A trace computed with one changed round constant (as a prover holding
+/// other constants would compute it: that round's S-box cells and the rest
+/// of the permutation from them) is rejected at that round's row and nowhere
+/// else: the constants are the verifier's periodic columns, not the
+/// prover's. Every round and kb-rpo's concluding step, lanes 0 and `W − 1`.
+fn tampered_round_constant_row_rejected<S: AirSuite>() {
+    let n = 3;
+    let air = PermutationAir::<S>::new(n);
+    let inputs = random_inputs::<S>(n, 61);
+    let rpp = PermutationAir::<S>::rows_per_permutation();
+    let w = PermutationAir::<S>::main_width();
+    let honest = PermutationAir::<S>::row_constants();
+    let rows = S::ROUND_KINDS.len() + usize::from(S::concluding_constants().is_some());
+    for r in 0..rows {
+        for lane in [0, S::WIDTH - 1] {
+            let mut constants = honest.clone();
+            constants[r][lane] += S::F::ONE;
+            let states = PermutationAir::<S>::row_states_with(&inputs[1], &constants);
+            assert_ne!(
+                states[rpp - 1],
+                PermutationAir::<S>::row_states(&inputs[1])[rpp - 1],
+                "{} row {r}, lane {lane}: another output",
                 S::NAME
             );
-        } else if p < n && Some(r) == PermutationAir::<S>::concluding_row() {
-            assert_eq!(Some(c), concluding, "{} row {row}", S::NAME);
-            let mut expected = vec![S::F::ZERO; sel_count];
-            expected[sel_count - 1] = S::F::ONE;
-            assert_eq!(sel, expected, "{} row {row}", S::NAME);
-        } else {
-            assert!(
-                values.iter().all(|v| *v == S::F::ZERO),
-                "{} row {row}: output or padding row with a non-zero preprocessed cell",
-                S::NAME
+            let mut trace = air.generate_trace(&inputs);
+            PermutationAir::<S>::fill_rows_with(
+                &mut trace.values[rpp * w..2 * rpp * w],
+                &states,
+                &constants,
+            );
+            assert_eq!(
+                failing_rows(&air, &trace),
+                BTreeSet::from([rpp + r]),
+                "{}: constant of row {r} ({}), lane {lane}",
+                S::NAME,
+                transition_name::<S>(r)
             );
         }
     }
+}
+
+/// The trace of `n = 3` permutations whose middle one is computed with round
+/// 1's constant on lane 0 changed.
+fn tampered_constant_trace<S: AirSuite>() -> (PermutationAir<S>, RowMajorMatrix<S::F>) {
+    let n = 3;
+    let air = PermutationAir::<S>::new(n);
+    let inputs = random_inputs::<S>(n, 62);
+    let (rpp, w) = (
+        PermutationAir::<S>::rows_per_permutation(),
+        PermutationAir::<S>::main_width(),
+    );
+    let mut constants = PermutationAir::<S>::row_constants();
+    constants[1][0] += S::F::ONE;
+    let states = PermutationAir::<S>::row_states_with(&inputs[1], &constants);
+    let mut trace = air.generate_trace(&inputs);
+    PermutationAir::<S>::fill_rows_with(
+        &mut trace.values[rpp * w..2 * rpp * w],
+        &states,
+        &constants,
+    );
+    (air, trace)
 }
 
 /// Plonky3's symbolic evaluation reports degree 3.
@@ -281,18 +386,19 @@ macro_rules! prove_verify {
         let air = $air;
         let trace = $trace;
         let degree_bits = trace.height().trailing_zeros() as usize;
-        // The verifier key comes from the AIR alone (its preprocessed trace),
-        // never from the prover's trace (as in `pq_air::costs`).
-        let (prover_data, vk) = setup_preprocessed(&config, air, degree_bits)
-            .expect("preprocessing commitment")
-            .expect("preprocessed columns");
+        // The verifier key comes from the AIR alone (its periodic columns;
+        // no preprocessed trace), never from the prover's trace (as in
+        // `pq_air::costs`).
+        let preprocessed =
+            setup_preprocessed(&config, air, degree_bits).expect("preprocessing commitment");
+        assert!(preprocessed.is_none(), "no preprocessed column");
         catch_unwind(AssertUnwindSafe(|| {
-            prove_with_preprocessed(&config, air, trace, &[], Some(&prover_data))
+            prove_with_preprocessed(&config, air, trace, &[], None)
         }))
         .map_err(|_| "prover panicked".to_string())
         .and_then(|proof| proof.map_err(|e| format!("prover: {e:?}")))
         .and_then(|proof| {
-            verify_with_preprocessed(&config, air, &proof, &[], Some(&vk))
+            verify_with_preprocessed(&config, air, &proof, &[], None)
                 .map_err(|e| format!("verifier: {e:?}"))
         })
     }};
@@ -437,8 +543,34 @@ macro_rules! suite_tests {
             }
 
             #[test]
-            fn preprocessed_shape() {
-                super::preprocessed_shape::<S>();
+            fn rows_per_permutation_is_power_of_two() {
+                super::rows_per_permutation_is_power_of_two::<S>();
+            }
+
+            #[test]
+            fn no_round_constant_in_preprocessed() {
+                super::periodic_shape::<S>();
+            }
+
+            #[test]
+            fn tampered_round_constant_row_rejected() {
+                super::tampered_round_constant_row_rejected::<S>();
+            }
+
+            /// No accepted proof of a trace computed with another round
+            /// constant (debug: the prover panics; release: the verifier
+            /// rejects).
+            #[test]
+            fn tampered_round_constant_not_proven() {
+                let (air, trace) = tampered_constant_trace::<S>();
+                let result = prove_verify!($config, &air, trace);
+                assert!(result.is_err(), "{}: constant changed and accepted", S::NAME);
+                #[cfg(not(debug_assertions))]
+                assert!(
+                    matches!(&result, Err(e) if e.starts_with("verifier")),
+                    "{}: expected a verifier rejection, got {result:?}",
+                    S::NAME
+                );
             }
 
             #[test]
@@ -805,8 +937,8 @@ fn perms_for_height<S: AirSuite>(height: usize) -> usize {
 
 /// Cross-suite mix (review focus 5): an honest trace of suite `A`, its values
 /// read as integers in `B`'s field (unchanged when the fields are equal), is
-/// rejected by an instance of `B` of the same height, whose preprocessed
-/// columns hold `B`'s constants and selectors. Where the main widths match the
+/// rejected by an instance of `B` of the same height, whose periodic columns
+/// hold `B`'s constants and selectors. Where the main widths match the
 /// constraints fail; where they differ the constraint check refuses the trace
 /// (`eval_rows` asserts the width). A trace in another field cannot reach a
 /// real prover or verifier: the field is part of the configuration's type.
@@ -867,7 +999,7 @@ fn cross_suite_traces_rejected() {
 }
 
 /// An honest proof of suite `$a`'s instance does not verify against suite
-/// `$b`'s instance and verifier key (same field, same height).
+/// `$b`'s instance (same field, same height).
 macro_rules! cross_suite_proof_rejected {
     ($config:expr, $a:ty, $b:ty) => {{
         let config = $config;
@@ -875,16 +1007,15 @@ macro_rules! cross_suite_proof_rejected {
         let air_b = PermutationAir::<$b>::new(perms_for_height::<$b>(CROSS_HEIGHT));
         let trace = air_a.generate_trace(&random_inputs::<$a>(air_a.num_perms, 32));
         let degree_bits = CROSS_HEIGHT.trailing_zeros() as usize;
-        let (prover_data, _) = setup_preprocessed(&config, &air_a, degree_bits)
-            .expect("preprocessing commitment")
-            .expect("preprocessed columns");
-        let proof = prove_with_preprocessed(&config, &air_a, trace, &[], Some(&prover_data))
-            .expect("honest proof");
-        let (_, vk_b) = setup_preprocessed(&config, &air_b, degree_bits)
-            .expect("preprocessing commitment")
-            .expect("preprocessed columns");
+        // Neither instance has a preprocessed trace: each verifier evaluates
+        // its own periodic constants and selectors.
+        let pre_a = setup_preprocessed(&config, &air_a, degree_bits).expect("preprocessing");
+        let pre_b = setup_preprocessed(&config, &air_b, degree_bits).expect("preprocessing");
+        assert!(pre_a.is_none() && pre_b.is_none(), "no preprocessed column");
+        let proof =
+            prove_with_preprocessed(&config, &air_a, trace, &[], None).expect("honest proof");
         let result = catch_unwind(AssertUnwindSafe(|| {
-            verify_with_preprocessed(&config, &air_b, &proof, &[], Some(&vk_b))
+            verify_with_preprocessed(&config, &air_b, &proof, &[], None)
         }));
         assert!(
             !matches!(result, Ok(Ok(()))),
