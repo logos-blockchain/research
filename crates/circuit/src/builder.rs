@@ -6,7 +6,11 @@
 //! A [`Wire`] is one field element. It is defined in exactly one way:
 //!
 //! - **public** ([`CircuitBuilder::public`]): the `i`-th public value of the
-//!   proof, in declaration order;
+//!   proof, in declaration order. A public wire must have a use (`build()`
+//!   panics otherwise), except one declared by
+//!   [`CircuitBuilder::public_unconstrained`]: a public value bound only by
+//!   the Fiat–Shamir transcript (spec §2.5: `msg`, `k_part_one`,
+//!   `k_part_two`);
 //! - **constant** ([`CircuitBuilder::constant`]): a literal of the circuit
 //!   (one wire per value);
 //! - **witness** ([`CircuitBuilder::witness`]): assigned by the caller of
@@ -83,8 +87,9 @@ pub type HintFn<F> = Box<dyn Fn(&[F]) -> Vec<F> + Send + Sync>;
 /// How a wire is defined.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum WireDef<F> {
-    /// The `i`-th public value.
-    Public(usize),
+    /// The `index`-th public value; `transcript_only` if it may have no use
+    /// ([`CircuitBuilder::public_unconstrained`]).
+    Public { index: usize, transcript_only: bool },
     /// A literal.
     Constant(F),
     /// The `j`-th witness value.
@@ -123,7 +128,8 @@ pub(crate) struct Program<F> {
 
 /// A deliberate fault in the compiled wire bus, for the tests of the layout
 /// compiler's own checks (Review Focus 1): [`CircuitBuilder::build`] must
-/// refuse it. Not part of the circuit-writing API.
+/// refuse it. Not part of the circuit-writing API (feature `test-config`).
+#[cfg(any(test, feature = "test-config"))]
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub enum LayoutFault {
@@ -138,6 +144,7 @@ pub struct CircuitBuilder<S: AirSuite> {
     program: Program<S::F>,
     /// Constant wires by canonical value.
     constants: BTreeMap<u64, Wire>,
+    #[cfg(any(test, feature = "test-config"))]
     faults: Vec<LayoutFault>,
     _suite: PhantomData<S>,
 }
@@ -160,6 +167,7 @@ impl<S: AirSuite> CircuitBuilder<S> {
                 n_witness: 0,
             },
             constants: BTreeMap::new(),
+            #[cfg(any(test, feature = "test-config"))]
             faults: Vec::new(),
             _suite: PhantomData,
         }
@@ -181,13 +189,29 @@ impl<S: AirSuite> CircuitBuilder<S> {
     }
 
     /// The next `n` public values, in order: the proof's public values are
-    /// every public wire in declaration order.
+    /// every public wire in declaration order. Each must have a use
+    /// ([`Self::build`] panics otherwise).
     pub fn public(&mut self, n: usize) -> Vec<Wire> {
+        self.publics(n, false)
+    }
+
+    /// The next `n` public values, like [`Self::public`], that may have no
+    /// use: public positions bound only by the Fiat–Shamir transcript, which
+    /// observes every public value (spec §2.5: `msg`, `k_part_one`,
+    /// `k_part_two`).
+    pub fn public_unconstrained(&mut self, n: usize) -> Vec<Wire> {
+        self.publics(n, true)
+    }
+
+    fn publics(&mut self, n: usize, transcript_only: bool) -> Vec<Wire> {
         (0..n)
             .map(|_| {
-                let i = self.program.n_public;
+                let index = self.program.n_public;
                 self.program.n_public += 1;
-                self.new_wire(WireDef::Public(i))
+                self.new_wire(WireDef::Public {
+                    index,
+                    transcript_only,
+                })
             })
             .collect()
     }
@@ -372,7 +396,9 @@ impl<S: AirSuite> CircuitBuilder<S> {
     /// every byte range-checked, and the top byte bounded by `2^r`
     /// (`r = k − 8(m − 1)`) through a second byte check of `2^{8−r}·b_{m−1}`.
     /// The sum is below `2^k < p`, so it does not wrap. `k = 0` is `w = 0`.
-    pub fn range_bits(&mut self, w: Wire, k: usize) {
+    /// Returns the bytes, least significant first (`[w]` for `k ≤ 8`, none
+    /// for `k = 0`).
+    pub fn range_bits(&mut self, w: Wire, k: usize) -> Vec<Wire> {
         self.assert_wire(w);
         assert!(
             k < 64 && (1u128 << k) < u128::from(S::F::ORDER_U64),
@@ -380,7 +406,7 @@ impl<S: AirSuite> CircuitBuilder<S> {
         );
         if k == 0 {
             self.assert_zero(w);
-            return;
+            return Vec::new();
         }
         let m = k.div_ceil(8);
         let r = k - 8 * (m - 1);
@@ -412,10 +438,12 @@ impl<S: AirSuite> CircuitBuilder<S> {
             let shifted = self.lin(&[(S::F::from_u64(1 << (8 - r)), top)], S::F::ZERO);
             self.range_byte(shifted);
         }
+        bytes
     }
 
     /// Adds a deliberate bus fault that [`Self::build`] must refuse
     /// ([`LayoutFault`]; tests of the layout compiler only).
+    #[cfg(any(test, feature = "test-config"))]
     #[doc(hidden)]
     pub fn inject_layout_fault(&mut self, fault: LayoutFault) {
         self.faults.push(fault);
@@ -425,10 +453,15 @@ impl<S: AirSuite> CircuitBuilder<S> {
     ///
     /// # Panics
     ///
-    /// If a wire id of the bus has two sources or counts that do not sum to
-    /// zero (an internal error or an injected [`LayoutFault`]), or if the
-    /// LogUp multiplicity bound `Σ weight · height < p` fails.
+    /// If a [`Self::public`] wire has no use; if a wire id of the bus has
+    /// two sources or counts that do not sum to zero (an internal error or
+    /// an injected `LayoutFault`); or if the LogUp multiplicity bound
+    /// `Σ weight · height < p` fails.
     pub fn build(self) -> Circuit<S> {
-        layout::compile(self.program, &self.faults)
+        #[cfg(any(test, feature = "test-config"))]
+        let faults = self.faults;
+        #[cfg(not(any(test, feature = "test-config")))]
+        let faults: Vec<layout::LayoutFault> = Vec::new();
+        layout::compile(self.program, &faults)
     }
 }

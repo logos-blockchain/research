@@ -156,7 +156,9 @@ fn range_accepts<S: AirSuite>(k: Option<usize>, value: S::F) -> Result<(), Check
     let w = b.witness();
     match k {
         None => b.range_byte(w),
-        Some(k) => b.range_bits(w, k),
+        Some(k) => {
+            b.range_bits(w, k);
+        }
     }
     let circuit = b.build();
     let trace = circuit.trace(&[], &[value]).expect("trace");
@@ -166,26 +168,84 @@ fn range_accepts<S: AirSuite>(k: Option<usize>, value: S::F) -> Result<(), Check
 fn range_byte_bounds<S: AirSuite>() {
     let f = S::F::from_u64;
     let p_minus_1 = S::F::NEG_ONE;
+    let byte = Err(CheckError::Byte);
     assert_eq!(range_accepts::<S>(None, f(0)), Ok(()));
     assert_eq!(range_accepts::<S>(None, f(255)), Ok(()));
-    assert_eq!(range_accepts::<S>(None, f(256)), Err(CheckError::Byte));
-    assert_eq!(range_accepts::<S>(None, p_minus_1), Err(CheckError::Byte));
+    assert_eq!(range_accepts::<S>(None, f(256)), byte);
+    assert_eq!(range_accepts::<S>(None, p_minus_1), byte);
 
+    // `range_bits(·, k)` with `8 ∤ k`: a value just over the bound has an
+    // honest byte decomposition whose top byte fails the shifted check
+    // (`Byte`); `p − 1` has more bytes than the gadget hints, so the hinted
+    // bytes do not sum to it and the binding gate fails (`Constraint`).
+    let constraint = |r: Result<(), CheckError>| matches!(r, Err(CheckError::Constraint { .. }));
     assert_eq!(range_accepts::<S>(Some(20), f(0)), Ok(()));
     assert_eq!(range_accepts::<S>(Some(20), f((1 << 20) - 1)), Ok(()));
-    assert!(range_accepts::<S>(Some(20), f(1 << 20)).is_err());
-    assert!(range_accepts::<S>(Some(20), p_minus_1).is_err());
+    assert_eq!(range_accepts::<S>(Some(20), f(1 << 20)), byte);
+    assert!(constraint(range_accepts::<S>(Some(20), p_minus_1)));
     assert_eq!(range_accepts::<S>(Some(4), f(15)), Ok(()));
-    assert!(range_accepts::<S>(Some(4), f(16)).is_err());
+    assert_eq!(range_accepts::<S>(Some(4), f(16)), byte);
     assert_eq!(range_accepts::<S>(Some(8), f(255)), Ok(()));
-    assert!(range_accepts::<S>(Some(8), f(256)).is_err());
+    assert_eq!(range_accepts::<S>(Some(8), f(256)), byte);
     assert_eq!(range_accepts::<S>(Some(0), f(0)), Ok(()));
-    assert!(range_accepts::<S>(Some(0), f(1)).is_err());
+    assert!(constraint(range_accepts::<S>(Some(0), f(1))));
 
-    // The widest range the field allows without wrapping.
+    // The widest range the field allows without wrapping: `p − 1` fits the
+    // hinted bytes there, and its top byte fails the shifted check.
     let k = max_range_bits::<S>();
     assert_eq!(range_accepts::<S>(Some(k), f((1 << k) - 1)), Ok(()));
-    assert!(range_accepts::<S>(Some(k), p_minus_1).is_err());
+    assert_eq!(range_accepts::<S>(Some(k), p_minus_1), byte);
+}
+
+/// `range_bits(w, 16)` with `w = 0x0105`: the honest bytes are `[5, 1]`; an
+/// adversarial prover overrides them with `[261, 0]`, which still sums to `w`
+/// (`261 + 256·0`), and recounts the byte multiplicities to match its
+/// queries as well as it can. The byte bus rejects the "byte" 261.
+fn range_bits_adversarial_bytes<S: AirSuite>() {
+    let mut b = CircuitBuilder::<S>::new();
+    let w = b.witness();
+    let bytes = b.range_bits(w, 16);
+    assert_eq!(bytes.len(), 2);
+    let circuit = b.build();
+    let mut trace = circuit
+        .trace(&[], &[S::F::from_u64(0x0105)])
+        .expect("trace");
+    assert_eq!(circuit.check(&trace, &[]), Ok(()));
+    for (byte, value) in bytes.iter().zip([261u64, 0]) {
+        for cell in circuit.wire_cells(*byte) {
+            trace.set(cell.row, cell.column, S::F::from_u64(value));
+        }
+    }
+    circuit.recount_bytes(&mut trace);
+    assert_eq!(circuit.check(&trace, &[]), Err(CheckError::Byte));
+}
+
+/// `public_unconstrained` wires (bound by the Fiat–Shamir transcript only,
+/// spec §2.5) may have no use; the honest trace checks for any value.
+fn public_unconstrained_unused<S: AirSuite>() {
+    let mut b = CircuitBuilder::<S>::new();
+    let bound = b.public(1)[0];
+    let free = b.public_unconstrained(2);
+    assert_eq!(free.len(), 2);
+    let a = b.witness();
+    b.assert_eq(a, bound);
+    let circuit = b.build();
+    assert_eq!(circuit.num_public(), 3);
+    let publics = [S::F::from_u64(4), S::F::from_u64(5), S::F::from_u64(6)];
+    let trace = circuit
+        .trace(&publics, &[S::F::from_u64(4)])
+        .expect("trace");
+    assert_eq!(circuit.check(&trace, &publics), Ok(()));
+}
+
+/// A `public` wire with no use is a statement bug (a public value nothing
+/// binds): `build()` refuses it.
+fn public_unused<S: AirSuite>() {
+    let mut b = CircuitBuilder::<S>::new();
+    let p = b.public(2);
+    let a = b.witness();
+    b.assert_eq(a, p[0]);
+    b.build();
 }
 
 /// The largest `k` with `2^k < p`.
@@ -318,6 +378,22 @@ macro_rules! suite_tests {
             #[test]
             fn range_byte_bounds() {
                 super::range_byte_bounds::<S>();
+            }
+
+            #[test]
+            fn range_bits_adversarial_bytes() {
+                super::range_bits_adversarial_bytes::<S>();
+            }
+
+            #[test]
+            fn public_unconstrained_unused() {
+                super::public_unconstrained_unused::<S>();
+            }
+
+            #[test]
+            #[should_panic(expected = "public wire 1 has no use")]
+            fn public_unused_panics() {
+                super::public_unused::<S>();
             }
 
             #[test]

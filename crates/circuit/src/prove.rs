@@ -38,11 +38,13 @@ use p3_batch_stark::{
 use p3_challenger::GrindingChallenger;
 use p3_commit::Pcs;
 use p3_field::{Algebra, BasedVectorSpace};
+use p3_matrix::dense::RowMajorMatrix;
 use p3_uni_stark::PcsProverError;
 use pq_air::AirSuite;
 use pq_air::config::ProofHashSuite;
 
 use crate::Circuit;
+use crate::air::StatementAir;
 use crate::trace::{CheckError, Trace, WitnessError};
 
 /// A proof of a circuit: Plonky3's batch proof of one instance.
@@ -75,6 +77,97 @@ pub fn suite_config<S: ProofHashSuite>() -> S::Config {
     S::proof_config()
 }
 
+/// The configurations a circuit of suite `S` is proven and verified under:
+/// every Plonky3 configuration over `S`'s field that the batch prover and
+/// verifier accept. Implemented for all of them (blanket implementation, the
+/// one place the backend's bounds are written); its methods are the
+/// backend calls of [`Circuit`]'s proving API, not an API of their own.
+pub trait CircuitConfig<S: AirSuite>: StarkGenericConfig + Sync + Sized {
+    /// Plonky3's prover data of `air` at `degree_bits`.
+    #[doc(hidden)]
+    fn setup_air(
+        &self,
+        air: &StatementAir<S>,
+        degree_bits: usize,
+    ) -> Result<ProverData<Self>, String>;
+
+    /// Plonky3's batch proof of one instance.
+    #[doc(hidden)]
+    fn prove_air(
+        &self,
+        air: &StatementAir<S>,
+        trace: &RowMajorMatrix<S::F>,
+        publics: &[S::F],
+        data: &ProverData<Self>,
+    ) -> Result<Proof<Self>, String>;
+
+    /// Plonky3's batch verifier on one instance.
+    #[doc(hidden)]
+    fn verify_air(
+        &self,
+        air: &StatementAir<S>,
+        proof: &Proof<Self>,
+        publics: &[S::F],
+        key: &CommonData<Self>,
+    ) -> Result<(), String>;
+}
+
+impl<S, SC> CircuitConfig<S> for SC
+where
+    S: AirSuite<F = Val<SC>>,
+    SC: StarkGenericConfig + Sync,
+    SymbolicExpressionExt<Val<SC>, SC::Challenge>: Algebra<SC::Challenge>,
+    Challenge<SC>: BasedVectorSpace<Val<SC>>,
+    Domain<SC>: Send + Sync,
+    SC::Pcs: Sync,
+    PcsProverError<SC>: Send + Debug,
+    PcsError<SC>: Debug,
+    SC::Challenger: GrindingChallenger<Witness = Val<SC>>,
+    <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::ProverData: Sync,
+    <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::Commitment: Sync,
+{
+    fn setup_air(
+        &self,
+        air: &StatementAir<S>,
+        degree_bits: usize,
+    ) -> Result<ProverData<Self>, String> {
+        ProverData::from_airs_and_degrees(self, core::slice::from_ref(air), &[degree_bits])
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    fn prove_air(
+        &self,
+        air: &StatementAir<S>,
+        trace: &RowMajorMatrix<S::F>,
+        publics: &[S::F],
+        data: &ProverData<Self>,
+    ) -> Result<Proof<Self>, String> {
+        let instance = StarkInstance {
+            air,
+            trace,
+            public_values: publics.to_vec(),
+        };
+        prove_batch(self, &[instance], data).map_err(|e| format!("{e:?}"))
+    }
+
+    fn verify_air(
+        &self,
+        air: &StatementAir<S>,
+        proof: &Proof<Self>,
+        publics: &[S::F],
+        key: &CommonData<Self>,
+    ) -> Result<(), String> {
+        verify_batch(
+            self,
+            core::slice::from_ref(air),
+            proof,
+            &[publics.to_vec()],
+            key,
+        )
+        .map_err(|e| format!("{e:?}"))
+    }
+}
+
 impl<S: AirSuite> Circuit<S> {
     /// `log2` of the trace domain under `config` (`+1` for ZK).
     fn degree_bits<SC: StarkGenericConfig>(&self, config: &SC) -> usize {
@@ -89,64 +182,33 @@ impl<S: AirSuite> Circuit<S> {
     /// configuration) the preprocessed commitment carries random salts: the
     /// key must then be computed once and shared ([`Self::prove_with`],
     /// [`Self::verify_with`]).
-    pub fn setup<SC>(&self, config: &SC) -> Result<ProverData<SC>, ProveError>
-    where
-        SC: StarkGenericConfig,
-        S: AirSuite<F = Val<SC>>,
-        SymbolicExpressionExt<Val<SC>, SC::Challenge>: Algebra<SC::Challenge>,
-        PcsProverError<SC>: Debug,
-    {
-        ProverData::from_airs_and_degrees(
-            config,
-            core::slice::from_ref(self.air()),
-            &[self.degree_bits(config)],
-        )
-        .map_err(|e| ProveError::Backend(format!("{e:?}")))
+    pub fn setup<SC: CircuitConfig<S>>(&self, config: &SC) -> Result<ProverData<SC>, ProveError> {
+        config
+            .setup_air(self.air(), self.degree_bits(config))
+            .map_err(ProveError::Backend)
     }
 
     /// A proof that `publics` are the public values of a witness of this
     /// circuit: the trace of `publics` and `witness`, checked
     /// ([`Self::check`]), then proven with a fresh [`Self::setup`].
-    pub fn prove<SC>(
+    pub fn prove<SC: CircuitConfig<S>>(
         &self,
         config: &SC,
         publics: &[S::F],
         witness: &[S::F],
-    ) -> Result<Proof<SC>, ProveError>
-    where
-        SC: StarkGenericConfig + Sync,
-        S: AirSuite<F = Val<SC>>,
-        SymbolicExpressionExt<Val<SC>, SC::Challenge>: Algebra<SC::Challenge>,
-        Domain<SC>: Send + Sync,
-        SC::Pcs: Sync,
-        PcsProverError<SC>: Send + Debug,
-        SC::Challenger: GrindingChallenger<Witness = Val<SC>>,
-        <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::ProverData: Sync,
-        <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::Commitment: Sync,
-    {
+    ) -> Result<Proof<SC>, ProveError> {
         let data = self.setup(config)?;
         self.prove_with(config, &data, publics, witness)
     }
 
     /// [`Self::prove`] with the prover data of [`Self::setup`].
-    pub fn prove_with<SC>(
+    pub fn prove_with<SC: CircuitConfig<S>>(
         &self,
         config: &SC,
         data: &ProverData<SC>,
         publics: &[S::F],
         witness: &[S::F],
-    ) -> Result<Proof<SC>, ProveError>
-    where
-        SC: StarkGenericConfig + Sync,
-        S: AirSuite<F = Val<SC>>,
-        SymbolicExpressionExt<Val<SC>, SC::Challenge>: Algebra<SC::Challenge>,
-        Domain<SC>: Send + Sync,
-        SC::Pcs: Sync,
-        PcsProverError<SC>: Send + Debug,
-        SC::Challenger: GrindingChallenger<Witness = Val<SC>>,
-        <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::ProverData: Sync,
-        <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::Commitment: Sync,
-    {
+    ) -> Result<Proof<SC>, ProveError> {
         let trace = self.trace(publics, witness).map_err(ProveError::Witness)?;
         self.check(&trace, publics)
             .map_err(ProveError::Unsatisfied)?;
@@ -156,85 +218,60 @@ impl<S: AirSuite> Circuit<S> {
     /// A proof of `trace` with `publics`, unchecked: Plonky3's debug build
     /// panics on an unsatisfied trace, its release build returns a proof that
     /// does not verify. For negative tests; [`Self::prove`] otherwise.
-    pub fn prove_trace<SC>(
+    pub fn prove_trace<SC: CircuitConfig<S>>(
         &self,
         config: &SC,
         data: &ProverData<SC>,
         publics: &[S::F],
         trace: &Trace<S::F>,
-    ) -> Result<Proof<SC>, ProveError>
-    where
-        SC: StarkGenericConfig + Sync,
-        S: AirSuite<F = Val<SC>>,
-        SymbolicExpressionExt<Val<SC>, SC::Challenge>: Algebra<SC::Challenge>,
-        Domain<SC>: Send + Sync,
-        SC::Pcs: Sync,
-        PcsProverError<SC>: Send + Debug,
-        SC::Challenger: GrindingChallenger<Witness = Val<SC>>,
-        <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::ProverData: Sync,
-        <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::Commitment: Sync,
-    {
-        let instance = StarkInstance {
-            air: self.air(),
-            trace: &trace.main,
-            public_values: publics.to_vec(),
-        };
-        prove_batch(config, &[instance], data).map_err(|e| ProveError::Backend(format!("{e:?}")))
+    ) -> Result<Proof<SC>, ProveError> {
+        config
+            .prove_air(self.air(), &trace.main, publics, data)
+            .map_err(ProveError::Backend)
     }
 
     /// Verifies `proof` against this circuit and `publics`, with a verifier
     /// key derived afresh ([`Self::setup`]). Malformed input — a public
     /// vector of another length, a proof of another circuit or height — is
     /// an `Err`, never a panic.
-    pub fn verify<SC>(
+    pub fn verify<SC: CircuitConfig<S>>(
         &self,
         config: &SC,
         publics: &[S::F],
         proof: &Proof<SC>,
-    ) -> Result<(), VerifyError>
-    where
-        SC: StarkGenericConfig,
-        S: AirSuite<F = Val<SC>>,
-        SymbolicExpressionExt<Val<SC>, SC::Challenge>: Algebra<SC::Challenge>,
-        Challenge<SC>: BasedVectorSpace<Val<SC>>,
-        SC::Challenger: GrindingChallenger<Witness = Val<SC>>,
-        PcsProverError<SC>: Debug,
-        PcsError<SC>: Debug,
-    {
+    ) -> Result<(), VerifyError> {
         self.check_proof_shape(config, publics, proof)?;
         let key = match self.setup(config) {
             Ok(data) => data.common,
             Err(e) => return Err(VerifyError::Rejected(format!("{e:?}"))),
         };
-        self.verify_with(config, &key, publics, proof)
+        self.verify_shaped(config, &key, publics, proof)
     }
 
     /// [`Self::verify`] with the verifier key `key` (the `common` part of
     /// this circuit's [`Self::setup`] under `config`).
-    pub fn verify_with<SC>(
+    pub fn verify_with<SC: CircuitConfig<S>>(
         &self,
         config: &SC,
         key: &CommonData<SC>,
         publics: &[S::F],
         proof: &Proof<SC>,
-    ) -> Result<(), VerifyError>
-    where
-        SC: StarkGenericConfig,
-        S: AirSuite<F = Val<SC>>,
-        SymbolicExpressionExt<Val<SC>, SC::Challenge>: Algebra<SC::Challenge>,
-        Challenge<SC>: BasedVectorSpace<Val<SC>>,
-        SC::Challenger: GrindingChallenger<Witness = Val<SC>>,
-        PcsError<SC>: Debug,
-    {
+    ) -> Result<(), VerifyError> {
         self.check_proof_shape(config, publics, proof)?;
-        verify_batch(
-            config,
-            core::slice::from_ref(self.air()),
-            proof,
-            &[publics.to_vec()],
-            key,
-        )
-        .map_err(|e| VerifyError::Rejected(format!("{e:?}")))
+        self.verify_shaped(config, key, publics, proof)
+    }
+
+    /// Plonky3's verifier, on a proof whose shape was checked.
+    fn verify_shaped<SC: CircuitConfig<S>>(
+        &self,
+        config: &SC,
+        key: &CommonData<SC>,
+        publics: &[S::F],
+        proof: &Proof<SC>,
+    ) -> Result<(), VerifyError> {
+        config
+            .verify_air(self.air(), proof, publics, key)
+            .map_err(VerifyError::Rejected)
     }
 
     /// The checks before Plonky3's verifier: the public count, and one

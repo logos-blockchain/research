@@ -52,7 +52,14 @@ use pq_air::AirSuite;
 
 use crate::Circuit;
 use crate::air::StatementAir;
-use crate::builder::{LayoutFault, Program, WireDef};
+#[cfg(any(test, feature = "test-config"))]
+pub(crate) use crate::builder::LayoutFault;
+use crate::builder::{Program, WireDef};
+
+/// Without the test hooks there is no fault to inject.
+#[cfg(not(any(test, feature = "test-config")))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum LayoutFault {}
 
 /// The name of the wire bus.
 pub(crate) const WIRE_BUS: &str = "wire";
@@ -172,6 +179,11 @@ struct Entry {
 }
 
 /// The bus entries of every wire, in declaration order.
+///
+/// # Panics
+///
+/// If a public wire other than a `public_unconstrained` one has no use: a
+/// public value nothing binds.
 fn bus_entries<F>(program: &Program<F>) -> Vec<Vec<Entry>> {
     let mut cells: Vec<Vec<Origin>> = vec![Vec::new(); program.wires.len()];
     for (row, gate_row) in program.rows.iter().enumerate() {
@@ -190,7 +202,7 @@ fn bus_entries<F>(program: &Program<F>) -> Vec<Vec<Entry>> {
             let mut uses = cells.into_iter();
             let source = match def {
                 // The row-0 tuple is the source; it exists only if used.
-                WireDef::Public(_) | WireDef::Constant(_) => Origin::Row0,
+                WireDef::Public { .. } | WireDef::Constant(_) => Origin::Row0,
                 WireDef::Witness(_) | WireDef::Hint { .. } => match uses.next() {
                     Some(first) => first,
                     None => return entries,
@@ -198,6 +210,16 @@ fn bus_entries<F>(program: &Program<F>) -> Vec<Vec<Entry>> {
             };
             let uses: Vec<Origin> = uses.collect();
             if source == Origin::Row0 && uses.is_empty() {
+                if let WireDef::Public {
+                    index,
+                    transcript_only: false,
+                } = def
+                {
+                    panic!(
+                        "public wire {index} has no use (declare it with \
+                         `public_unconstrained` if only the transcript binds it)"
+                    );
+                }
                 return entries;
             }
             entries.push(Entry {
@@ -215,7 +237,16 @@ fn bus_entries<F>(program: &Program<F>) -> Vec<Vec<Entry>> {
         .collect()
 }
 
+/// Without the test hooks there is no fault to inject.
+#[cfg(not(any(test, feature = "test-config")))]
+fn inject(_: &mut [Vec<Entry>], faults: &[LayoutFault]) {
+    if let Some(&fault) = faults.first() {
+        match fault {}
+    }
+}
+
 /// Applies the injected faults (tests of [`check_bus`] only).
+#[cfg(any(test, feature = "test-config"))]
 fn inject(entries: &mut [Vec<Entry>], faults: &[LayoutFault]) {
     for fault in faults {
         match *fault {
@@ -319,7 +350,7 @@ pub(crate) fn compile<S: AirSuite>(program: Program<S::F>, faults: &[LayoutFault
             match e.origin {
                 Origin::Row0 => {
                     let value = match program.wires[index] {
-                        WireDef::Public(i) => Row0Value::Public(i),
+                        WireDef::Public { index, .. } => Row0Value::Public(index),
                         WireDef::Constant(c) => Row0Value::Constant(c),
                         _ => unreachable!("only public and constant wires have a row-0 tuple"),
                     };

@@ -86,7 +86,7 @@ impl<S: AirSuite> Circuit<S> {
         let mut values: Vec<S::F> = Vec::with_capacity(program.wires.len());
         for def in &program.wires {
             match *def {
-                WireDef::Public(i) => values.push(publics[i]),
+                WireDef::Public { index, .. } => values.push(publics[index]),
                 WireDef::Constant(c) => values.push(c),
                 WireDef::Witness(j) => values.push(witness[j]),
                 // A hint's outputs are consecutive wires: all are pushed with
@@ -111,16 +111,27 @@ impl<S: AirSuite> Circuit<S> {
 
         let height = self.air.height();
         let mut main = RowMajorMatrix::new(vec![S::F::ZERO; height * MAIN.width], MAIN.width);
-        let mut mult = vec![0u64; BYTE_TABLE];
         for (r, gate_row) in program.rows.iter().enumerate() {
             for (k, w) in gate_row.wires.iter().enumerate() {
                 if let Some(w) = w {
                     main.values[r * MAIN.width + MAIN.w.start + k] = values[w.index()];
                 }
             }
+        }
+        let mut trace = Trace { main };
+        self.fill_byte_multiplicities(&mut trace);
+        Ok(trace)
+    }
+
+    /// The byte multiplicities of `trace`: the count of each table entry
+    /// among the byte queries, read from the trace's own query cells. A
+    /// query outside `0..256` has no entry to count it.
+    fn fill_byte_multiplicities(&self, trace: &mut Trace<S::F>) {
+        let width = trace.main.width;
+        let mut mult = vec![0u64; BYTE_TABLE];
+        for (r, gate_row) in self.program.rows.iter().enumerate() {
             if gate_row.range {
-                let v = values[gate_row.wires[0].expect("a range row reads slot 0").index()];
-                // A value outside the table has no entry to count it.
+                let v = trace.main.values[r * width + MAIN.w.start];
                 if let Some(m) = usize::try_from(v.as_canonical_u64())
                     .ok()
                     .and_then(|i| mult.get_mut(i))
@@ -130,9 +141,16 @@ impl<S: AirSuite> Circuit<S> {
             }
         }
         for (r, m) in mult.into_iter().enumerate() {
-            main.values[r * MAIN.width + MAIN.mult] = S::F::from_u64(m);
+            trace.main.values[r * width + MAIN.mult] = S::F::from_u64(m);
         }
-        Ok(Trace { main })
+    }
+
+    /// Recomputes the byte multiplicities of a tampered `trace` from its
+    /// query cells, as a cheating prover would (negative tests only).
+    #[cfg(feature = "test-config")]
+    #[doc(hidden)]
+    pub fn recount_bytes(&self, trace: &mut Trace<S::F>) {
+        self.fill_byte_multiplicities(trace);
     }
 
     /// Checks `trace` against the circuit with `publics`: the wire bus

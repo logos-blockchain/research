@@ -17,13 +17,15 @@ mod prove;
 mod trace;
 
 pub use air::StatementAir;
-pub use builder::{CircuitBuilder, Gate, HintFn, LayoutFault, Wire};
+#[cfg(feature = "test-config")]
+pub use builder::LayoutFault;
+pub use builder::{CircuitBuilder, Gate, HintFn, Wire};
 pub use layout::{CellRole, WireCell};
+pub use prove::{CircuitConfig, Proof, ProveError, VerifyError, suite_config};
 #[cfg(feature = "test-config")]
 pub use prove::{
     GlZkSmokeConfig, KbZkSmokeConfig, TestConfigSuite, ZkSmokeSuite, test_config, zk_smoke_config,
 };
-pub use prove::{Proof, ProveError, VerifyError, suite_config};
 pub use trace::{CheckError, Trace, WitnessError};
 
 use pq_air::AirSuite;
