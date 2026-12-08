@@ -657,6 +657,7 @@ dependencies = [
 name = "pq-circuit"
 version = "0.1.0"
 dependencies = [
+ "num-bigint",
  "p3-air",
  "p3-batch-stark",
  "p3-challenger",

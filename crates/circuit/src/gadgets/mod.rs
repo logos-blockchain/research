@@ -12,6 +12,10 @@
 //! - canonical decomposition (O1): [`canonical_limbs`], [`canonical_digest`].
 //! - comparisons: [`borrow_chain`], [`lt_bit`], [`assert_lt`],
 //!   [`assert_le`]; [`eq_bit`], [`select`].
+//! - multi-limb integers (O3): [`BigLimbs`], [`from_encoding`],
+//!   [`constant_big`], [`mul_add`], the no-wrap rule [`assert_no_wrap`].
+//! - the lottery (§2.4, O3, §4.2): [`threshold`], [`ticket_int`],
+//!   [`wins_bit`], [`assert_below_vrf_order`].
 //! - digests: [`digest_eq_bit`], [`assert_digest_eq`],
 //!   [`digest_is_zero_bit`] (O5); the order of §2.3, per element
 //!   ([`digest_lt_bit`], [`digest_lt_bit_canonical`]) and one-hot
@@ -21,11 +25,17 @@
 //! (`pq_primitives::limb_layout`), the multiplication and canonical limbs
 //! `m` = 16 / 8 bits ([`mul_limb_bits`]; Goldilocks / KoalaBear).
 
+mod bigint;
 mod canonical;
 mod compare;
 mod digest;
 mod limbs;
+mod lottery;
 
+pub use bigint::{
+    BigLimbs, Columns, MulAddWires, NoWrap, assert_no_wrap, check_no_wrap, constant_big,
+    from_encoding, mul_add, mul_add_wires,
+};
 pub use canonical::{CANONICAL_LIMBS, canonical_digest, canonical_limbs};
 pub use compare::{
     ChainWires, assert_le, assert_lt, borrow_chain, borrow_chain_wires, eq_bit, eq_bit_wires,
@@ -36,6 +46,10 @@ pub use digest::{
     digest_eq_bit, digest_is_zero_bit, digest_lt_bit, digest_lt_bit_canonical,
 };
 pub use limbs::{range_limbs, range_signed, split};
+pub use lottery::{
+    ThresholdWires, TicketWires, assert_below_vrf_order, threshold, threshold_wires, ticket_int,
+    ticket_int_wires, wins_bit,
+};
 
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use pq_air::AirSuite;
