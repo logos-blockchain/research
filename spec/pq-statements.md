@@ -259,10 +259,15 @@ Proof-system hashing applies `P` only to inputs built as follows:
   is still `D` lanes, so the generic bounds of §1.2 are unchanged. A sponge
   that starts from the zero capacity or leaves lane `W − 1` free (Plonky3's
   `PaddingFreeSponge` or `DuplexChallenger` as is) is excluded.
-- *2-to-1 compression* (Merkle nodes). The input is `l ‖ r ‖ 1 ‖ 0^{W−2D−1}`: lane
-  `2D` holds the reserved constant `1`, lanes `2D+1..W` are zero, whatever the output
-  map. Plonky3's `TruncatedPermutation` as is (`P(l ‖ r ‖ 0)`, the inputs of J) is
-  excluded. `W − 2D ≥ 4` in every suite, so lane `2D` and lane `W − 1` are distinct.
+- *2-to-1 compression* (Merkle nodes). The input is `x = l ‖ r ‖ 1 ‖ 0^{W−2D−1}`: lane
+  `2D` holds the reserved constant `1`, lanes `2D+1..W` are zero. The output is
+  Jive_2's (§1.4) on this input: output `i < D` is `(x + P(x))[i] + (x + P(x))[D + i]`.
+  It is the statements' compression map, and the collision and preimage bounds of
+  §1.4 hold as stated there, with lanes `2D..W` fixed to `1 ‖ 0^{W−2D−1}` instead of
+  zero (an inverse query lands on this constant suffix with probability
+  `≤ 1/(p^{W−2D} − q)`, as on the zero one). Plonky3's `TruncatedPermutation` as is
+  (`P(l ‖ r ‖ 0)[0..D]`, on the inputs of J, no feed-forward) is excluded.
+  `W − 2D ≥ 4` in every suite, so lane `2D` and lane `W − 1` are distinct.
 
 **Leaf and RNG-hedge sponges** (fixed length `len`, bound by the capacity). Split the
 input into blocks of `R − 1` elements, the last one zero-filled. For each block,
