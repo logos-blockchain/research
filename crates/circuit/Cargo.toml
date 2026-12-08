@@ -38,3 +38,4 @@ test-config = [
 [dev-dependencies]
 # The crate's own tests build it with the test configurations.
 pq-circuit = { path = ".", features = ["test-config"] }
+rand.workspace = true

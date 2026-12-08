@@ -53,7 +53,7 @@ fn generator_runs_on_all_suites() {
             shapes[0].hash_main_columns,
             shapes[0].hash_preprocessed_columns
         ),
-        (52, 35),
+        (52, 36),
         "gl-p2"
     );
     assert_eq!(
@@ -61,7 +61,7 @@ fn generator_runs_on_all_suites() {
             shapes[2].hash_main_columns,
             shapes[2].hash_preprocessed_columns
         ),
-        (81, 64),
+        (81, 65),
         "kb-p2"
     );
 

@@ -2,15 +2,17 @@
 
 use std::collections::HashMap;
 
-use p3_air::{Air, AirBuilder, RowWindow, check_all_constraints};
+use p3_air::{Air, AirBuilder, BaseAir, RowWindow, check_all_constraints};
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use p3_lookup::{Count, InteractionBuilder};
 use p3_matrix::Matrix;
 use p3_matrix::dense::RowMajorMatrix;
-use pq_air::AirSuite;
+use pq_air::{AirSuite, HashCall, PermutationWitness};
+use pq_primitives::Digest;
 
 use crate::Circuit;
-use crate::builder::WireDef;
+use crate::builder::{Program, WireDef};
+use crate::hash::CallKind;
 use crate::layout::{BYTE_BUS, BYTE_TABLE, MAIN, WIRE_BUS};
 
 /// A main trace of a circuit.
@@ -62,13 +64,43 @@ pub enum CheckError {
     Constraint { row: usize },
 }
 
+/// The witness of the hash permutations, as `HashAir` takes it: a test hook
+/// edits it ([`Circuit::trace_with_hash_witness`]).
+type PermWitness<F> = Vec<PermutationWitness<F>>;
+
 impl<S: AirSuite> Circuit<S> {
     /// The main trace for `publics` and `witness`: every wire's value (hints
-    /// evaluated in declaration order), the gate cells, and the byte
-    /// multiplicities. A query outside `0..256` has no table entry to count
-    /// it: the trace is produced and [`Self::check`] reports
-    /// [`CheckError::Byte`].
+    /// and hash calls evaluated in declaration order), the gate cells, the
+    /// hash part (every call's permutations, absorbed cells, digest window
+    /// and Merkle bit), and the byte multiplicities. A query outside
+    /// `0..256` has no table entry to count it: the trace is produced and
+    /// [`Self::check`] reports [`CheckError::Byte`].
     pub fn trace(&self, publics: &[S::F], witness: &[S::F]) -> Result<Trace<S::F>, WitnessError> {
+        self.trace_edited(publics, witness, |_| {})
+    }
+
+    /// [`Self::trace`] with the hash permutations' witness (input and
+    /// absorbed cells of each permutation, in trace order) changed by `edit`
+    /// before the hash part is generated from it, as a cheating prover would
+    /// (negative tests only): every permutation's rows and every call's
+    /// digest window follow the edited witness; nothing else changes.
+    #[cfg(feature = "test-config")]
+    #[doc(hidden)]
+    pub fn trace_with_hash_witness(
+        &self,
+        publics: &[S::F],
+        witness: &[S::F],
+        edit: impl FnOnce(&mut PermWitness<S::F>),
+    ) -> Result<Trace<S::F>, WitnessError> {
+        self.trace_edited(publics, witness, edit)
+    }
+
+    fn trace_edited(
+        &self,
+        publics: &[S::F],
+        witness: &[S::F],
+        edit: impl FnOnce(&mut PermWitness<S::F>),
+    ) -> Result<Trace<S::F>, WitnessError> {
         let program = &self.program;
         if publics.len() != program.n_public {
             return Err(WitnessError::PublicLength {
@@ -84,6 +116,7 @@ impl<S: AirSuite> Circuit<S> {
         }
 
         let mut values: Vec<S::F> = Vec::with_capacity(program.wires.len());
+        let mut calls = CallValues::default();
         for def in &program.wires {
             match *def {
                 WireDef::Public { index, .. } => values.push(publics[index]),
@@ -106,15 +139,40 @@ impl<S: AirSuite> Circuit<S> {
                     }
                     values.extend(outputs);
                 }
+                // A call's inputs are earlier wires: the calls up to it are
+                // evaluated in schedule order.
+                WireDef::Digest { call, elem } => {
+                    calls.eval_until::<S>(program, call, &values);
+                    values.push(calls.digests[call][elem]);
+                }
             }
         }
+        calls.eval_until::<S>(program, program.calls.len().saturating_sub(1), &values);
 
         let height = self.air.height();
-        let mut main = RowMajorMatrix::new(vec![S::F::ZERO; height * MAIN.width], MAIN.width);
+        let width = BaseAir::<S::F>::width(&self.air);
+        let mut main = RowMajorMatrix::new(vec![S::F::ZERO; height * width], width);
         for (r, gate_row) in program.rows.iter().enumerate() {
             for (k, w) in gate_row.wires.iter().enumerate() {
                 if let Some(w) = w {
-                    main.values[r * MAIN.width + MAIN.w.start + k] = values[w.index()];
+                    main.values[r * width + MAIN.w.start + k] = values[w.index()];
+                }
+            }
+        }
+        if let (Some(hash), Some(cols)) = (&self.hash, self.air.hash_cols()) {
+            let mut perms = hash.witness(&calls.calls);
+            edit(&mut perms);
+            let part = hash.trace_from_witness(&perms);
+            let hw = part.width;
+            for (r, row) in part.values.chunks_exact(hw).enumerate() {
+                main.values[r * width + cols.main.start..r * width + cols.main.end]
+                    .copy_from_slice(row);
+            }
+            for (call, rec) in program.calls.iter().enumerate() {
+                if let CallKind::MerkleLevel { bit, .. } = &rec.kind {
+                    for r in self.hash_call_rows(call) {
+                        main.values[r * width + cols.bit] = values[bit.index()];
+                    }
                 }
             }
         }
@@ -161,7 +219,7 @@ impl<S: AirSuite> Circuit<S> {
     pub fn check(&self, trace: &Trace<S::F>, publics: &[S::F]) -> Result<(), CheckError> {
         let main = &trace.main;
         if publics.len() != self.program.n_public
-            || main.width() != MAIN.width
+            || main.width() != BaseAir::<S::F>::width(&self.air)
             || main.height() != self.air.height()
         {
             return Err(CheckError::Shape);
@@ -297,4 +355,57 @@ impl<F: Field> InteractionBuilder for BalanceBuilder<'_, F> {
             "unexpected local interaction"
         );
     }
+}
+
+/// The hash calls evaluated so far, in schedule order: each call with its
+/// input values (as `HashAir` takes them) and its digest.
+struct CallValues<F> {
+    calls: Vec<HashCall<F>>,
+    digests: Vec<Vec<F>>,
+}
+
+impl<F> Default for CallValues<F> {
+    fn default() -> Self {
+        Self {
+            calls: Vec::new(),
+            digests: Vec::new(),
+        }
+    }
+}
+
+impl<F: Copy + PartialEq + PrimeCharacteristicRing> CallValues<F> {
+    /// Evaluates the calls up to `last` (included) not evaluated yet, from
+    /// the wire values known so far. A Merkle level compresses the previous
+    /// call's digest with its sibling, on the right for bit `1` and on the
+    /// left otherwise (`bit ∉ {0, 1}` is rejected by the AIR, not here).
+    fn eval_until<S: AirSuite<F = F>>(&mut self, program: &Program<F>, last: usize, values: &[F]) {
+        let get = |ws: &[crate::Wire]| -> Vec<F> { ws.iter().map(|w| values[w.index()]).collect() };
+        while self.calls.len() <= last && self.calls.len() < program.calls.len() {
+            let c = self.calls.len();
+            let (call, digest) = match &program.calls[c].kind {
+                CallKind::Sponge { dst, input } => {
+                    let input = get(input);
+                    let digest = S::hash(*dst, &input).0;
+                    (HashCall::Sponge { dst: *dst, input }, digest)
+                }
+                CallKind::Compress { left, right } => jive::<S>(get(left), get(right)),
+                CallKind::MerkleLevel { sibling, bit } => {
+                    let acc = self.digests[c - 1].clone();
+                    if values[bit.index()] == F::ONE {
+                        jive::<S>(get(sibling), acc)
+                    } else {
+                        jive::<S>(acc, get(sibling))
+                    }
+                }
+            };
+            self.calls.push(call);
+            self.digests.push(digest);
+        }
+    }
+}
+
+/// `compress(left, right)` as a call and its digest.
+fn jive<S: AirSuite>(left: Vec<S::F>, right: Vec<S::F>) -> (HashCall<S::F>, Vec<S::F>) {
+    let digest = S::compress(&Digest(left.clone()), &Digest(right.clone())).0;
+    (HashCall::Jive { left, right }, digest)
 }

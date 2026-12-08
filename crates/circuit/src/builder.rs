@@ -17,7 +17,9 @@
 //!   [`Circuit::trace`], in declaration order;
 //! - **hint output** ([`CircuitBuilder::hint`]): computed by the prover from
 //!   earlier wires. A hint constrains nothing: its outputs are free until a
-//!   gate binds them.
+//!   gate binds them;
+//! - **digest element** ([`CircuitBuilder::hash`], `compress`,
+//!   `merkle_root`): element `e` of a hash call's digest (hash module).
 //!
 //! # Gates
 //!
@@ -44,6 +46,7 @@ use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use pq_air::AirSuite;
 
 use crate::Circuit;
+use crate::hash::HashCallRec;
 use crate::layout;
 
 /// One field element of a circuit; see the module documentation for the ways
@@ -96,6 +99,8 @@ pub(crate) enum WireDef<F> {
     Witness(usize),
     /// Output `out` of hint `hint`.
     Hint { hint: usize, out: usize },
+    /// Element `elem` of hash call `call`'s digest.
+    Digest { call: usize, elem: usize },
 }
 
 /// A recorded hint: its inputs and its first output wire (the outputs are
@@ -122,6 +127,8 @@ pub(crate) struct Program<F> {
     pub(crate) wires: Vec<WireDef<F>>,
     pub(crate) hints: Vec<Hint<F>>,
     pub(crate) rows: Vec<GateRow<F>>,
+    /// The hash calls, in schedule order.
+    pub(crate) calls: Vec<HashCallRec>,
     pub(crate) n_public: usize,
     pub(crate) n_witness: usize,
 }
@@ -141,7 +148,7 @@ pub enum LayoutFault {
 
 /// Records a circuit over the field of suite `S`; [`Self::build`] compiles it.
 pub struct CircuitBuilder<S: AirSuite> {
-    program: Program<S::F>,
+    pub(crate) program: Program<S::F>,
     /// Constant wires by canonical value.
     constants: BTreeMap<u64, Wire>,
     #[cfg(any(test, feature = "test-config"))]
@@ -163,6 +170,7 @@ impl<S: AirSuite> CircuitBuilder<S> {
                 wires: Vec::new(),
                 hints: Vec::new(),
                 rows: Vec::new(),
+                calls: Vec::new(),
                 n_public: 0,
                 n_witness: 0,
             },
@@ -173,7 +181,7 @@ impl<S: AirSuite> CircuitBuilder<S> {
         }
     }
 
-    fn new_wire(&mut self, def: WireDef<S::F>) -> Wire {
+    pub(crate) fn new_wire(&mut self, def: WireDef<S::F>) -> Wire {
         let index = u32::try_from(self.program.wires.len()).expect("fewer than 2^32 wires");
         // Bus ids are `index + 1` (layout); they must stay below `u32::MAX`.
         assert!(index < u32::MAX - 1, "too many wires");
@@ -181,7 +189,7 @@ impl<S: AirSuite> CircuitBuilder<S> {
         Wire(index)
     }
 
-    fn assert_wire(&self, w: Wire) {
+    pub(crate) fn assert_wire(&self, w: Wire) {
         assert!(
             w.index() < self.program.wires.len(),
             "{w:?} is not a wire of this circuit"

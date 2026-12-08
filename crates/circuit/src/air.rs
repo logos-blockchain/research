@@ -5,6 +5,19 @@
 //! # Constraints, per row
 //!
 //! - Gate: `q_m·w0·w1 + Σ_k q_k·w_k + q_c = 0` (degree 3).
+//! - Hash part (circuits with hash calls), with `a`, `h`, `bit` the absorbed,
+//!   digest and bit cells, primes the next row's:
+//!   - the `HashAir` constraints on its columns (`HashAir::eval_rows`,
+//!     degree 3);
+//!   - `jive_row · bit · (1 − bit) = 0` (degree 3): a Merkle bit is boolean;
+//!   - `Hold · (bit' − bit) = 0` (degree 2): the bit is held across its
+//!     permutation, like the absorbed cells (`HashAir`'s `Hold`);
+//!   - for `e < D`, `link · (1 − bit') · (a'_e − h_e) = 0` and
+//!     `link · bit' · (a'_{D+e} − h_e) = 0` (degree 3): on the digest row of
+//!     a call followed by a Merkle level, the level's accumulator half
+//!     (`l` for bit 0, `r` for bit 1) is this digest. The other half is the
+//!     sibling, a free witness. With `bit ∉ {0, 1}` both halves could be the
+//!     digest: the boolean constraint excludes it.
 //!
 //! # Interactions, per row (Plonky3 global interactions inside the one AIR)
 //!
@@ -15,7 +28,11 @@
 //!    `first · n`. Its fields are constants and public values, of symbolic
 //!    degree 0, so the tuple adds nothing to a column's denominator degree.
 //! 2. bus `"wire"`: `(id_k, w_k)` with count `cnt_k`, `k = 0..4`.
-//! 3. bus `"byte"`: `(w0)` with count `q_rng`; `(table)` with count `−mult`.
+//! 3. bus `"wire"` (hash part): the input port `(pin_id, Σ_l pin_sel_l · a_l
+//!    + pin_sel_W · bit)` with count `pin_cnt`, then the output port
+//!    `(pout_id, Σ_e pout_sel_e · h_e)` with count `pout_cnt`. Their values
+//!    have degree 2: each sits alone in its fraction column (`1 + 2`).
+//! 4. bus `"byte"`: `(w0)` with count `q_rng`; `(table)` with count `−mult`.
 //!
 //! Every count is a preprocessed column or `first` times a constant, never a
 //! row selector (Plonky3 reads `is_first_row` differently in the prover's
@@ -23,21 +40,38 @@
 //! count is its maximum over the rows (from the layout), `1` for `q_rng`, and
 //! `0` for the table side (Plonky3's `Count::provided`).
 //!
-//! No constraint reads the next row: both opening lists for the next row are
-//! empty.
+//! Next-row reads: the hash part's constraints read the next row of the
+//! `HashAir` state, absorbed and digest columns (`HashAir::next_row_columns`)
+//! and of `bit`; `main_next_row_columns` lists exactly these (none without a
+//! hash part). No constraint reads the next preprocessed row. Every
+//! next-row selector (`Absorb`, `Hold`, `DigestWindow`, `link`) is `0` on
+//! the trace's last row (layout: the last call's digest row ends the hash
+//! rows, and no Merkle level follows it).
 
 use std::marker::PhantomData;
 use std::sync::Arc;
 
 use p3_air::symbolic::AirLayout;
-use p3_air::{Air, BaseAir, WindowAccess};
+use p3_air::{Air, AirBuilder, BaseAir, WindowAccess};
 use p3_batch_stark::symbolic::{get_log_num_quotient_chunks, get_max_constraint_degree};
 use p3_field::PrimeCharacteristicRing;
-use p3_lookup::{Count, InteractionBuilder, LogUpGadget, Lookups};
+use p3_lookup::{
+    Count, InteractionBuilder, InteractionSymbolicBuilder, LogUpGadget, LookupProtocol, Lookups,
+};
 use p3_matrix::dense::RowMajorMatrix;
-use pq_air::AirSuite;
+use p3_uni_stark::AirConstraints;
+use pq_air::{AirSuite, HashAir, ModeSelector};
 
-use crate::layout::{BYTE_BUS, MAIN, PREP, Row0Tuple, Row0Value, WIRE_BUS};
+use crate::layout::{BYTE_BUS, HashCols, MAIN, PREP, Row0Tuple, Row0Value, WIRE_BUS};
+
+/// The hash part of a statement AIR: its columns and the declared per-row
+/// bounds of its port counts.
+#[derive(Clone, Debug)]
+pub(crate) struct HashPart {
+    pub(crate) cols: HashCols,
+    pub(crate) pin_weight: u32,
+    pub(crate) pout_weight: u32,
+}
 
 /// The AIR of one circuit of suite `S`. Built by
 /// [`CircuitBuilder::build`](crate::CircuitBuilder::build); everything in it
@@ -48,6 +82,7 @@ pub struct StatementAir<S: AirSuite> {
     n_public: usize,
     row0: Vec<Row0Tuple<S::F>>,
     weights: [u32; 4],
+    hash: Option<HashPart>,
     prep: Arc<RowMajorMatrix<S::F>>,
     _suite: PhantomData<S>,
 }
@@ -59,6 +94,7 @@ impl<S: AirSuite> Clone for StatementAir<S> {
             n_public: self.n_public,
             row0: self.row0.clone(),
             weights: self.weights,
+            hash: self.hash.clone(),
             prep: Arc::clone(&self.prep),
             _suite: PhantomData,
         }
@@ -71,6 +107,7 @@ impl<S: AirSuite> StatementAir<S> {
         n_public: usize,
         row0: Vec<Row0Tuple<S::F>>,
         weights: [u32; 4],
+        hash: Option<HashPart>,
         prep: Arc<RowMajorMatrix<S::F>>,
     ) -> Self {
         Self {
@@ -78,6 +115,7 @@ impl<S: AirSuite> StatementAir<S> {
             n_public,
             row0,
             weights,
+            hash,
             prep,
             _suite: PhantomData,
         }
@@ -88,13 +126,22 @@ impl<S: AirSuite> StatementAir<S> {
         self.height
     }
 
+    /// The hash part's columns, if the circuit has hash calls.
+    pub(crate) fn hash_cols(&self) -> Option<&HashCols> {
+        self.hash.as_ref().map(|h| &h.cols)
+    }
+
     /// The sum of the declared per-row count bounds: Plonky3's LogUp weight
     /// (`Σ weight · height < p` must hold).
     pub(crate) fn total_count_weight(&self) -> u64 {
         let row0: u64 = self.row0.iter().map(|t| u64::from(t.n)).sum();
         let cells: u64 = self.weights.iter().map(|&w| u64::from(w)).sum();
+        let ports = self
+            .hash
+            .as_ref()
+            .map_or(0, |h| u64::from(h.pin_weight) + u64::from(h.pout_weight));
         // The byte query: `q_rng ≤ 1`; the table side declares 0.
-        row0 + cells + 1
+        row0 + cells + ports + 1
     }
 
     /// The lookups as Plonky3 packs them for a non-ZK configuration: the
@@ -118,6 +165,29 @@ impl<S: AirSuite> StatementAir<S> {
         })
     }
 
+    /// Plonky3's check that every next-row column a constraint reads (the
+    /// packed LogUp columns included) is declared in
+    /// `main_next_row_columns` / `preprocessed_next_row_columns`, as its
+    /// prover and verifier run it: an undeclared read is `Err` naming the
+    /// column.
+    pub(crate) fn check_next_row_reads(&self) -> Result<(), String> {
+        let packed = self.packed_lookups();
+        let gadget = LogUpGadget::new();
+        let layout = AirLayout::from_air(self);
+        let num_lookups = packed.len();
+        let layout = AirLayout {
+            permutation_width: if num_lookups == 0 { 0 } else { num_lookups + 1 },
+            num_permutation_challenges: num_lookups * gadget.num_challenges(),
+            num_permutation_values: usize::from(num_lookups > 0),
+            ..layout
+        };
+        let mut builder = InteractionSymbolicBuilder::<S::F, S::F>::new(layout);
+        gadget.eval_air_and_lookups(self, &mut builder, &packed);
+        AirConstraints::new(self, builder.finish())
+            .check_next_row_reads()
+            .map_err(|e| format!("{e:?}"))
+    }
+
     /// The largest constraint degree, the packed LogUp columns included
     /// (non-ZK configuration).
     pub(crate) fn max_constraint_degree(&self) -> usize {
@@ -134,7 +204,7 @@ impl<S: AirSuite> StatementAir<S> {
 
 impl<S: AirSuite> BaseAir<S::F> for StatementAir<S> {
     fn width(&self) -> usize {
-        MAIN.width
+        self.hash.as_ref().map_or(MAIN.width, |h| h.cols.main_width)
     }
 
     fn preprocessed_trace(&self) -> Option<RowMajorMatrix<S::F>> {
@@ -142,11 +212,20 @@ impl<S: AirSuite> BaseAir<S::F> for StatementAir<S> {
     }
 
     fn preprocessed_width(&self) -> usize {
-        PREP.width
+        self.hash.as_ref().map_or(PREP.width, |h| h.cols.prep_width)
     }
 
+    /// The hash part's next-row reads: the `HashAir` state, absorbed and
+    /// digest columns and `bit` (module documentation).
     fn main_next_row_columns(&self) -> Vec<usize> {
-        Vec::new()
+        match &self.hash {
+            None => Vec::new(),
+            Some(h) => HashAir::<S>::next_row_columns()
+                .into_iter()
+                .map(|c| h.cols.main.start + c)
+                .chain([h.cols.bit])
+                .collect(),
+        }
     }
 
     fn preprocessed_next_row_columns(&self) -> Vec<usize> {
@@ -189,9 +268,73 @@ impl<S: AirSuite, AB: InteractionBuilder<F = S::F>> Air<AB> for StatementAir<S> 
             let count: AB::Expr = p[PREP.cnt.start + k].into();
             builder.push_interaction(WIRE_BUS, [id, w(k)], Count::bounded(count, self.weights[k]));
         }
+        if let Some(hash) = &self.hash {
+            self.eval_hash(builder, hash);
+        }
         // Byte bus.
         builder.push_interaction(BYTE_BUS, [w(0)], Count::bounded(p[PREP.q_rng].into(), 1));
         let mult: AB::Expr = local[MAIN.mult].into();
         builder.push_interaction(BYTE_BUS, [p[PREP.table].into()], Count::provided(-mult));
+    }
+}
+
+impl<S: AirSuite> StatementAir<S> {
+    /// The hash part's constraints and ports (module documentation).
+    fn eval_hash<AB: InteractionBuilder<F = S::F>>(&self, builder: &mut AB, hash: &HashPart) {
+        let d = S::DIGEST_LEN;
+        let cols = &hash.cols;
+        let main = builder.main();
+        let (local, next) = (main.current_slice(), main.next_slice());
+        let prep = builder.preprocessed().clone();
+        let p = prep.current_slice();
+        let (hl, hn) = (&local[cols.main.clone()], &next[cols.main.clone()]);
+        let hp = &p[cols.prep.clone()];
+        HashAir::<S>::eval_rows(builder, hl, hn, hp);
+
+        let a_cols = HashAir::<S>::absorbed_columns();
+        let (a, a_next) = (&hl[a_cols.clone()], &hn[a_cols]);
+        let h = &hl[HashAir::<S>::digest_columns()];
+        let (bit, bit_next): (AB::Expr, AB::Expr) = (local[cols.bit].into(), next[cols.bit].into());
+        let pre = |c: usize| -> AB::Expr { p[c].into() };
+        let hold: AB::Expr = hp[HashAir::<S>::selector_column(ModeSelector::Hold)].into();
+
+        // The bit: boolean on Jive rows, held across the permutation.
+        builder.assert_zero(pre(cols.jive_row) * bit.clone() * (AB::Expr::ONE - bit.clone()));
+        builder.when(hold).assert_eq(bit_next.clone(), bit.clone());
+
+        // Link: the next level's accumulator half is this digest.
+        let link = pre(cols.link);
+        for e in 0..d {
+            let left = link.clone() * (AB::Expr::ONE - bit_next.clone());
+            builder.assert_zero(left * (a_next[e].into() - h[e].into()));
+            let right = link.clone() * bit_next.clone();
+            builder.assert_zero(right * (a_next[d + e].into() - h[e].into()));
+        }
+
+        // The input port: lane l of a, or the bit.
+        let pin = a
+            .iter()
+            .chain([&local[cols.bit]])
+            .zip(cols.pin_sel.clone())
+            .fold(AB::Expr::ZERO, |acc, (&cell, sel)| {
+                acc + pre(sel) * cell.into()
+            });
+        builder.push_interaction(
+            WIRE_BUS,
+            [pre(cols.pin_id), pin],
+            Count::bounded(pre(cols.pin_cnt), hash.pin_weight),
+        );
+        // The output port: digest element e.
+        let pout = h
+            .iter()
+            .zip(cols.pout_sel.clone())
+            .fold(AB::Expr::ZERO, |acc, (&cell, sel)| {
+                acc + pre(sel) * cell.into()
+            });
+        builder.push_interaction(
+            WIRE_BUS,
+            [pre(cols.pout_id), pout],
+            Count::bounded(pre(cols.pout_cnt), hash.pout_weight),
+        );
     }
 }

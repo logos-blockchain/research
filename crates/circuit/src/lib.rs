@@ -1,17 +1,20 @@
 //! The circuit builder of the PQ Logos statements: a statement is written
-//! against wires, gates, hints and byte range checks ([`CircuitBuilder`]),
-//! compiled into **one AIR** ([`StatementAir`]) and proven by Plonky3's batch
-//! STARK as a single instance ([`Circuit::prove`]).
+//! against wires, gates, hints, byte range checks and hash calls
+//! ([`CircuitBuilder`]), compiled into **one AIR** ([`StatementAir`]) and
+//! proven by Plonky3's batch STARK as a single instance ([`Circuit::prove`]).
 //!
-//! Each row carries parallel parts — a 4-wire arithmetic gate and a byte
-//! range check (and, from plan 2b Task 2, the hash AIR) — and values move
-//! between cells on one LogUp bus `"wire"` with preprocessed ids and counts;
-//! public values and constants enter it as row-0 tuples. The layout is
-//! described in the `layout` module, the constraints and interactions in the
-//! `air` module. Normative description: `spec/pq-statements.md` §2.6.
+//! Each row carries parallel parts — a 4-wire arithmetic gate, a byte range
+//! check and the plan 2a hash AIR (`pq_air::HashAir`) with input and output
+//! ports — and values move between cells on one LogUp bus `"wire"` with
+//! preprocessed ids and counts; public values and constants enter it as
+//! row-0 tuples. Merkle levels are chained by adjacency (`Link`), not by the
+//! bus. The layout is described in the `layout` module, the constraints and
+//! interactions in the `air` module, the hash calls in the `hash` module.
+//! Normative description: `spec/pq-statements.md` §2.6.
 
 mod air;
 mod builder;
+mod hash;
 mod layout;
 mod prove;
 mod trace;
@@ -20,6 +23,7 @@ pub use air::StatementAir;
 #[cfg(feature = "test-config")]
 pub use builder::LayoutFault;
 pub use builder::{CircuitBuilder, Gate, HintFn, Wire};
+pub use hash::{HashOut, LaneBinding};
 pub use layout::{CellRole, WireCell};
 pub use prove::{CircuitConfig, Proof, ProveError, VerifyError, suite_config};
 #[cfg(feature = "test-config")]
@@ -28,7 +32,9 @@ pub use prove::{
 };
 pub use trace::{CheckError, Trace, WitnessError};
 
-use pq_air::AirSuite;
+use std::ops::Range;
+
+use pq_air::{AirSuite, HashAir, HashCallShape, PermutationAir};
 
 use crate::builder::Program;
 
@@ -51,14 +57,35 @@ pub struct Shape {
     pub used_gate_rows: usize,
 }
 
+/// The hash part's columns of a circuit, absolute (negative tests).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HashColumns {
+    /// Main: the absorbed cells `a`, lane by lane.
+    pub absorbed: Range<usize>,
+    /// Main: the digest cells `h`.
+    pub digest: Range<usize>,
+    /// Main: the Merkle bit.
+    pub bit: usize,
+    /// Preprocessed: the `HashAir` columns (`HashAir::selector_column` and
+    /// the other accessors are relative to their start).
+    pub prep: Range<usize>,
+    /// Preprocessed: `link`.
+    pub link: usize,
+}
+
 /// A compiled circuit of suite `S`: its AIR, and the program its traces are
 /// generated from.
 pub struct Circuit<S: AirSuite> {
     pub(crate) air: StatementAir<S>,
+    /// The hash calls' AIR (their schedule), if any.
+    pub(crate) hash: Option<HashAir<S>>,
     pub(crate) program: Program<S::F>,
     /// The main-trace cells of each wire, in declaration order.
     pub(crate) cells: Vec<Vec<WireCell>>,
+    /// The binding of every data lane of every call.
+    pub(crate) lanes: Vec<Vec<LaneBinding>>,
     pub(crate) gate_rows: usize,
+    pub(crate) hash_rows: usize,
 }
 
 impl<S: AirSuite> Circuit<S> {
@@ -67,7 +94,8 @@ impl<S: AirSuite> Circuit<S> {
         &self.air
     }
 
-    /// The trace height: the next power of two of `max(gate rows, 256)`.
+    /// The trace height: the next power of two of `max(gate rows, hash
+    /// rows, 256)`.
     pub fn height(&self) -> usize {
         self.air.height()
     }
@@ -95,7 +123,7 @@ impl<S: AirSuite> Circuit<S> {
                 lookups.len() + 1
             },
             rows: self.height(),
-            used_hash_rows: 0,
+            used_hash_rows: self.hash_rows,
             used_gate_rows: self.gate_rows,
         }
     }
@@ -106,10 +134,59 @@ impl<S: AirSuite> Circuit<S> {
         self.air.max_constraint_degree()
     }
 
+    /// Plonky3's check, as its prover and verifier run it, that the AIR
+    /// declares every next-row column its constraints read (the hash part's
+    /// `Absorb`, `Hold`, `DigestWindow` and Link constraints): `Err` names an
+    /// undeclared column, which the prover would refuse.
+    pub fn check_next_row_reads(&self) -> Result<(), String> {
+        self.air.check_next_row_reads()
+    }
+
     /// The main-trace cells holding `wire`, with their bus roles (negative
-    /// tests). Empty for a wire in no gate (a public or constant wire's
-    /// source is its row-0 tuple, not a cell).
+    /// tests): gate cells, input-port lanes and output-port digest cells.
+    /// Empty for a wire in no cell (a public or constant wire's source is its
+    /// row-0 tuple, not a cell).
     pub fn wire_cells(&self, wire: Wire) -> Vec<WireCell> {
         self.cells[wire.index()].clone()
+    }
+
+    /// The hash calls' shapes, in schedule order (empty without hash calls).
+    pub fn hash_schedule(&self) -> &[HashCallShape] {
+        self.hash.as_ref().map_or(&[], |h| &h.schedule)
+    }
+
+    /// The trace rows of hash call `call`: from row 0 of its first
+    /// permutation to its digest row (the last).
+    ///
+    /// # Panics
+    ///
+    /// Without hash calls, or for a call index out of the schedule.
+    pub fn hash_call_rows(&self, call: usize) -> Range<usize> {
+        let hash = self.hash.as_ref().expect("a circuit with hash calls");
+        let rpp = PermutationAir::<S>::rows_per_permutation();
+        hash.first_permutation(call) * rpp..hash.digest_row(call) + 1
+    }
+
+    /// The binding of data lane `lane` of hash call `call` (`hash` module
+    /// documentation): a sponge's input `lane`, or lane `lane` of a Jive
+    /// input `l ‖ r`. For a Merkle level, lanes `0..D` are `Link` and lanes
+    /// `D..2D` the sibling's `Witness` as laid out for bit `0`; for bit `1`
+    /// the halves swap, the Link constraints selecting by the bit. `None`
+    /// for a lane that is not a data lane of the call.
+    pub fn lane_binding(&self, call: usize, lane: usize) -> Option<LaneBinding> {
+        self.lanes.get(call)?.get(lane).copied()
+    }
+
+    /// The hash part's columns, if the circuit has hash calls.
+    pub fn hash_columns(&self) -> Option<HashColumns> {
+        let cols = self.air.hash_cols()?;
+        let offset = |r: Range<usize>| cols.main.start + r.start..cols.main.start + r.end;
+        Some(HashColumns {
+            absorbed: offset(HashAir::<S>::absorbed_columns()),
+            digest: offset(HashAir::<S>::digest_columns()),
+            bit: cols.bit,
+            prep: cols.prep.clone(),
+            link: cols.link,
+        })
     }
 }

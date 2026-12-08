@@ -404,7 +404,7 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
          - AIR: `PermutationAir`, independent permutations, one row per round \
          (RPO: per half-round), selectors and round constants preprocessed. \
          The sponge / Jive AIR (`HashAir`) adds `W + D` main columns and \
-         `W + D + 5` preprocessed ones (shape below); it is not measured here.\n\
+         `W + D + 6` preprocessed ones (shape below); it is not measured here.\n\
          \n\
          ## Measurement\n\
          \n\
@@ -454,9 +454,12 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
     }
     out += "\n## Sponge / Jive AIR shape per suite\n\n\
             `HashAir`: the permutation AIR's columns, then the absorbed cells \
-            (`W`) and the digest (`D`); preprocessed, the permutation's, then \
-            the mask (`W`), the initial capacity (`D`) and five mode selectors. \
-            Same rows per permutation as above.\n\n\
+            (`W`, held on every row of a permutation) and the digest (`D`, \
+            held on the `D` rows ending at a call's output row); \
+            preprocessed, the permutation's, then the mask (`W`), the initial \
+            capacity (`D`) and six mode selectors (`First`, `Absorb`, `Hold`, \
+            `SpongeDigest`, `JiveDigest`, `DigestWindow`). Same rows per \
+            permutation as above.\n\n\
             | suite | main columns | preprocessed columns | max constraint degree |\n\
             |---|---:|---:|---:|\n";
     for s in shapes {

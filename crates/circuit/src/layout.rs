@@ -1,21 +1,24 @@
-//! The layout compiler: assigns every gate to a row, every wire cell to the
-//! wire bus with an id and a count, fills the preprocessed trace, and checks
-//! the bus (Review Focus 1).
+//! The layout compiler: assigns every gate to a row and every hash call to
+//! its permutation rows, every wire cell to the wire bus with an id and a
+//! count, fills the preprocessed trace, and checks the bus (Review Focus 1).
 //!
 //! # Rows and parts
 //!
-//! Every row carries the same parts side by side: the **gate part** and the
-//! **byte part** (this module), and from plan 2b Task 2 on, the hash part.
-//! The parts run in parallel from row 0; the height is the next power of two
-//! of `max(gate rows, 256)` (the byte table needs 256 rows). Each part owns a
-//! contiguous range of main and of preprocessed columns, listed in
-//! [`MainCols`] and [`PrepCols`]; a new part appends its own range.
+//! Every row carries the same parts side by side: the **gate part**, the
+//! **byte part** and, in a circuit with hash calls, the **hash part**. The
+//! parts run in parallel from row 0; the height is the next power of two of
+//! `max(gate rows, hash rows, 256)` (the byte table needs 256 rows; the hash
+//! rows are the calls' permutations, `PermutationAir::rows_per_permutation()`
+//! rows each). Each part owns a contiguous range of main and of preprocessed
+//! columns: [`MAIN`] and [`PREP`] for the gate and byte parts, [`HashCols`]
+//! after them for the hash part.
 //!
 //! | part | main | preprocessed |
 //! |------|------|--------------|
 //! | gate | `w0..w3` | `q_m, q_0..q_3, q_c`, `id_0..id_3`, `cnt_0..cnt_3` |
 //! | byte | `mult` | `table`, `q_rng` |
 //! | (all) | | `first` |
+//! | hash | `HashAir` main (state, S-box cells, absorbed `a`, digest `h`), `bit` | `HashAir` preprocessed (round constants and selectors, mask, IV, mode selectors), `pin_sel_0..pin_sel_W`, `pin_id`, `pin_cnt`, `pout_sel_0..pout_sel_{D−1}`, `pout_id`, `pout_cnt`, `link`, `jive_row` |
 //!
 //! Padding rows: every main and preprocessed cell zero (but `table` on rows
 //! `0..256`).
@@ -29,13 +32,30 @@
 //!
 //! - The source of a public wire is the row-0 tuple `(id, pv_i)` with count
 //!   `first · n` (`pv_i` the proof's `i`-th public value), of a constant wire
-//!   the row-0 tuple `(id, c)`; every gate cell of these wires is a use.
-//! - The source of any other wire (witness, hint output) is its first gate
-//!   cell; its other gate cells are uses. A wire with a single cell is
-//!   *local*: count `0`, not on the bus.
+//!   the row-0 tuple `(id, c)`; every cell of these wires is a use.
+//! - The source of a digest wire is its output port (below); every cell of
+//!   it is a use. A digest element with no use has no port.
+//! - The source of any other wire (witness, hint output) is its first cell
+//!   (gate cells first, then input ports in call order); its other cells are
+//!   uses. A wire with a single cell is *local*: count `0`, not on the bus —
+//!   a gate cell, or a hash data lane laid out as the wire (no port).
 //!
 //! In a gate cell the tuple is `(id_k, w_k)` with count `cnt_k`, all
 //! preprocessed. An unbound slot and a local cell have `id_k = cnt_k = 0`.
+//!
+//! # Hash ports
+//!
+//! Each row of the hash part has one input port and one output port, both
+//! on the wire bus, with one-hot preprocessed selectors:
+//!
+//! - input: `(pin_id, Σ_l pin_sel_l · a_l + pin_sel_W · bit)` with count
+//!   `pin_cnt`: row `r` of a permutation exposes its input lane `r` (sponge:
+//!   rate lane `D + r`; Jive: lane `r`), a Merkle level its `bit` on row 0;
+//! - output: `(pout_id, Σ_e pout_sel_e · h_e)` with count `pout_cnt`: the
+//!   `e`-th row of a call's digest window exposes digest element `e`.
+//!
+//! The port values have degree 2 (selector times cell): each tuple sits
+//! alone in its LogUp fraction column (degree 3).
 //!
 //! # The byte bus
 //!
@@ -46,15 +66,16 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use p3_field::{PrimeCharacteristicRing, PrimeField64};
+use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use p3_matrix::dense::RowMajorMatrix;
-use pq_air::AirSuite;
+use pq_air::{AirSuite, HashAir, HashCallShape, PermutationAir};
 
 use crate::Circuit;
-use crate::air::StatementAir;
+use crate::air::{HashPart, StatementAir};
 #[cfg(any(test, feature = "test-config"))]
 pub(crate) use crate::builder::LayoutFault;
 use crate::builder::{Program, WireDef};
+use crate::hash::{CallKind, LaneBinding};
 
 /// Without the test hooks there is no fault to inject.
 #[cfg(not(any(test, feature = "test-config")))]
@@ -68,18 +89,18 @@ pub(crate) const BYTE_BUS: &str = "byte";
 /// The byte table's size: its entries are `0..256`.
 pub(crate) const BYTE_TABLE: usize = 256;
 
-/// Main columns of a row.
+/// Main columns of the gate and byte parts.
 #[derive(Clone, Debug)]
 pub(crate) struct MainCols {
     /// Gate part: `w0..w3`.
     pub(crate) w: Range<usize>,
     /// Byte part: the multiplicity of the table entry on this row.
     pub(crate) mult: usize,
-    /// Total width.
+    /// Width of the gate and byte parts.
     pub(crate) width: usize,
 }
 
-/// Preprocessed columns of a row.
+/// Preprocessed columns of the gate and byte parts.
 #[derive(Clone, Debug)]
 pub(crate) struct PrepCols {
     /// Gate part: `q_m`.
@@ -98,18 +119,18 @@ pub(crate) struct PrepCols {
     pub(crate) table: usize,
     /// Byte part: the byte query on `w0` is on.
     pub(crate) q_rng: usize,
-    /// Total width.
+    /// Width of the gate and byte parts.
     pub(crate) width: usize,
 }
 
-/// The column map of every row.
+/// The main column map of the gate and byte parts.
 pub(crate) const MAIN: MainCols = MainCols {
     w: 0..4,
     mult: 4,
     width: 5,
 };
 
-/// The preprocessed column map of every row.
+/// The preprocessed column map of the gate and byte parts.
 pub(crate) const PREP: PrepCols = PrepCols {
     q_m: 0,
     q: 1..5,
@@ -121,6 +142,68 @@ pub(crate) const PREP: PrepCols = PrepCols {
     q_rng: 16,
     width: 17,
 };
+
+/// The columns of the hash part (absolute indices), after the gate and byte
+/// parts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HashCols {
+    /// Main: the `HashAir` columns.
+    pub(crate) main: Range<usize>,
+    /// Main: the Merkle path bit, held across a Jive permutation.
+    pub(crate) bit: usize,
+    /// Preprocessed: the `HashAir` columns.
+    pub(crate) prep: Range<usize>,
+    /// Preprocessed: the input-port selectors, lanes `0..W` then `bit`.
+    pub(crate) pin_sel: Range<usize>,
+    /// Preprocessed: the input port's bus id.
+    pub(crate) pin_id: usize,
+    /// Preprocessed: the input port's bus count.
+    pub(crate) pin_cnt: usize,
+    /// Preprocessed: the output-port selectors, digest elements `0..D`.
+    pub(crate) pout_sel: Range<usize>,
+    /// Preprocessed: the output port's bus id.
+    pub(crate) pout_id: usize,
+    /// Preprocessed: the output port's bus count.
+    pub(crate) pout_cnt: usize,
+    /// Preprocessed: the digest row of a call whose next call is a Merkle
+    /// level it is the accumulator of.
+    pub(crate) link: usize,
+    /// Preprocessed: every row of a Jive permutation.
+    pub(crate) jive_row: usize,
+    /// Total main width.
+    pub(crate) main_width: usize,
+    /// Total preprocessed width.
+    pub(crate) prep_width: usize,
+}
+
+impl HashCols {
+    /// The hash part's columns for suite `S`.
+    pub(crate) fn of<S: AirSuite>() -> Self {
+        let main = MAIN.width..MAIN.width + HashAir::<S>::main_width();
+        let bit = main.end;
+        let prep = PREP.width..PREP.width + HashAir::<S>::prep_width();
+        let pin_sel = prep.end..prep.end + S::WIDTH + 1;
+        let (pin_id, pin_cnt) = (pin_sel.end, pin_sel.end + 1);
+        let pout_sel = pin_cnt + 1..pin_cnt + 1 + S::DIGEST_LEN;
+        let (pout_id, pout_cnt) = (pout_sel.end, pout_sel.end + 1);
+        let (link, jive_row) = (pout_cnt + 1, pout_cnt + 2);
+        Self {
+            main,
+            bit,
+            prep,
+            pin_sel,
+            pin_id,
+            pin_cnt,
+            pout_sel,
+            pout_id,
+            pout_cnt,
+            link,
+            jive_row,
+            main_width: bit + 1,
+            prep_width: jive_row + 1,
+        }
+    }
+}
 
 /// The value of a row-0 tuple.
 #[derive(Clone, Copy, Debug)]
@@ -163,28 +246,79 @@ pub struct WireCell {
 
 /// Where a bus entry of a wire is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Origin {
+pub(crate) enum Origin {
     /// The row-0 tuple of a public or constant wire.
     Row0,
     /// Gate slot `slot` of row `row`.
     Cell { row: usize, slot: usize },
+    /// The input port of row `row`, selector `sel` (lane `sel < W`, or the
+    /// bit for `sel = W`).
+    Pin { row: usize, sel: usize },
+    /// The output port of row `row`, digest element `elem`.
+    Pout { row: usize, elem: usize },
 }
 
 /// One bus entry of a wire.
 #[derive(Clone, Copy, Debug)]
-struct Entry {
+pub(crate) struct Entry {
     origin: Origin,
     count: i64,
     source: bool,
 }
 
-/// The bus entries of every wire, in declaration order.
-///
-/// # Panics
-///
-/// If a public wire other than a `public_unconstrained` one has no use: a
-/// public value nothing binds.
-fn bus_entries<F>(program: &Program<F>) -> Vec<Vec<Entry>> {
+/// Where the hash calls sit in the rows: the `HashAir` of their schedule and
+/// each call's input and output port positions.
+struct HashPlan<S: AirSuite> {
+    air: HashAir<S>,
+}
+
+impl<S: AirSuite> HashPlan<S> {
+    /// The trace row of row `r` of permutation `perm` of `call`.
+    fn row(&self, call: usize, perm: usize, r: usize) -> usize {
+        let rpp = PermutationAir::<S>::rows_per_permutation();
+        (self.air.first_permutation(call) + perm) * rpp + r
+    }
+
+    /// The input port of lane `lane` of `call` (hash module: sponge input
+    /// `i`, Jive lane `l`, Merkle bit lane `2D`).
+    fn pin(&self, call: usize, lane: usize) -> Origin {
+        let (w, d) = (S::WIDTH, S::DIGEST_LEN);
+        match self.air.schedule[call] {
+            HashCallShape::Sponge { .. } => {
+                let rate = w - d;
+                let (j, r) = (lane / rate, lane % rate);
+                Origin::Pin {
+                    row: self.row(call, j, r),
+                    sel: d + r,
+                }
+            }
+            HashCallShape::Jive if lane == 2 * d => Origin::Pin {
+                row: self.row(call, 0, 0),
+                sel: w,
+            },
+            HashCallShape::Jive => Origin::Pin {
+                row: self.row(call, 0, lane),
+                sel: lane,
+            },
+        }
+    }
+
+    /// The output port of digest element `elem` of `call`: row `elem` of its
+    /// window.
+    fn pout(&self, call: usize, elem: usize) -> Origin {
+        Origin::Pout {
+            row: self.air.digest_row(call) + 1 - S::DIGEST_LEN + elem,
+            elem,
+        }
+    }
+}
+
+/// The cells of every wire, in declaration order: gate cells, then input
+/// ports in call order.
+fn wire_occurrences<S: AirSuite>(
+    program: &Program<S::F>,
+    plan: Option<&HashPlan<S>>,
+) -> Vec<Vec<Origin>> {
     let mut cells: Vec<Vec<Origin>> = vec![Vec::new(); program.wires.len()];
     for (row, gate_row) in program.rows.iter().enumerate() {
         for (slot, w) in gate_row.wires.iter().enumerate() {
@@ -193,23 +327,49 @@ fn bus_entries<F>(program: &Program<F>) -> Vec<Vec<Entry>> {
             }
         }
     }
+    if let Some(plan) = plan {
+        for (call, rec) in program.calls.iter().enumerate() {
+            for (lane, w) in rec.wire_lanes(S::DIGEST_LEN) {
+                cells[w.index()].push(plan.pin(call, lane));
+            }
+        }
+    }
+    cells
+}
+
+/// The bus entries of every wire, in declaration order.
+///
+/// # Panics
+///
+/// If a public wire other than a `public_unconstrained` one has no use: a
+/// public value nothing binds.
+fn bus_entries<S: AirSuite>(
+    program: &Program<S::F>,
+    occurrences: Vec<Vec<Origin>>,
+    plan: Option<&HashPlan<S>>,
+) -> Vec<Vec<Entry>> {
     program
         .wires
         .iter()
-        .zip(cells)
+        .zip(occurrences)
         .map(|(def, cells)| {
             let mut entries = Vec::with_capacity(cells.len() + 1);
             let mut uses = cells.into_iter();
-            let source = match def {
+            let source = match *def {
                 // The row-0 tuple is the source; it exists only if used.
                 WireDef::Public { .. } | WireDef::Constant(_) => Origin::Row0,
+                // The output port is the source; it exists only if used.
+                WireDef::Digest { call, elem } => plan
+                    .expect("a digest wire has a hash call")
+                    .pout(call, elem),
                 WireDef::Witness(_) | WireDef::Hint { .. } => match uses.next() {
                     Some(first) => first,
                     None => return entries,
                 },
             };
             let uses: Vec<Origin> = uses.collect();
-            if source == Origin::Row0 && uses.is_empty() {
+            let defined = !matches!(def, WireDef::Witness(_) | WireDef::Hint { .. });
+            if defined && uses.is_empty() {
                 if let WireDef::Public {
                     index,
                     transcript_only: false,
@@ -297,9 +457,36 @@ fn check_bus(entries: &[Vec<Entry>]) {
     }
 }
 
-/// The trace height for `gate_rows` used gate rows.
-fn height_for(gate_rows: usize) -> usize {
-    gate_rows.max(BYTE_TABLE).next_power_of_two()
+/// The Merkle siblings are laid out as their lanes (free witness): each must
+/// be a witness or hint wire with no cell and no other sibling slot.
+///
+/// # Panics
+///
+/// On the first sibling wire that breaks the rule.
+fn check_siblings<F>(program: &Program<F>, occurrences: &[Vec<Origin>]) {
+    let mut seen = vec![false; program.wires.len()];
+    for rec in &program.calls {
+        if let CallKind::MerkleLevel { sibling, .. } = &rec.kind {
+            for &w in sibling {
+                let i = w.index();
+                assert!(
+                    matches!(program.wires[i], WireDef::Witness(_) | WireDef::Hint { .. }),
+                    "Merkle sibling wire {i} is not a witness or hint wire"
+                );
+                assert!(
+                    occurrences[i].is_empty() && !seen[i],
+                    "Merkle sibling wire {i} has another use: a sibling lane is a free \
+                     witness and binds no other cell"
+                );
+                seen[i] = true;
+            }
+        }
+    }
+}
+
+/// The trace height for `used` rows.
+fn height_for(used: usize) -> usize {
+    used.max(BYTE_TABLE).next_power_of_two()
 }
 
 /// A field element from a signed count.
@@ -311,16 +498,68 @@ fn from_count<F: PrimeCharacteristicRing>(count: i64) -> F {
     }
 }
 
+/// The lane bindings of every call (hash module), from its wires' cells.
+fn lane_bindings<S: AirSuite>(
+    program: &Program<S::F>,
+    occurrences: &[Vec<Origin>],
+) -> Vec<Vec<LaneBinding>> {
+    let d = S::DIGEST_LEN;
+    let bind = |w: crate::Wire| {
+        let free = matches!(
+            program.wires[w.index()],
+            WireDef::Witness(_) | WireDef::Hint { .. }
+        );
+        if free && occurrences[w.index()].len() == 1 {
+            LaneBinding::Witness(w)
+        } else {
+            LaneBinding::Port
+        }
+    };
+    program
+        .calls
+        .iter()
+        .map(|rec| match &rec.kind {
+            CallKind::Sponge { input, .. } => input.iter().map(|&w| bind(w)).collect(),
+            CallKind::Compress { left, right } => {
+                left.iter().chain(right).map(|&w| bind(w)).collect()
+            }
+            CallKind::MerkleLevel { sibling, .. } => (0..d)
+                .map(|_| LaneBinding::Link)
+                .chain(sibling.iter().map(|&w| LaneBinding::Witness(w)))
+                .collect(),
+        })
+        .collect()
+}
+
 /// Compiles `program` (with the test-only `faults`) into a circuit.
 pub(crate) fn compile<S: AirSuite>(program: Program<S::F>, faults: &[LayoutFault]) -> Circuit<S> {
-    let mut entries = bus_entries(&program);
+    let (w, d) = (S::WIDTH, S::DIGEST_LEN);
+    let rpp = PermutationAir::<S>::rows_per_permutation();
+    let plan = (!program.calls.is_empty()).then(|| {
+        // Row r of a permutation exposes input lane r: the rows must cover
+        // a sponge's rate and Jive's 2D lanes.
+        assert!(
+            rpp >= w - d && rpp >= 2 * d,
+            "{}: {rpp} rows per permutation do not cover the exposed lanes",
+            S::NAME
+        );
+        HashPlan {
+            air: HashAir::<S>::new(program.calls.iter().map(|c| c.shape()).collect()),
+        }
+    });
+    let occurrences = wire_occurrences(&program, plan.as_ref());
+    check_siblings(&program, &occurrences);
+    let lanes = lane_bindings::<S>(&program, &occurrences);
+    let mut entries = bus_entries(&program, occurrences, plan.as_ref());
     inject(&mut entries, faults);
     check_bus(&entries);
 
     let gate_rows = program.rows.len();
-    let height = height_for(gate_rows);
-    let mut prep = RowMajorMatrix::new(vec![S::F::ZERO; height * PREP.width], PREP.width);
-    let width = PREP.width;
+    let hash_rows = plan.as_ref().map_or(0, |p| p.air.num_perms() * rpp);
+    let height = height_for(gate_rows.max(hash_rows));
+    let cols = plan.as_ref().map(|_| HashCols::of::<S>());
+    let width = cols.as_ref().map_or(PREP.width, |c| c.prep_width);
+    let mut prep = RowMajorMatrix::new(vec![S::F::ZERO; height * width], width);
     let cell = |row: usize, col: usize| row * width + col;
 
     prep.values[cell(0, PREP.first)] = S::F::ONE;
@@ -338,16 +577,38 @@ pub(crate) fn compile<S: AirSuite>(program: Program<S::F>, faults: &[LayoutFault
             prep.values[cell(r, PREP.q_rng)] = S::F::ONE;
         }
     }
+    if let (Some(plan), Some(cols)) = (&plan, &cols) {
+        let hp = HashAir::<S>::prep_width();
+        let rows = plan.air.preprocessed_rows();
+        for (r, row) in rows.chunks_exact(hp).enumerate() {
+            prep.values[cell(r, cols.prep.start)..cell(r, cols.prep.end)].copy_from_slice(row);
+        }
+        for (call, rec) in program.calls.iter().enumerate() {
+            if plan.air.schedule[call] == HashCallShape::Jive {
+                let first = plan.row(call, 0, 0);
+                for r in first..first + rpp {
+                    prep.values[cell(r, cols.jive_row)] = S::F::ONE;
+                }
+            }
+            if rec.link_next {
+                prep.values[cell(plan.air.digest_row(call), cols.link)] = S::F::ONE;
+            }
+        }
+    }
 
     let mut row0 = Vec::new();
     let mut weights = [0u32; 4];
+    let (mut pin_weight, mut pout_weight) = (0u32, 0u32);
     let mut cells = vec![Vec::new(); program.wires.len()];
     for (index, wire_entries) in entries.iter().enumerate() {
         let id = index as u32 + 1;
         let local = wire_entries.len() == 1;
         for e in wire_entries {
             let count = u32::try_from(e.count.unsigned_abs()).expect("a count below 2^32");
-            match e.origin {
+            // A local cell (count 0) is off the bus: no id, count or port
+            // selector.
+            let on_bus = e.count != 0;
+            let (row, column) = match e.origin {
                 Origin::Row0 => {
                     let value = match program.wires[index] {
                         WireDef::Public { index, .. } => Row0Value::Public(index),
@@ -359,29 +620,66 @@ pub(crate) fn compile<S: AirSuite>(program: Program<S::F>, faults: &[LayoutFault
                         value,
                         n: count,
                     });
+                    continue;
                 }
                 Origin::Cell { row, slot } => {
-                    // A local cell (count 0) is off the bus: id and count 0.
-                    if e.count != 0 {
+                    if on_bus {
                         prep.values[cell(row, PREP.id.start + slot)] = S::F::from_u32(id);
                         prep.values[cell(row, PREP.cnt.start + slot)] = from_count(e.count);
                     }
                     weights[slot] = weights[slot].max(count);
-                    let role = match (e.source, local) {
-                        (_, true) => CellRole::Local,
-                        (true, false) => CellRole::Source,
-                        (false, false) => CellRole::Use,
-                    };
-                    cells[index].push(WireCell {
-                        row,
-                        column: MAIN.w.start + slot,
-                        role,
-                    });
+                    (row, MAIN.w.start + slot)
                 }
-            }
+                Origin::Pin { row, sel } => {
+                    let cols = cols.as_ref().expect("a hash part");
+                    if on_bus {
+                        assert!(
+                            prep.values[cell(row, cols.pin_id)].is_zero(),
+                            "one input port per row"
+                        );
+                        prep.values[cell(row, cols.pin_sel.start + sel)] = S::F::ONE;
+                        prep.values[cell(row, cols.pin_id)] = S::F::from_u32(id);
+                        prep.values[cell(row, cols.pin_cnt)] = from_count(e.count);
+                    }
+                    pin_weight = pin_weight.max(count);
+                    let column = if sel == w {
+                        cols.bit
+                    } else {
+                        cols.main.start + HashAir::<S>::absorbed_columns().start + sel
+                    };
+                    (row, column)
+                }
+                Origin::Pout { row, elem } => {
+                    let cols = cols.as_ref().expect("a hash part");
+                    prep.values[cell(row, cols.pout_sel.start + elem)] = S::F::ONE;
+                    prep.values[cell(row, cols.pout_id)] = S::F::from_u32(id);
+                    prep.values[cell(row, cols.pout_cnt)] = from_count(e.count);
+                    pout_weight = pout_weight.max(count);
+                    let column = cols.main.start + HashAir::<S>::digest_columns().start + elem;
+                    (row, column)
+                }
+            };
+            let role = match (e.source, local) {
+                (_, true) => CellRole::Local,
+                (true, false) => CellRole::Source,
+                (false, false) => CellRole::Use,
+            };
+            cells[index].push(WireCell { row, column, role });
         }
     }
-    let air = StatementAir::new(height, program.n_public, row0, weights, Arc::new(prep));
+    let hash = cols.map(|cols| HashPart {
+        cols,
+        pin_weight,
+        pout_weight,
+    });
+    let air = StatementAir::new(
+        height,
+        program.n_public,
+        row0,
+        weights,
+        hash,
+        Arc::new(prep),
+    );
     // Plonky3's LogUp multiplicity bound `Σ weight · height < p`, checked by
     // the prover (panic) and the verifier: fail here, at build time.
     let total_weight = air.total_count_weight();
@@ -392,8 +690,11 @@ pub(crate) fn compile<S: AirSuite>(program: Program<S::F>, faults: &[LayoutFault
     );
     Circuit {
         air,
+        hash: plan.map(|p| p.air),
         program,
         cells,
+        lanes,
         gate_rows,
+        hash_rows,
     }
 }

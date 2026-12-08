@@ -15,6 +15,11 @@
 //! negative test pins the row and the constraint class that reject it
 //! (`Class`, in the order of `HashAir::eval`), so an AIR without that class
 //! would accept.
+//!
+//! The absorbed cells are held on every row of a permutation and the digest
+//! on the `D` rows ending at a call's output row (the window), so that a
+//! host AIR can read input lane `r` and digest element `e` on rows of their
+//! own: held-cell and window tamper tests check both.
 
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -154,15 +159,18 @@ enum Class {
     Absorb,
     /// The absorbed cells outside the mask are zero.
     Mask,
-    /// Jive: the absorbed `l ‖ r` held down to the output row.
+    /// The absorbed cells held down to the output row.
     Hold,
-    /// The digest cells.
+    /// The digest cells: the digest on the output row, zero outside the
+    /// window.
     Digest,
+    /// The digest held inside the window.
+    Window,
 }
 
 /// The class of every constraint of one row: the permutation's (counted on
-/// a permutation instance), then `W` First, `W` Absorb, `W` Mask, `2D` Hold
-/// and `D` Digest constraints.
+/// a permutation instance), then `W` First, `W` Absorb, `W` Mask, `W` Hold,
+/// `D` Digest and `D` Window constraints.
 fn classes<S: AirSuite>() -> Vec<Class> {
     let perm = PermutationAir::<S>::new(1);
     let perm_trace = perm.generate_trace(&[vec![S::F::ZERO; S::WIDTH]]);
@@ -173,8 +181,9 @@ fn classes<S: AirSuite>() -> Vec<Class> {
         (Class::First, w),
         (Class::Absorb, w),
         (Class::Mask, w),
-        (Class::Hold, 2 * d),
+        (Class::Hold, w),
         (Class::Digest, d),
+        (Class::Window, d),
     ]
     .into_iter()
     .flat_map(|(class, n)| std::iter::repeat_n(class, n))
@@ -277,16 +286,19 @@ fn call_of<S: AirSuite>(air: &HashAir<S>, k: usize) -> usize {
 }
 
 /// The expected rejection of a lane changed in permutation `k`: the absorbed
-/// cell is outside the mask (`Via::Absorbed`), or the input is not the
-/// initial state plus the absorbed cells (first permutation of a call) or the
-/// previous output plus them (later permutations).
+/// cell, held on every row of the permutation, is outside the mask on each
+/// of them (`Via::Absorbed`), or the input is not the initial state plus the
+/// absorbed cells (first permutation of a call) or the previous output plus
+/// them (later permutations).
 fn rejection<S: AirSuite>(air: &HashAir<S>, k: usize, via: Via) -> BTreeSet<(usize, Class)> {
     let first = air.first_permutation(call_of(air, k)) == k;
-    BTreeSet::from([match (via, first) {
-        (Via::Absorbed, _) => (first_row::<S>(k), Class::Mask),
-        (Via::Input, true) => (first_row::<S>(k), Class::First),
-        (Via::Input, false) => (output_row::<S>(k - 1), Class::Absorb),
-    }])
+    match (via, first) {
+        (Via::Absorbed, _) => (first_row::<S>(k)..=output_row::<S>(k))
+            .map(|row| (row, Class::Mask))
+            .collect(),
+        (Via::Input, true) => BTreeSet::from([(first_row::<S>(k), Class::First)]),
+        (Via::Input, false) => BTreeSet::from([(output_row::<S>(k - 1), Class::Absorb)]),
+    }
 }
 
 /// Asserts that changing lane `lane` of permutation `k` (both ways) changes
@@ -563,8 +575,14 @@ fn row0_state_lanes_fixed<S: AirSuite>() {
     }
 }
 
+/// The `D` rows of call `c`'s digest window, ending at its digest row.
+fn window_rows<S: AirSuite>(air: &HashAir<S>, c: usize) -> std::ops::RangeInclusive<usize> {
+    let row = air.digest_row(c);
+    row + 1 - S::DIGEST_LEN..=row
+}
+
 /// The trace of `calls` with the digest cells of call `c` replaced by
-/// `digest`.
+/// `digest` on every row of its window.
 fn with_digest<S: AirSuite>(
     air: &HashAir<S>,
     calls: &[HashCall<S::F>],
@@ -572,18 +590,20 @@ fn with_digest<S: AirSuite>(
     digest: &[S::F],
 ) -> RowMajorMatrix<S::F> {
     let mut trace = air.generate_trace(calls);
-    let row = air.digest_row(c);
     let w = trace.width();
     let col = HashAir::<S>::digest_columns().start;
-    trace.values[row * w + col..row * w + col + S::DIGEST_LEN].copy_from_slice(digest);
+    for row in window_rows(air, c) {
+        trace.values[row * w + col..row * w + col + S::DIGEST_LEN].copy_from_slice(digest);
+    }
     trace
 }
 
 /// O4 (g), the reads: the digest cells hold `state[D..2D]` of the last output
 /// (sponge) or the feed-forward sum of §1.4 (Jive); a digest read from other
-/// lanes is rejected at the digest row, and a digest cell on any other row
-/// is zero. Each lane `i < D` is checked on its own, on every digest row and
-/// on rows that are not digest rows.
+/// lanes (on the whole window) is rejected at the digest row, and a digest
+/// cell outside every window is zero. Each lane `i < D` is checked on its
+/// own, on every digest row (where the window's hold into it fails too) and
+/// on rows outside the windows.
 fn digest_lanes_fixed<S: AirSuite>() {
     let (air, calls) = table_instance::<S>(8);
     let trace = air.generate_trace(&calls);
@@ -628,15 +648,28 @@ fn digest_lanes_fixed<S: AirSuite>() {
     let w = trace.width();
     let col = HashAir::<S>::digest_columns().start;
     let digest_rows: Vec<usize> = (0..TABLE.len()).map(|c| air.digest_row(c)).collect();
+    let windows: BTreeSet<usize> = (0..TABLE.len())
+        .flat_map(|c| window_rows(&air, c))
+        .collect();
     let other_rows = [
         0,
         1,
         output_row::<S>(air.first_permutation(2)),
         trace.height() - 1,
     ];
-    assert!(other_rows.iter().all(|r| !digest_rows.contains(r)));
+    assert!(other_rows.iter().all(|r| !windows.contains(r)));
     for i in 0..d {
-        for &row in digest_rows.iter().chain(&other_rows) {
+        for &row in &digest_rows {
+            let mut bad = trace.clone();
+            bad.values[row * w + col + i] += S::F::ONE;
+            assert_eq!(
+                failures(&air, &bad),
+                BTreeSet::from([(row - 1, Class::Window), (row, Class::Digest)]),
+                "{}: digest lane {i} changed on row {row}",
+                S::NAME
+            );
+        }
+        for &row in &other_rows {
             let mut bad = trace.clone();
             bad.values[row * w + col + i] += S::F::ONE;
             assert_eq!(
@@ -650,9 +683,9 @@ fn digest_lanes_fixed<S: AirSuite>() {
 }
 
 /// Jive: the absorbed `l ‖ r` cells are held from the first row to the output
-/// row, where the feed-forward reads them. Rows `r..` of the permutation
+/// row, where the feed-forward reads them (`Hold`, as on every permutation). Rows `r..` of the permutation
 /// holding another `l'`, `r'`, both, or another value in one lane `i < 2D`
-/// alone (and the digest recomputed from them) are rejected at the
+/// alone (and the digest recomputed from them, on its window) are rejected at the
 /// transition into row `r`, for every `r`.
 fn jive_input_held<S: AirSuite>() {
     let (air, calls) = table_instance::<S>(9);
@@ -678,9 +711,11 @@ fn jive_input_held<S: AirSuite>() {
             for row in first_row::<S>(k) + r..=output_row::<S>(k) {
                 bad.values[row * w + a..row * w + a + 2 * d].copy_from_slice(&held);
             }
-            let row = output_row::<S>(k);
-            for i in 0..d {
-                bad.values[row * w + dig + i] = held[i] + held[d + i] + out[i] + out[d + i];
+            // The digest recomputed from them, on the whole window.
+            for row in window_rows(&air, c) {
+                for i in 0..d {
+                    bad.values[row * w + dig + i] = held[i] + held[d + i] + out[i] + out[d + i];
+                }
             }
             assert_ne!(air.digest(&bad, c), air.digest(&honest, c));
             assert_eq!(
@@ -725,11 +760,12 @@ fn no_free_cell<S: AirSuite>() {
 }
 
 /// The preprocessed columns follow the schedule (module documentation of
-/// `hash.rs`): the permutation's columns repeated, the mask, the initial
-/// capacity `[n, tag(dst)]` on the first row of a sponge call, and the mode
-/// selectors; the absorb selector is never set on the last permutation's
-/// output row (which may be the trace's last row, wrapping to row 0), and
-/// every preprocessed cell of a padding row is zero.
+/// `hash.rs`): the permutation's columns repeated, the mask (on every row of
+/// a permutation, where its absorbed cells are held), the initial capacity
+/// `[n, tag(dst)]` on the first row of a sponge call, and the mode
+/// selectors; no next-row selector (absorb, hold, window) is set on the last
+/// permutation's output row (which may be the trace's last row, wrapping to
+/// row 0), and every preprocessed cell of a padding row is zero.
 fn preprocessed_shape<S: AirSuite>() {
     let (air, _) = table_instance::<S>(12);
     let prep = air.preprocessed_trace().expect("preprocessed columns");
@@ -770,13 +806,11 @@ fn preprocessed_shape<S: AirSuite>() {
         let (mut m, mut capacity) = (vec![S::F::ZERO; w], vec![S::F::ZERO; d]);
         let (sponge, jive) = match air.schedule[c] {
             HashCallShape::Sponge { dst, len } => {
-                if first {
-                    let data = len.saturating_sub(j * rate).min(rate);
-                    m[d..d + data].fill(one);
-                    if j == 0 {
-                        capacity[0] = S::F::from_usize(len);
-                        capacity[1..].copy_from_slice(&dst_tag::<S>(dst));
-                    }
+                let data = len.saturating_sub(j * rate).min(rate);
+                m[d..d + data].fill(one);
+                if first && j == 0 {
+                    capacity[0] = S::F::from_usize(len);
+                    capacity[1..].copy_from_slice(&dst_tag::<S>(dst));
                 }
                 (true, false)
             }
@@ -787,12 +821,14 @@ fn preprocessed_shape<S: AirSuite>() {
         };
         assert_eq!(v[mask.clone()], m, "{} row {row}: mask", S::NAME);
         assert_eq!(v[iv.clone()], capacity, "{} row {row}: capacity", S::NAME);
+        let last = j + 1 == count;
         let expected = [
             (ModeSelector::First, first && j == 0),
-            (ModeSelector::Absorb, sponge && out && j + 1 < count),
-            (ModeSelector::Hold, jive && !out),
-            (ModeSelector::SpongeDigest, sponge && out && j + 1 == count),
+            (ModeSelector::Absorb, sponge && out && !last),
+            (ModeSelector::Hold, !out),
+            (ModeSelector::SpongeDigest, sponge && out && last),
             (ModeSelector::JiveDigest, jive && out),
+            (ModeSelector::DigestWindow, last && r + d >= rpp && !out),
         ];
         for (s, set) in expected {
             assert_eq!(
@@ -803,15 +839,130 @@ fn preprocessed_shape<S: AirSuite>() {
             );
         }
         if k == air.num_perms() - 1 && out {
-            assert!(v[sel(ModeSelector::Absorb)].is_zero(), "{}", S::NAME);
+            for s in [
+                ModeSelector::Absorb,
+                ModeSelector::Hold,
+                ModeSelector::DigestWindow,
+            ] {
+                assert!(v[sel(s)].is_zero(), "{}: {s:?}", S::NAME);
+            }
         }
     }
     assert_eq!(
-        pp + w + d + 5,
+        pp + w + d + 6,
         HashAir::<S>::prep_width(),
         "{}: preprocessed width",
         S::NAME
     );
+}
+
+/// Sponge: the absorbed block is held on every row of its permutation, as a
+/// Jive input is (a host AIR reads input lane `D + r` on row `r`). A data
+/// lane of every permutation of the lottery ticket replaced from row `r` to
+/// the output row is rejected at the transition into row `r`, for every
+/// `r`; one middle-row cell alone is rejected at both transitions around
+/// it.
+fn sponge_absorbed_held<S: AirSuite>() {
+    let shapes = vec![shape::<S>(derivation("lottery ticket"))];
+    let (air, calls) = instance::<S>(shapes, 20);
+    let honest = air.generate_trace(&calls);
+    assert!(satisfied(&air, &honest), "{}", S::NAME);
+    let (w, rpp) = (honest.width(), rows_per_permutation::<S>());
+    let a = HashAir::<S>::absorbed_columns().start;
+    let lane = S::DIGEST_LEN;
+    for k in 0..air.num_perms() {
+        // The honest block is on every row of the permutation.
+        let block = air.witness(&calls)[k].absorbed.clone();
+        for row in first_row::<S>(k)..=output_row::<S>(k) {
+            assert_eq!(honest.values[row * w + a..row * w + a + S::WIDTH], block);
+        }
+        for r in 1..rpp {
+            let mut bad = honest.clone();
+            for row in first_row::<S>(k) + r..=output_row::<S>(k) {
+                bad.values[row * w + a + lane] += S::F::ONE;
+            }
+            assert_eq!(
+                failures(&air, &bad),
+                BTreeSet::from([(first_row::<S>(k) + r - 1, Class::Hold)]),
+                "{}: permutation {k}: absorbed lane {lane} replaced from row {r}",
+                S::NAME
+            );
+        }
+        let middle = first_row::<S>(k) + rpp / 2;
+        let mut bad = honest.clone();
+        bad.values[middle * w + a + lane] += S::F::ONE;
+        assert_eq!(
+            failures(&air, &bad),
+            BTreeSet::from([(middle - 1, Class::Hold), (middle, Class::Hold)]),
+            "{}: permutation {k}: one held cell changed",
+            S::NAME
+        );
+    }
+}
+
+/// The digest is held on the `D` rows of the window ending at the digest row
+/// (a host AIR reads element `e` on the window's row `e`) and zero outside:
+/// one window cell changed (sponge and Jive) is rejected by the window hold
+/// around it; the whole window but the digest row changed together, at the
+/// last transition into the digest row; a digest cell on the row before the
+/// window is non-zero, by the digest constraint.
+fn digest_window_held<S: AirSuite>() {
+    let names = ["note commitment", "compression"];
+    let shapes = names.iter().map(|n| shape::<S>(derivation(n))).collect();
+    let (air, calls) = instance::<S>(shapes, 21);
+    let honest = air.generate_trace(&calls);
+    let (w, d) = (honest.width(), S::DIGEST_LEN);
+    let col = HashAir::<S>::digest_columns().start;
+    for (c, call) in calls.iter().enumerate() {
+        let window = window_rows(&air, c);
+        let (start, end) = (*window.start(), *window.end());
+        assert_eq!(end, air.digest_row(c));
+        for row in window.clone() {
+            assert_eq!(
+                honest.values[row * w + col..row * w + col + d],
+                native::<S>(call).0,
+                "{}: window row {row}",
+                S::NAME
+            );
+        }
+        for i in 0..d {
+            for row in start..end {
+                let mut bad = honest.clone();
+                bad.values[row * w + col + i] += S::F::ONE;
+                let mut expected = BTreeSet::from([(row, Class::Window)]);
+                if row > start {
+                    expected.insert((row - 1, Class::Window));
+                }
+                assert_eq!(
+                    failures(&air, &bad),
+                    expected,
+                    "{} {}: digest lane {i} changed on window row {row}",
+                    S::NAME,
+                    names[c]
+                );
+            }
+            let mut bad = honest.clone();
+            for row in start..end {
+                bad.values[row * w + col + i] += S::F::ONE;
+            }
+            assert_eq!(
+                failures(&air, &bad),
+                BTreeSet::from([(end - 1, Class::Window)]),
+                "{} {}: digest lane {i} changed on the window but the digest row",
+                S::NAME,
+                names[c]
+            );
+            let mut bad = honest.clone();
+            bad.values[(start - 1) * w + col + i] = honest.values[start * w + col + i];
+            assert_eq!(
+                failures(&air, &bad),
+                BTreeSet::from([(start - 1, Class::Digest)]),
+                "{} {}: digest lane {i} set on the row before the window",
+                S::NAME,
+                names[c]
+            );
+        }
+    }
 }
 
 /// Plonky3's symbolic evaluation reports degree 3.
@@ -986,6 +1137,16 @@ macro_rules! suite_tests {
             #[test]
             fn preprocessed_shape() {
                 super::preprocessed_shape::<S>();
+            }
+
+            #[test]
+            fn sponge_absorbed_held() {
+                super::sponge_absorbed_held::<S>();
+            }
+
+            #[test]
+            fn digest_window_held() {
+                super::digest_window_held::<S>();
             }
 
             #[test]
