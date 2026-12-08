@@ -521,7 +521,8 @@ pub(crate) fn plan<S: AirSuite>(b: &CircuitBuilder<S>, m: usize, cols: Vec<Colum
     plan
 }
 
-/// Every emitted column's window at the enforced bounds, checked below `p`.
+/// Every emitted column's window at the enforced bounds, checked below `p`
+/// and to contain 0.
 fn windows(plan: &Plan, p: i128) -> Vec<(i128, i128)> {
     let m = plan.m;
     let range = |j: usize| -> (i128, i128) {
@@ -541,6 +542,12 @@ fn windows(plan: &Plan, p: i128) -> Vec<(i128, i128)> {
                 max - min < p,
                 "no wrap (§2.6 O3): column {j} spans [{min}, {max}], {} integers, not below p",
                 max - min + 1
+            );
+            // The only multiple of `p` in a window of fewer than `p`
+            // integers containing 0 is 0: without 0, it could hold `±p`.
+            assert!(
+                min <= 0 && 0 <= max,
+                "no wrap (§2.6 O3): column {j} spans [{min}, {max}], which does not contain 0"
             );
             (min, max)
         })
@@ -674,5 +681,27 @@ pub(crate) fn assert_sum<S: AirSuite>(
             let (qt, wt) = tail.unwrap_or((zero, x));
             gate(b, k, [zero, zero, qa, qt], c, [x, y, wa, wt]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pq_primitives::GlP2;
+
+    use super::{Column, plan};
+    use crate::CircuitBuilder;
+
+    /// A column whose window excludes 0 (a constant term 1, nothing else:
+    /// the equation `1 = 0`) is refused at build time: a window without 0
+    /// could hold a multiple `±p` of `p`.
+    #[test]
+    #[should_panic(expected = "does not contain 0")]
+    fn window_without_zero_panics() {
+        let b = CircuitBuilder::<GlP2>::new();
+        let col = Column {
+            constant: 1,
+            ..Column::default()
+        };
+        plan::<GlP2>(&b, 16, vec![col]);
     }
 }
