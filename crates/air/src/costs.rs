@@ -52,7 +52,7 @@ pub const CURRENT_PARAMETERS: MeasuredAt = MeasuredAt {
     query_pow_bits: QUERY_POW_BITS,
 };
 
-/// The parameters [`PROOF_BYTES_BEFORE`] was measured at (commit `d0e5a66`).
+/// The parameters [`PROOF_BYTES_BEFORE`] was measured at (commit `b25dff9`).
 pub const PROOF_BYTES_BEFORE_AT: MeasuredAt = MeasuredAt {
     plonky3_rev: "0d803737b681774186cd283b1fd2d8e493655c82",
     log_blowup: 3,
@@ -62,7 +62,7 @@ pub const PROOF_BYTES_BEFORE_AT: MeasuredAt = MeasuredAt {
 
 /// The proof bytes of the permutation AIR before its round constants and
 /// selectors were periodic: `(suite, k, bytes)` at `2^k` permutations,
-/// measured at commit `d0e5a66` with the parameters
+/// measured at commit `b25dff9` with the parameters
 /// [`PROOF_BYTES_BEFORE_AT`] (round constants and selectors preprocessed;
 /// rows per permutation 31 / 15 / 32 / 18). Proof bytes are deterministic.
 /// The table prints them next to the new size only while this build's
@@ -561,7 +561,7 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
     }
     out += "\n## Proof size and times\n\n\
             \"Proof bytes before (preprocessed constants)\": the same \
-            measurement at commit `d0e5a66`, round constants and selectors \
+            measurement at commit `b25dff9`, round constants and selectors \
             preprocessed (rows per permutation 31 / 15 / 32 / 18), same \
             configuration and FRI parameters (`PROOF_BYTES_BEFORE`; proof \
             bytes are deterministic). The column is empty (—) when this \
@@ -569,12 +569,12 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
             was measured at (`PROOF_BYTES_BEFORE_AT`).\n\n\
             **Prove times at 2^8 since the periodic columns (historical \
             records, not this run's).** The numbers below are fixed records \
-            of commits `d0e5a66` (preprocessed constants) and `cd9943b`, and \
+            of commits `b25dff9` (preprocessed constants) and `081a9af`, and \
             of two re-runs of 2^8 during plan 2b Task 9 (same machine, median \
             of 3 each); regenerating this table does not re-measure them. At \
-            2^10 and 2^12 the prove times of `cd9943b` are within ±5 % of \
-            `d0e5a66`'s; at 2^8 some rose:\n\n\
-            | suite | threads | prove ms at `d0e5a66` | at `cd9943b` | re-run 1 | re-run 2 |\n\
+            2^10 and 2^12 the prove times of `081a9af` are within ±5 % of \
+            `b25dff9`'s; at 2^8 some rose:\n\n\
+            | suite | threads | prove ms at `b25dff9` | at `081a9af` | re-run 1 | re-run 2 |\n\
             |---|---:|---:|---:|---:|---:|\n\
             | gl-p2 | 1 | 847.4 | 829.2 | 762.2 | 787.3 |\n\
             | gl-p2 | 32 | 62.5 | 72.2 | 69.5 | 70.2 |\n\
@@ -590,7 +590,7 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
             tried, one scalar suite permutation each; it depends on the \
             transcript, which changed with the AIR. At 2^8 it went from \
             30 914 to 3 497 on gl-p2, from 18 235 to 79 506 on gl-rpo and \
-            from 74 151 to 214 849 on kb-p2 (`d0e5a66` against plan 2b Task \
+            from 74 151 to 214 849 on kb-p2 (`b25dff9` against plan 2b Task \
             9, the same instances, one proof each). That matches the \
             direction of every one-thread change, but not the gl-p2 pool \
             rise (+11–15 % while its grinding fell 9×); the residual cause \
