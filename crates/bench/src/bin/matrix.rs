@@ -24,9 +24,10 @@
 //! - A row whose configuration (statement, suite, extension, parameters) is
 //!   already measured under another key copies that measurement.
 //! - `--markdown` prints the document's tables from the CSV, the AIR
-//!   optimization's table from its own CSV and the zero-knowledge
-//!   accounting (D4's convention, the salt margins and the abort term, by
-//!   the calculator).
+//!   optimization's table from its own CSV, the zero-knowledge accounting
+//!   (D4's convention, the salt margins and the abort term, by the
+//!   calculator) and the figures of the Winterfell comparison (the current
+//!   winners).
 //! - `--sections air-opt` (alone) re-measures, on the current AIR, the
 //!   configurations `rows::air_opt_rows` picks from the matrix CSV, into
 //!   `<out>/2026-12-09-prover-a-air-opt.csv`.
@@ -133,6 +134,11 @@ fn main() {
         };
         println!("\n## Zero-knowledge accounting\n");
         print!("{}", pq_bench::report::zk_accounting(&records, &after));
+        println!("\n## Comparison with the earlier Winterfell exploration\n");
+        print!(
+            "{}",
+            pq_bench::report::winterfell_comparison(&records, &after)
+        );
         return;
     }
     if a.sections.contains(&Section::AirOpt) {

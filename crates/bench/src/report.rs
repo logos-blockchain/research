@@ -1114,6 +1114,98 @@ pub fn air_optimization(before: &[Record], after: &[Record]) -> String {
     )
 }
 
+/// The earlier Winterfell exploration's PoL proof size estimated in zero
+/// knowledge (≈47 kB; Goldilocks, RPO, pre-private-UTXO statement): the
+/// reference of the comparison, a figure of that exploration, not of this
+/// repository.
+pub const WINTERFELL_ZK_POL_BYTES: f64 = 47_000.0;
+
+/// The smallest PoL record of `regime` among `rows` (feasible, measured,
+/// by expected bytes), optionally only on another suite than `not_suite`.
+fn smallest_pol<'a>(
+    rows: &[&'a Record],
+    regime: &str,
+    not_suite: Option<&str>,
+) -> Option<&'a Record> {
+    smallest(rows.iter().copied().filter(|r| {
+        r.get("statement") == "PoL"
+            && r.get("regime") == regime
+            && not_suite.is_none_or(|s| r.get("suite") != s)
+    }))
+}
+
+/// The figures of the comparison with the earlier Winterfell exploration,
+/// from the current winners: the smallest PoL proofs in the conjectured and
+/// proven-JB regimes after the AIR optimization (`after`, the AIR
+/// optimization CSV), the best other suite, the figures at the matrix's own
+/// bounds before it (`records`: the main matrix and the FRI shape sweep),
+/// and the gap to [`WINTERFELL_ZK_POL_BYTES`]. Empty without a winner.
+pub fn winterfell_comparison(records: &[Record], after: &[Record]) -> String {
+    let after: Vec<&Record> = after.iter().collect();
+    let mut bounded = section(records, "main");
+    bounded.extend(section(records, "fri-shape"));
+    let describe = |r: &Record| {
+        format!(
+            "{} {}, ρ = 1/{}",
+            r.get("suite"),
+            ext_label(&r.get("ext")),
+            blowup(r)
+        )
+    };
+    let (Some(conj), Some(jb)) = (
+        smallest_pol(&after, "conjectured", None),
+        smallest_pol(&after, "proven-JB", None),
+    ) else {
+        return String::new();
+    };
+    let other = |winner: &Record, regime: &str| {
+        smallest_pol(&after, regime, Some(&winner.get("suite"))).map_or(String::new(), |r| {
+            format!(
+                "; {} {} gives {} B",
+                r.get("suite"),
+                ext_label(&r.get("ext")),
+                bytes(r, "bytes_mean")
+            )
+        })
+    };
+    let mut s = String::new();
+    let _ = write!(
+        s,
+        "The smallest PoL proofs here, after the AIR optimization, are **{} B** in the \
+         conjectured regime ({}{}) and **{} B** in proven-JB ({}{}).",
+        bytes(conj, "bytes_mean"),
+        describe(conj),
+        other(conj, "conjectured"),
+        bytes(jb, "bytes_mean"),
+        describe(jb),
+        other(jb, "proven-JB"),
+    );
+    if let (Some(c), Some(j)) = (
+        smallest_pol(&bounded, "conjectured", None),
+        smallest_pol(&bounded, "proven-JB", None),
+    ) {
+        let _ = write!(
+            s,
+            " Before the AIR optimization, at the matrix's own bounds (blowup up to 32, final \
+             polynomial up to 32), they were {} B and {} B.",
+            bytes(c, "bytes_mean"),
+            bytes(j, "bytes_mean")
+        );
+    }
+    let ratio = |r: &Record| num(r, "bytes_mean") / WINTERFELL_ZK_POL_BYTES;
+    let _ = writeln!(
+        s,
+        "\n\nThe gap to the exploration's ≈{:.0} kB is {:.2}× in the conjectured regime ({} B) \
+         and {:.2}× in proven-JB ({} B).",
+        WINTERFELL_ZK_POL_BYTES / 1000.0,
+        ratio(conj),
+        bytes(conj, "bytes_mean"),
+        ratio(jb),
+        bytes(jb, "bytes_mean"),
+    );
+    s
+}
+
 /// The zero-knowledge accounting of every measured configuration with a
 /// claimed level (`before`: the matrix CSV, sized on AIR version 1;
 /// `after`: the AIR optimization CSV, on the current AIR), each sized again

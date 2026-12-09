@@ -690,6 +690,36 @@ fn committed_air_opt() -> Vec<Record> {
     table::read(&path).expect("the AIR optimization CSV")
 }
 
+/// The Winterfell comparison quotes the current winners: for PoL in the
+/// conjectured and proven-JB regimes, the measured bytes of the AIR
+/// optimization row with the fewest expected bytes, and their ratio to the
+/// exploration's estimate; never a superseded figure of the matrix.
+#[test]
+fn winterfell_comparison_quotes_the_current_winners() {
+    let after = committed_air_opt();
+    let text = pq_bench::report::winterfell_comparison(&committed(), &after);
+    for regime in ["conjectured", "proven-JB"] {
+        let winner = after
+            .iter()
+            .filter(|r| r.get("statement") == "PoL" && r.get("regime") == regime)
+            .min_by(|a, b| {
+                let m = |r: &Record| r.num("model_bytes").expect("expected bytes");
+                m(a).total_cmp(&m(b))
+            })
+            .expect("a PoL winner");
+        let bytes = winner.num("bytes_mean").expect("measured");
+        let quoted = format!("**{} B**", pq_bench::report::group(bytes));
+        assert!(text.contains(&quoted), "{regime}: {quoted} in {text}");
+        let ratio = format!("{:.2}×", bytes / pq_bench::report::WINTERFELL_ZK_POL_BYTES);
+        assert!(text.contains(&ratio), "{regime}: {ratio} in {text}");
+    }
+    // The pre-optimization extended winners are not quoted as the smallest.
+    assert!(
+        !text.contains("98 950") && !text.contains("178 155"),
+        "{text}"
+    );
+}
+
 /// The zero-knowledge accounting: per field, the margin `s − log2 L − 128`
 /// at the largest `L` of every measured row with a claimed level, and the
 /// abort term, by the calculator; the README and the spec quote the same

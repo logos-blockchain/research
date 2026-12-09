@@ -1200,7 +1200,7 @@ Final 256 against 128, per blowup: 8: +0.36 %, 16: +0.86 %, 32: +1.33 %, 64: +1.
 
 ## Comparison with the earlier Winterfell exploration
 
-An earlier, pre-private-UTXO exploration proved PoL with Winterfell over Goldilocks with RPO. It reported **≈45 kB non-ZK** and **≈47 kB estimated in zero knowledge**. The smallest PoL proofs here are 98 950 B in the conjectured regime (kb-rpo KB⁵, ρ = 1/128; gl-rpo GL³ gives 100 123 B) and 178 155 B in proven-JB (gl-rpo GL³, ρ = 1/128). At the matrix's own bounds (blowup up to 32, final polynomial up to 32) they are 120 420 B and 221 758 B.
+An earlier, pre-private-UTXO exploration proved PoL with Winterfell over Goldilocks with RPO. It reported **≈45 kB non-ZK** and **≈47 kB estimated in zero knowledge**. The smallest PoL proofs here, after the AIR optimization, are **91 750 B** in the conjectured regime (kb-rpo KB⁵, ρ = 1/128; gl-rpo GL³ gives 94 187 B) and **163 867 B** in proven-JB (gl-rpo GL³, ρ = 1/128; kb-rpo KB⁵ gives 167 719 B). Before the AIR optimization, at the matrix's own bounds (blowup up to 32, final polynomial up to 32), they were 120 420 B and 221 758 B.
 
 **The comparison is not like-for-like.** The differences, as that exploration describes its setup:
 
@@ -1217,8 +1217,8 @@ An earlier, pre-private-UTXO exploration proved PoL with Winterfell over Goldilo
 - **Proof system.** Winterfell's prover is a different STARK implementation with its own proof layout, and its proof is not broken down here. Its ZK estimate counts 5 committed trees, as prover A has.
 - **Provenance.** The exploration marks its own benchmark table as needing a double check.
 
-The gap of 2.1× (conjectured, 98 950 B against ≈47 kB) to 3.8× (proven-JB, 178 155 B) is therefore not a defect in one place, and it does not measure what an optimized prover A could recover. The levers this matrix points to:
-- fewer committed trees and fewer columns (the AIR, next);
+The gap to the exploration's ≈47 kB is 1.95× in the conjectured regime (91 750 B) and 3.49× in proven-JB (163 867 B). Given the differences above, the gap is not a defect in one place, and it does not measure what an optimized prover A could recover. The levers this matrix points to:
+- fewer committed trees and fewer columns (the AIR; the [AIR optimization](#air-optimization) is a first step);
 - larger blowups and final polynomials, at the prover-time cost measured above ([beyond the edge](#beyond-the-edge-blowup-up-to-128-final-polynomial-up-to-128));
 - prover B (plan 3), which is free to commit fewer trees.
 
