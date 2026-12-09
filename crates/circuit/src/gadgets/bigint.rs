@@ -39,19 +39,41 @@ use crate::{CircuitBuilder, Wire};
 
 /// A non-negative integer in little-endian `m`-bit limbs.
 ///
-/// Invariant (every constructor of this module keeps it, and a caller that
-/// builds one by hand must too): every limb is a constant below `2^m`, or a
-/// wire range-checked to `m` bits, with `2^m < p`. The gadgets' soundness
-/// arguments rest on it.
+/// Invariant: every limb is a constant below `2^m`, or a wire range-checked
+/// to `m` bits, with `2^m < p`. The gadgets' soundness arguments rest on
+/// it, and [`Self::ranged`] hands it on as [`RangedLimbs`]. The fields are
+/// private to this crate, so only its gadgets, which keep the invariant,
+/// build one.
 #[derive(Clone, Debug)]
 pub struct BigLimbs {
     /// The limbs, least significant first.
-    pub limbs: Vec<Wire>,
+    pub(crate) limbs: Vec<Wire>,
     /// The limb width.
-    pub m: usize,
+    pub(crate) m: usize,
 }
 
 impl BigLimbs {
+    /// The limbs, least significant first.
+    pub fn limbs(&self) -> &[Wire] {
+        &self.limbs
+    }
+
+    /// The limb width `m`.
+    pub fn m(&self) -> usize {
+        self.m
+    }
+
+    /// `limbs` of width `m` taken as an integer without any check (tests of
+    /// the gadgets on unchecked operands).
+    #[cfg(any(test, feature = "test-config"))]
+    #[doc(hidden)]
+    pub fn assume_ranged(limbs: &[Wire], m: usize) -> Self {
+        Self {
+            limbs: limbs.to_vec(),
+            m,
+        }
+    }
+
     /// The limb count.
     pub fn len(&self) -> usize {
         self.limbs.len()

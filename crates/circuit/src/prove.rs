@@ -239,6 +239,11 @@ impl<S: AirSuite> Circuit<S> {
     /// A proof that `publics` are the public values of a witness of this
     /// circuit: the trace of `publics` and `witness`, checked
     /// ([`Self::check`]), then proven with a fresh [`Self::setup`].
+    ///
+    /// Any [`CircuitConfig`] is accepted, a hand-built hiding configuration
+    /// included: such a proof has none of prover A's transcript binding,
+    /// replay-and-retry loop or fresh per-attempt randomness. Zero-knowledge
+    /// proofs go through `pq_prover::ZkConfig`.
     pub fn prove<SC: CircuitConfig<S>>(
         &self,
         config: &SC,
@@ -372,7 +377,9 @@ pub struct Prepared<S: AirSuite, SC: CircuitConfig<S>> {
 }
 
 impl<S: AirSuite, SC: CircuitConfig<S>> Prepared<S, SC> {
-    /// `circuit` under `config`, with its prover data.
+    /// `circuit` under `config`, with its prover data. As
+    /// [`Circuit::prove`], any configuration is accepted; zero-knowledge
+    /// proofs go through `pq_prover::ZkConfig` (`pq_prover::statements`).
     pub fn new(circuit: Circuit<S>, config: SC) -> Result<Self, ProveError> {
         let data = circuit.setup(&config)?;
         Ok(Self {

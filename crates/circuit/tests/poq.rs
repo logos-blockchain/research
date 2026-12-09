@@ -984,7 +984,7 @@ fn pow_ticket_element_plus_p_rejected<S: AirSuite>() {
         let overrides: Vec<(Wire, S::F)> = digits[i].iter().copied().zip(alias).collect();
         let r = check_with(&t.circuit, &publics, &witness, &overrides);
         let end = digits.get(i + 1).map_or_else(
-            || first_row(&t.wires.pow_int.ticket.limbs),
+            || first_row(t.wires.pow_int.ticket.limbs()),
             |l| first_row(l),
         );
         let rows = first_row(&digits[i])..end;
@@ -1005,7 +1005,7 @@ fn forged_residue_rejected<S: AirSuite>() {
     let m = mul_limb_bits::<S::F>();
     let order = vrf_order::<S>();
     let (t0, t1) = lottery_constants::<S>(u64::MAX);
-    let n_r = thr.r.limbs.len();
+    let n_r = thr.r.limbs().len();
     let (p, w, q, r) = (700..)
         .find_map(|seed| {
             let (mut p, w) = instance::<S>(seed, QuotaRole::Leader);
@@ -1038,12 +1038,18 @@ fn forged_residue_rejected<S: AirSuite>() {
     };
     let mut overrides: Vec<(Wire, S::F)> = thr
         .q
-        .limbs
+        .limbs()
         .iter()
         .copied()
-        .zip(limbs(&(&q - 1u8), thr.q.limbs.len()))
+        .zip(limbs(&(&q - 1u8), thr.q.limbs().len()))
         .collect();
-    overrides.extend(thr.r.limbs.iter().copied().zip(limbs(&(&r + &order), n_r)));
+    overrides.extend(
+        thr.r
+            .limbs()
+            .iter()
+            .copied()
+            .zip(limbs(&(&r + &order), n_r)),
+    );
     let trace = t
         .circuit
         .trace_with_overrides(&publics, &witness, &overrides)

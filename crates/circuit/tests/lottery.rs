@@ -165,8 +165,8 @@ fn lottery_circuit<S: AirSuite>(expose_r: bool) -> Lottery<S> {
     let ticket = gadgets::ticket_int_wires(&mut b, &digest);
     let wins = gadgets::wins_bit(&mut b, &ticket.ticket, &thr.r);
     if expose_r {
-        let r_pub = b.public(thr.r.limbs.len());
-        for (&r, &p) in thr.r.limbs.iter().zip(&r_pub) {
+        let r_pub = b.public(thr.r.limbs().len());
+        for (&r, &p) in thr.r.limbs().iter().zip(&r_pub) {
             b.assert_eq(r, p);
         }
     }
@@ -366,9 +366,15 @@ fn largest_quotient_accepted<S: AirSuite>() {
     assert_eq!(lot.circuit.check(&trace, &publics), Ok(()));
     let m = m_bits::<S>();
     assert_eq!(lot.thr.q.len() * m, 128);
-    let q_trace = lot.thr.q.limbs.iter().rev().fold(BigUint::ZERO, |acc, &w| {
-        (acc << m) + value(&lot.circuit, &trace, w).as_canonical_u64()
-    });
+    let q_trace = lot
+        .thr
+        .q
+        .limbs()
+        .iter()
+        .rev()
+        .fold(BigUint::ZERO, |acc, &w| {
+            (acc << m) + value(&lot.circuit, &trace, w).as_canonical_u64()
+        });
     assert_eq!(q_trace, q);
 }
 
@@ -399,15 +405,15 @@ fn forged_residue_rejected<S: AirSuite>() {
         let mut overrides: Vec<(Wire, S::F)> = lot
             .thr
             .q
-            .limbs
+            .limbs()
             .iter()
             .copied()
-            .zip(limbs_big::<S>(&(&q - 1u8), m, lot.thr.q.limbs.len()))
+            .zip(limbs_big::<S>(&(&q - 1u8), m, lot.thr.q.limbs().len()))
             .collect();
         overrides.extend(
             lot.thr
                 .r
-                .limbs
+                .limbs()
                 .iter()
                 .copied()
                 .zip(limbs_big::<S>(&forged_r, m, n_r)),
@@ -485,9 +491,9 @@ fn field_carry_rejected<S: AirSuite>() {
     let j = 1;
     // `s = t0 + t1·v`: a product column.
     let s: &MulAddWires = &lot.thr.s;
-    field_carry_case(&lot.circuit, &p, &w, &s.columns, s.out.limbs[j], j, "s");
+    field_carry_case(&lot.circuit, &p, &w, &s.columns, s.out.limbs()[j], j, "s");
     // `v·s = q·V + r`: a signed product column, `r_j` moved.
-    let r = lot.thr.r.limbs[j];
+    let r = lot.thr.r.limbs()[j];
     field_carry_case(&lot.circuit, &p, &w, &lot.thr.identity, r, j, "identity");
     // `ticket_int`: a conversion column.
     let t = &lot.ticket;
@@ -496,7 +502,7 @@ fn field_carry_rejected<S: AirSuite>() {
         &p,
         &w,
         &t.columns,
-        t.ticket.limbs[j],
+        t.ticket.limbs()[j],
         j,
         "ticket",
     );
@@ -557,7 +563,7 @@ fn limb_out_of_range_rejected<S: AirSuite>() {
             .find(|&a| value(&lot.circuit, &honest, limbs[a + 1]) != S::F::ZERO)
             .expect("a non-zero limb")
     };
-    let (q, r) = (&lot.thr.q.limbs, &lot.thr.r.limbs);
+    let (q, r) = (&lot.thr.q.limbs(), &lot.thr.r.limbs());
     let a = pick(q);
     limb_range_case(&lot.circuit, &p, &w, q[a], (q[a + 1], -1), 0, "q");
     let a = pick(r);
@@ -575,7 +581,7 @@ fn limb_out_of_range_rejected<S: AirSuite>() {
     let s = &lot.thr.s;
     let j = carried(&s.columns);
     let carry = s.columns.carries[j].expect("a carry");
-    limb_range_case(&lot.circuit, &p, &w, s.out.limbs[j], (carry, -1), 1, "s");
+    limb_range_case(&lot.circuit, &p, &w, s.out.limbs()[j], (carry, -1), 1, "s");
     let t = &lot.ticket;
     let j = carried(&t.columns);
     let carry = t.columns.carries[j].expect("a carry");
@@ -583,7 +589,7 @@ fn limb_out_of_range_rejected<S: AirSuite>() {
         &lot.circuit,
         &p,
         &w,
-        t.ticket.limbs[j],
+        t.ticket.limbs()[j],
         (carry, -1),
         1,
         "ticket",
@@ -629,7 +635,7 @@ fn ticket_alias_rejected<S: AirSuite>() {
                 let start = first_row(&digits[i]);
                 let end = digits
                     .get(i + 1)
-                    .map_or_else(|| first_row(&lot.ticket.ticket.limbs), |l| first_row(l));
+                    .map_or_else(|| first_row(lot.ticket.ticket.limbs()), |l| first_row(l));
                 match r {
                     Err(CheckError::Constraint { row }) => assert!(
                         (start..end).contains(&row),
@@ -727,8 +733,13 @@ fn cross_limb_split_rejected<S: AirSuite>() {
         // `from_encoding`: rejected.
         let lot = lottery_circuit::<S>(false);
         let inst = Instance::<S>::new(STAKES[1], v, random_digest::<S>(&mut rng));
-        let overrides: Vec<(Wire, S::F)> =
-            lot.v.limbs.iter().copied().zip(x.iter().copied()).collect();
+        let overrides: Vec<(Wire, S::F)> = lot
+            .v
+            .limbs()
+            .iter()
+            .copied()
+            .zip(x.iter().copied())
+            .collect();
         let binding = rows_of(&lot.circuit, lot.v_enc[0]);
         assert_eq!(binding.len(), 1, "e_0 is in its binding only");
         assert_eq!(
@@ -759,12 +770,12 @@ fn mul_add_exact<S: AirSuite>() {
     gadgets::range_limbs(&mut b, &xw, m);
     gadgets::range_limbs(&mut b, &yw, m);
     gadgets::range_limbs(&mut b, &aw, m);
-    let x = BigLimbs { limbs: xw, m };
-    let y = BigLimbs { limbs: yw, m };
-    let a = BigLimbs { limbs: aw, m };
+    let x = BigLimbs::assume_ranged(&xw, m);
+    let y = BigLimbs::assume_ranged(&yw, m);
+    let a = BigLimbs::assume_ranged(&aw, m);
     let z = gadgets::mul_add_wires(&mut b, &x, &y, Some(&a), out);
     let publics = b.public(out);
-    for (&zl, &p) in z.out.limbs.iter().zip(&publics) {
+    for (&zl, &p) in z.out.limbs().iter().zip(&publics) {
         b.assert_eq(zl, p);
     }
     let circuit = b.build();
@@ -887,10 +898,7 @@ fn gate_counts<S: AirSuite>() {
     let n_v = l * bits / m;
     let n_t = k_pub::<S>() * bits / m;
     let n_r = r_limbs::<S>();
-    let as_big = |w: &[Wire]| BigLimbs {
-        limbs: w.to_vec(),
-        m,
-    };
+    let as_big = |w: &[Wire]| BigLimbs::assume_ranged(w, m);
     let counts = [
         (
             "from_encoding(v)",

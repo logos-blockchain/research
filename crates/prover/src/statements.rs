@@ -203,7 +203,15 @@ where
     ZkStarkConfig<S, EF, W, D, SALT>: CircuitConfig<S> + ReplayConfig<S, EF, W, D, SALT>,
 {
     /// A zero-knowledge proof of ZKTransfer for `public` and `witness`, with
-    /// its outputs (`check_transfer`'s), `msg` bound.
+    /// its outputs (`check_transfer`'s), `msg` bound. A public of other slot
+    /// counts than the prepared circuit's `(4, 8)` is an `Err`.
+    ///
+    /// # Panics
+    ///
+    /// On a witness of another shape than the public's (`check_transfer`:
+    /// other slot counts, paths of other than `DEPTH` levels, digests or
+    /// secrets of other lengths; spec §6.2: it is not a witness of the
+    /// statement).
     #[allow(clippy::type_complexity)]
     pub fn prove(
         &self,

@@ -194,7 +194,9 @@ impl<S: AirSuite> Circuit<S> {
     }
 
     /// The largest constraint degree of the AIR, the packed LogUp columns
-    /// included (non-ZK configuration). At most 3 (handover 10).
+    /// included (non-ZK configuration): 3 on the Poseidon2 suites; 5 on the
+    /// RPO suites, whose rows check one round at degree 4, so that Plonky3
+    /// packs the LogUp columns up to `2^2 + 1` in their quotient bucket.
     pub fn max_constraint_degree(&self) -> usize {
         self.air.max_constraint_degree()
     }

@@ -366,7 +366,15 @@ fn borrow_chain_diff_out_of_range_rejected<S: AirSuite>() {
             let (x, y) = (rng.random::<u64>(), rng.random::<u64>());
             let (av, cv) = (x.max(y), x.min(y));
             let w = chain_witness::<S>(av, cv);
-            assert_eq!(check_with(&circuit, &[], &w, &[]).is_ok(), !asserted);
+            // `a ≥ c` honestly: `assert_lt` fails on its last column (last
+            // borrow the constant 0), the circuit's last gate row;
+            // `borrow_chain` outputs the borrow and holds.
+            let expected = if asserted {
+                at(last_row(&circuit))
+            } else {
+                Ok(())
+            };
+            assert_eq!(check_with(&circuit, &[], &w, &[]), expected);
             let beta_prev = u64::from((cv & mask) < (av & mask) + 1);
             let diff = fe::<S>(cv >> low) - fe::<S>(av >> low) - fe::<S>(beta_prev);
             let last = &wires.diffs[l - 1];

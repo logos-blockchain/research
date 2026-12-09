@@ -134,7 +134,16 @@ fn panic_message(payload: &(dyn Any + Send)) -> Option<&str> {
 /// inversion of zero elsewhere, deterministic (a prover bug), not bad luck.
 ///
 /// [`ZkConfig::prove_with`] passes operating-system entropy and
-/// [`Challenges::is_good`]; tests inject their own.
+/// [`Challenges::is_good`]; tests and the benchmark inject their own.
+///
+/// **Entropy contract.** `entropy` must return fresh, uniformly random
+/// bytes on every call (one call per attempt), as [`crate::os_entropy`]
+/// does: the zero-knowledge claim assumes it. With constant or repeated
+/// entropy the hedge still keeps the randomness of two different
+/// statements, configurations, witnesses or attempts apart, but identical
+/// inputs give the identical proof, so two proofs of the same witness are
+/// linkable. An `Err` from `entropy` is returned as
+/// [`ZkProveError::Entropy`], never replaced by a fallback.
 #[allow(clippy::too_many_arguments)]
 pub fn prove_until_good<S, EF, const W: usize, const D: usize, const SALT: usize>(
     config: &ZkConfig<S, EF, W, D, SALT>,
@@ -311,8 +320,15 @@ where
 }
 
 /// The token of [`ReplayConfig::attempt`]; constructed in this crate only,
-/// so that no caller outside it builds a proving configuration from a root
-/// of its choice (a public one would hide nothing).
+/// so that the retry loop's own attempt constructor is not part of the
+/// public API. It does not make a hand-built proving configuration
+/// impossible: [`ZkStarkConfig`], `ZkMmcs::new`, `HidingFriPcs::new`,
+/// [`ProofRng`]'s constructors and [`ProofChallenger::new`] are public, and
+/// `Circuit::prove`, `Circuit::prove_with` and `Prepared::new` accept such a
+/// configuration. A proof made that way skips the O6 binding, the
+/// replay-and-retry loop and the fresh entropy (a configuration from a
+/// public root hides nothing); only [`ZkConfig`]'s proving paths are prover
+/// A.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub struct Sealed(());
@@ -325,8 +341,8 @@ pub trait ReplayConfig<S: AirSuite, EF, const W: usize, const D: usize, const SA
     StarkGenericConfig + Sized
 {
     /// The configuration of an attempt, its generators forked from `root`,
-    /// its transcript bound by `binding`. Sealed: only this crate builds a
-    /// proving configuration.
+    /// its transcript bound by `binding`. Sealed: only this crate calls it
+    /// ([`Sealed`]).
     #[doc(hidden)]
     fn attempt(
         token: Sealed,
