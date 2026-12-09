@@ -18,6 +18,8 @@
 //! - [`table`]: the resumable CSV.
 //! - [`report`]: the document's Markdown tables, from the CSV.
 //! - [`progress`]: the progress log of a long run.
+//! - [`trace_map`]: the trace maps (binary `trace_map`): where each
+//!   statement circuit's trace goes, by component, with its proof bytes.
 //!
 //! Only the suites' own proof hash (Poseidon2 or RPO, spec §1.5) appears; the
 //! extensions are GL³, GL⁵, KB⁵ and KB⁸ (never GL², KB⁴: security review
@@ -29,6 +31,7 @@ pub mod report;
 pub mod rows;
 pub mod spec;
 pub mod table;
+pub mod trace_map;
 
 pub use measure::{Breakdown, Measured, ProofStats, measure};
 pub use rows::{Figures, Instances, Row, Status, evaluate};
