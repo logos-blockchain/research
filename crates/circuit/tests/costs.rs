@@ -25,7 +25,9 @@ fn shapes_cover_every_statement_and_suite() {
                 s.gate_rows.max(s.hash_rows).max(256).next_power_of_two()
             );
             assert!(s.height_without_lottery <= s.height);
-            assert!(s.max_degree <= 3, "{statement} {suite}");
+            // The AIR's 3 (kb-rpo: 4), the non-zero-knowledge LogUp packing
+            // within the quotient bucket up to 5.
+            assert!(s.max_degree <= 5, "{statement} {suite}");
             assert!(s.periodic_columns > 0 && s.preprocessed_columns > 0);
             assert_eq!(s.lottery_rows.is_some(), statement != "ZKTransfer");
             assert_eq!(s.pow_rows.is_some(), statement == "PoQ");

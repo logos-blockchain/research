@@ -63,7 +63,9 @@ fn pol_proof_bytes_unchanged() {
         ("gl-p2", 160345, 0xebf7_65cd_af01_249c),
         ("gl-rpo", 149591, 0x0886_ec0a_f368_80fb),
         ("kb-p2", 166897, 0x25c0_a5a5_25e2_f4e9),
-        ("kb-rpo", 139531, 0x6503_d5a2_cd70_7a6a),
+        // kb-rpo re-pinned with its folded layout (one round per row, height
+        // 4096 → 2048): 139 531 bytes, 0x6503_d5a2_cd70_7a6a before.
+        ("kb-rpo", 126015, 0x65d3_969e_243e_505e),
     ];
     for ((name, (len, fingerprint)), (e_name, e_len, e_fp)) in got.into_iter().zip(expected) {
         assert_eq!(name, e_name);

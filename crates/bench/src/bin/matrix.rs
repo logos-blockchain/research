@@ -102,7 +102,8 @@ fn main() {
     if a.markdown {
         let records = table::read(&csv).expect("read the CSV");
         print!("{}", pq_bench::report::markdown(&records, &a.out));
-        let instances = Instances::build();
+        // The committed matrix describes AIR version 1.
+        let instances = Instances::air_v1();
         let main = rows::main_rows(&instances, QUERY_POW, MAX_GRINDING);
         println!("\n## FRI shape landscape (expected bytes, cap 0)\n");
         print!("{}", pq_bench::report::landscape(&instances, &main));

@@ -1015,8 +1015,8 @@ string `b` as `[|b|] ‖ bytes_to_elems(b)` (its byte length as one element, the
 the encoding of Plonky3's `observe_seed`), a list of elements as its element count
 followed by the elements.
 
-1. The statement ID, a byte string (ASCII): `"logos-pq/ZKTransfer/v1"`,
-   `"logos-pq/PoL/v1"` or `"logos-pq/PoQ/v1"`.
+1. The statement ID, a byte string (ASCII): `"logos-pq/ZKTransfer/v2"`,
+   `"logos-pq/PoL/v2"` or `"logos-pq/PoQ/v2"`.
 2. The suite name, a byte string (ASCII): `"gl-p2"`, `"gl-rpo"`, `"kb-p2"` or
    `"kb-rpo"` (§1.1).
 3. The configuration, a list of 13 elements in this order: the extension degree `k`;
@@ -1038,19 +1038,24 @@ followed by the elements.
 *Circuit digest serialization (normative).* A list of elements, every integer (all
 `< p`) as one element and every field element as itself, in this order:
 
-1. the shape: `[log2 h, w_main, w_prep, n_pub, n_per, n_pin]`: in this order, `log2`
-   of the AIR's trace height `h` (before any zero-knowledge randomization), the main
-   width, the preprocessed width, the number of public values, the number of periodic
-   columns, and the number of input ports of the hash part (`0` without a hash part);
+1. the shape: `[log2 h, w_main, w_prep, n_pub, n_per, n_pin, n_pout]`: in this order,
+   `log2` of the AIR's trace height `h` (before any zero-knowledge randomization), the
+   main width, the preprocessed width, the number of public values, the number of
+   periodic columns, and the numbers of input and of output ports of the hash part
+   (`0` each without a hash part);
 2. the periodic columns, in column order: for each, its length (its period), then its
    values in row order (the round constants and selectors, the port selectors);
 3. the row-0 tuples of the wire bus, in order: their number, then for each
    `[id, 0, i, n]` if its value is public value `i`, or `[id, 1, c, n]` if it is the
    constant `c`, with `n` its count;
 4. the count bounds: the four gate-cell weights, then the input-port weights in port
-   order, then the output-port weight (the last two absent without a hash part);
-5. the suite's constraint constants: on kb-rpo, `c_fin` (`W` elements) then `M⁻¹`
-   (`W × W`, row-major); nothing on the other suites.
+   order, then the output-port weights in port order (the last two absent without a
+   hash part);
+5. the suite's constraint constants outside the periodic columns: on kb-rpo, `c_fin`
+   (`W` elements), then round 0's forward and inverse constants (`W` each: the
+   permutation's first round is checked against its input in the sponge and Jive
+   constraints, and its concluding step is the output expression); nothing on the
+   other suites.
 
 The preprocessed columns are not in it: their commitment is absorbed (note item 9).
 The constraint polynomials themselves (the gate, the bus interactions, the hash rounds)

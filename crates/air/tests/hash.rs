@@ -174,7 +174,10 @@ enum Class {
 fn classes<S: AirSuite>() -> Vec<Class> {
     let perm = PermutationAir::<S>::new(1);
     let perm_trace = perm.generate_trace(&[vec![S::F::ZERO; S::WIDTH]]);
-    let p = check_all_constraints(&perm, &perm_trace, &[], None).total_constraints_per_row;
+    // The standalone AIR's input block (kb-rpo: zero off row 0, the entry
+    // check) is not the hash AIR's: its First and Absorb are.
+    let p = check_all_constraints(&perm, &perm_trace, &[], None).total_constraints_per_row
+        - 2 * PermutationAir::<S>::standalone_input_width();
     let (w, d) = (S::WIDTH, S::DIGEST_LEN);
     [
         (Class::Permutation, p),
@@ -575,10 +578,11 @@ fn row0_state_lanes_fixed<S: AirSuite>() {
     }
 }
 
-/// The `D` rows of call `c`'s digest window, ending at its digest row.
+/// The rows of call `c`'s digest window, ending at its digest row
+/// (`HashAir::window_len`: `D`, 5 on kb-rpo).
 fn window_rows<S: AirSuite>(air: &HashAir<S>, c: usize) -> std::ops::RangeInclusive<usize> {
     let row = air.digest_row(c);
-    row + 1 - S::DIGEST_LEN..=row
+    row + 1 - HashAir::<S>::window_len()..=row
 }
 
 /// The trace of `calls` with the digest cells of call `c` replaced by
@@ -820,7 +824,10 @@ fn preprocessed_shape<S: AirSuite>() {
             (ModeSelector::Hold, !out),
             (ModeSelector::SpongeDigest, sponge && out && last),
             (ModeSelector::JiveDigest, jive && out),
-            (ModeSelector::DigestWindow, last && r + d >= rpp && !out),
+            (
+                ModeSelector::DigestWindow,
+                last && r + HashAir::<S>::window_len() >= rpp && !out,
+            ),
         ];
         for (s, set) in expected {
             assert_eq!(
@@ -1036,12 +1043,14 @@ fn digest_window_held<S: AirSuite>() {
     }
 }
 
-/// Plonky3's symbolic evaluation reports degree 3.
+/// Plonky3's symbolic evaluation reports degree 3 (kb-rpo: 4, its round
+/// checks and the entry of round 0 into First and Absorb).
 fn max_degree<S: AirSuite>() {
     let (air, _) = table_instance::<S>(13);
     let degree =
         get_max_constraint_degree::<S::F, _>(&air, AirLayout::from_air(&air), air.height());
-    assert_eq!(degree, 3, "{}", S::NAME);
+    let expected = if PermutationAir::<S>::folded() { 4 } else { 3 };
+    assert_eq!(degree, expected, "{}", S::NAME);
 }
 
 /// Proves `trace` and verifies the proof; `Err` if the prover panics (its

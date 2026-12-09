@@ -33,8 +33,9 @@
 //! 2. bus `"wire"`: `(id_k, w_k)` with count `cnt_k`, `k = 0..4`.
 //! 3. bus `"wire"` (hash part): each input port `(pin_id_p, Σ_l
 //!    pin_sel_{p,l} · a_l + pin_sel_{p,W} · bit)` with count `pin_cnt_p` (one
-//!    port, two on kb-rpo: layout module), then the output port
-//!    `(pout_id, Σ_e pout_sel_e · h_e)` with count `pout_cnt`. The selectors
+//!    port, four on kb-rpo: layout module), then each output port
+//!    `(pout_id_q, Σ_e pout_sel_{q,e} · h_e)` with count `pout_cnt_q` (one,
+//!    two on kb-rpo). The selectors
 //!    are periodic, the ids and counts preprocessed. Their values have
 //!    degree 2: each sits alone in its fraction column (`1 + 2`).
 //! 4. bus `"byte"`: `(w0)` with count `q_rng`; `(table)` with count `−mult`.
@@ -71,7 +72,7 @@ use p3_lookup::{
 };
 use p3_matrix::dense::RowMajorMatrix;
 use p3_uni_stark::AirConstraints;
-use pq_air::{AirSuite, HashAir, ModeSelector};
+use pq_air::{AirSuite, HashAir, ModeSelector, PermutationAir};
 
 use crate::layout::{BYTE_BUS, HashCols, MAIN, PREP, Row0Tuple, Row0Value, WIRE_BUS};
 
@@ -84,7 +85,8 @@ pub(crate) struct HashPart<F> {
     pub(crate) periodic: Arc<Vec<Vec<F>>>,
     /// The count bound of each input port.
     pub(crate) pin_weight: Vec<u32>,
-    pub(crate) pout_weight: u32,
+    /// The count bound of each output port.
+    pub(crate) pout_weight: Vec<u32>,
 }
 
 impl<F> Clone for HashPart<F> {
@@ -93,7 +95,7 @@ impl<F> Clone for HashPart<F> {
             cols: self.cols.clone(),
             periodic: Arc::clone(&self.periodic),
             pin_weight: self.pin_weight.clone(),
-            pout_weight: self.pout_weight,
+            pout_weight: self.pout_weight.clone(),
         }
     }
 }
@@ -162,7 +164,11 @@ impl<S: AirSuite> StatementAir<S> {
         let row0: u64 = self.row0.iter().map(|t| u64::from(t.n)).sum();
         let cells: u64 = self.weights.iter().map(|&w| u64::from(w)).sum();
         let ports = self.hash.as_ref().map_or(0, |h| {
-            h.pin_weight.iter().map(|&w| u64::from(w)).sum::<u64>() + u64::from(h.pout_weight)
+            h.pin_weight
+                .iter()
+                .chain(&h.pout_weight)
+                .map(|&w| u64::from(w))
+                .sum::<u64>()
         });
         // The byte query: `q_rng ≤ 1`; the table side declares 0.
         row0 + cells + ports + 1
@@ -215,15 +221,17 @@ impl<S: AirSuite> StatementAir<S> {
     /// The serialization of the circuit digest (spec §2.6 O6 item 4), every
     /// integer as one element:
     ///
-    /// 1. the shape `[log2 h, w_main, w_prep, n_pub, n_per, n_pin]`;
+    /// 1. the shape `[log2 h, w_main, w_prep, n_pub, n_per, n_pin, n_pout]`;
     /// 2. each periodic column, in column order: its length, then its values;
     /// 3. the row-0 tuples of the wire bus: their number, then each as
     ///    `[id, 0, i, n]` (public value `i`) or `[id, 1, c, n]` (constant
     ///    `c`), `n` its count;
     /// 4. the count bounds: the four gate cells', then (with a hash part)
-    ///    each input port's and the output port's;
-    /// 5. the suite's constraint constants: `c_fin` then `M⁻¹` (row-major) on
-    ///    kb-rpo, nothing on the other suites.
+    ///    each input port's, then each output port's;
+    /// 5. the suite's constraint constants outside the periodic columns
+    ///    (`PermutationAir::constraint_constants`): on kb-rpo `c_fin`, then
+    ///    round 0's forward and inverse constants; nothing on the other
+    ///    suites.
     ///
     /// The preprocessed columns are not in it (their commitment is the
     /// verifier key's).
@@ -234,6 +242,7 @@ impl<S: AirSuite> StatementAir<S> {
         };
         let periodic = BaseAir::<S::F>::periodic_columns(self);
         let pins = self.hash.as_ref().map_or(0, |h| h.cols.pins.len());
+        let pouts = self.hash.as_ref().map_or(0, |h| h.cols.pouts.len());
         let mut out: Vec<S::F> = [
             self.height.trailing_zeros() as usize,
             BaseAir::<S::F>::width(self),
@@ -241,6 +250,7 @@ impl<S: AirSuite> StatementAir<S> {
             self.n_public,
             periodic.len(),
             pins,
+            pouts,
         ]
         .map(int)
         .to_vec();
@@ -259,12 +269,9 @@ impl<S: AirSuite> StatementAir<S> {
         out.extend(self.weights.map(|w| int(w as usize)));
         if let Some(hash) = &self.hash {
             out.extend(hash.pin_weight.iter().map(|&w| int(w as usize)));
-            out.push(int(hash.pout_weight as usize));
+            out.extend(hash.pout_weight.iter().map(|&w| int(w as usize)));
         }
-        if let (Some(c_fin), Some(m_inv)) = (S::concluding_constants(), S::concluding_inverse()) {
-            out.extend_from_slice(c_fin);
-            out.extend_from_slice(m_inv);
-        }
+        out.extend(PermutationAir::<S>::constraint_constants());
         out
     }
 
@@ -480,18 +487,20 @@ impl<S: AirSuite> StatementAir<S> {
                 Count::bounded(pre(pin.cnt), weight),
             );
         }
-        // The output port: digest element e (periodic selectors).
-        let pout = h
-            .iter()
-            .zip(cols.pout_sel.clone())
-            .fold(AB::Expr::ZERO, |acc, (&cell, sel)| {
-                acc + per(sel) * cell.into()
-            });
-        builder.push_interaction(
-            WIRE_BUS,
-            [pre(cols.pout_id), pout],
-            Count::bounded(pre(cols.pout_cnt), hash.pout_weight),
-        );
+        // The output ports: a digest element each (periodic selectors).
+        for (pout, &weight) in cols.pouts.iter().zip(&hash.pout_weight) {
+            let value = h
+                .iter()
+                .zip(pout.sel.clone())
+                .fold(AB::Expr::ZERO, |acc, (&cell, sel)| {
+                    acc + per(sel) * cell.into()
+                });
+            builder.push_interaction(
+                WIRE_BUS,
+                [pre(pout.id), value],
+                Count::bounded(pre(pout.cnt), weight),
+            );
+        }
     }
 }
 
@@ -533,7 +542,7 @@ mod tests {
         let u = |x: S::F| x.as_canonical_u64() as usize;
         let periodic = BaseAir::<S::F>::periodic_columns(air);
         let hash = air.hash.as_ref().expect("a hash part");
-        let shape: Vec<usize> = ser[..6].iter().map(|&x| u(x)).collect();
+        let shape: Vec<usize> = ser[..7].iter().map(|&x| u(x)).collect();
         assert_eq!(
             shape,
             [
@@ -543,10 +552,11 @@ mod tests {
                 BaseAir::<S::F>::num_public_values(air),
                 BaseAir::<S::F>::num_periodic_columns(air),
                 hash.cols.pins.len(),
+                hash.cols.pouts.len(),
             ]
         );
         assert!(!periodic.is_empty());
-        let mut at = 6;
+        let mut at = 7;
         for column in periodic.iter() {
             assert_eq!(u(ser[at]), column.len());
             assert_eq!(&ser[at + 1..at + 1 + column.len()], &column[..]);
@@ -582,15 +592,19 @@ mod tests {
             assert_eq!(u(ser[at]), w as usize);
             at += 1;
         }
-        assert_eq!(u(ser[at]), hash.pout_weight as usize);
-        at += 1;
+        for &w in &hash.pout_weight {
+            assert_eq!(u(ser[at]), w as usize);
+            at += 1;
+        }
         let mut constants = Vec::new();
         if S::NAME == "kb-rpo" {
+            // c_fin, then round 0's forward and inverse constants.
             constants.extend_from_slice(S::concluding_constants().expect("c_fin"));
-            constants.extend_from_slice(S::concluding_inverse().expect("M⁻¹"));
-            assert_eq!(constants.len(), S::WIDTH + S::WIDTH * S::WIDTH);
+            constants.extend_from_slice(S::round_constants(0));
+            constants.extend_from_slice(S::round_constants(1));
+            assert_eq!(constants.len(), 3 * S::WIDTH);
         } else {
-            assert!(S::concluding_constants().is_none() && S::concluding_inverse().is_none());
+            assert!(S::concluding_constants().is_none());
         }
         assert_eq!(&ser[at..], &constants[..]);
     }
@@ -635,7 +649,7 @@ mod tests {
         a.weights[3] += 1;
         changed.push(("gate weight", a));
         let mut a = air.clone();
-        a.hash.as_mut().expect("a hash part").pout_weight += 1;
+        a.hash.as_mut().expect("a hash part").pout_weight[0] += 1;
         changed.push(("output-port weight", a));
         for (what, a) in changed {
             assert_ne!(a.digest_input(), base, "{}: {what}", S::NAME);

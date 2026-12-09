@@ -427,10 +427,19 @@ fn bit_hold_attack_rejected<S: AirSuite>() {
             "b = {b}: the swap without the flip"
         );
         // Row 0 holds ¬b: Link and the port both hold, the hold does not.
+        // Where the bit's port is on row 0 itself (kb-rpo: slot W = 24 on
+        // row 0 of port 3), Link and the port read one cell and the flip
+        // unbalances the bus.
         trace.set(start, bit, S::F::from_bool(!b));
+        let port_on_row_0 = S::WIDTH.is_multiple_of(PermutationAir::<S>::rows_per_permutation());
+        let expected = if port_on_row_0 {
+            Err(CheckError::Bus)
+        } else {
+            Err(CheckError::Constraint { row: start })
+        };
         assert_eq!(
             p.circuit.check(&trace, &root),
-            Err(CheckError::Constraint { row: start }),
+            expected,
             "b = {b}: the bit read by Link differs from the port's"
         );
     }
@@ -757,18 +766,44 @@ fn statement_lanes_bound<S: AirSuite>() {
             *total += n;
         }
     }
-    assert!(per_port.iter().all(|&n| n > 0), "{}: {per_port:?}", S::NAME);
+    // A port whose slots are all past the lanes (kb-rpo's fourth, the Merkle
+    // bit alone) reads a lane no statement binds to a port.
+    let rpp = PermutationAir::<S>::rows_per_permutation();
+    for (port, &n) in per_port.iter().enumerate() {
+        let lanes = port * rpp < S::WIDTH;
+        assert!(n > 0 || !lanes, "{}: {per_port:?}", S::NAME);
+    }
 }
 
-/// The shape of a circuit with hash calls: the AIR's degree stays 3 with the
-/// ports (each degree-2 port tuple alone in its fraction column: 6 auxiliary
-/// columns, 7 with kb-rpo's second input port).
+/// The shape of a circuit with hash calls: the AIR's degree is the
+/// permutation's (3, kb-rpo 4) with the ports (each degree-2 port tuple alone
+/// in its fraction column: the accumulator, the gate columns, the byte
+/// column and one per port beyond the first input port).
 fn degree_and_aux<S: AirSuite>() {
     let t = table_circuit::<S>(2);
-    assert_eq!(t.circuit.max_constraint_degree(), 3);
+    // Without zero knowledge, kb-rpo's degree-4 AIR has a quotient bucket of
+    // 4 chunks, and Plonky3 packs its LogUp columns up to degree 5 in it.
+    let degree = if PermutationAir::<S>::folded() { 5 } else { 3 };
+    assert_eq!(t.circuit.max_constraint_degree(), degree);
     let shape = t.circuit.shape();
-    // One fraction column per input port: kb-rpo has two.
-    assert_eq!(shape.aux_ext_cols, 5 + input_ports::<S>(), "{shape:?}");
+    let ports = input_ports::<S>() + HashAir::<S>::digest_ports();
+    // Without zero knowledge (packing budget 3, kb-rpo 5): the accumulator,
+    // two gate columns, one per port, the byte column; kb-rpo packs the four
+    // gate tuples with the row-0 tuples and its six ports two by two.
+    let plain = if PermutationAir::<S>::folded() {
+        6
+    } else {
+        4 + ports
+    };
+    assert_eq!(shape.aux_ext_cols, plain, "{shape:?}");
+    // In zero knowledge (budget 4): three gate tuples with the row-0 tuples,
+    // the fourth with the first input port, every other port alone, the byte
+    // column.
+    assert_eq!(
+        t.circuit.constraint_shape(true).lookups,
+        2 + ports,
+        "{shape:?}"
+    );
     assert_eq!(
         shape.main,
         5 + HashAir::<S>::main_width() + 1,

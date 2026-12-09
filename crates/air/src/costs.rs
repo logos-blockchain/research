@@ -502,9 +502,11 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
          - AIR: `PermutationAir`, independent permutations, one row per round \
          (RPO: per half-round), rows per permutation a power of two (idle \
          rows, identity transitions, before the output row: gl-p2 30 rounds \
-         in 32 rows, gl-rpo 14 in 16); kb-rpo paired, both half-rounds of a \
-         round checked across two rows and the concluding step folded into \
-         the last pair (16 rows); round constants and selectors **periodic** \
+         in 32 rows, gl-rpo 14 in 16); kb-rpo one round per row at degree \
+         4, its input on an input block of row 0 (folded into the sponge \
+         and Jive AIR's input constraints there) and the concluding step \
+         folded into the output (8 rows); round constants and selectors \
+         **periodic** \
          (one period per \
          permutation, evaluated by the verifier, not committed): no \
          preprocessed column. Padding: permutations of the zero state. The \

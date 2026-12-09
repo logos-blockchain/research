@@ -37,11 +37,11 @@ pub struct StatementId {
 
 impl StatementId {
     /// ZKTransfer (spec §6): `msg`, 32 bytes.
-    pub const ZK_TRANSFER: Self = Self::new("logos-pq/ZKTransfer/v1", &[MSG_BYTES]);
+    pub const ZK_TRANSFER: Self = Self::new("logos-pq/ZKTransfer/v2", &[MSG_BYTES]);
     /// PoL (spec §7): `msg`, 32 bytes.
-    pub const POL: Self = Self::new("logos-pq/PoL/v1", &[MSG_BYTES]);
+    pub const POL: Self = Self::new("logos-pq/PoL/v2", &[MSG_BYTES]);
     /// PoQ (spec §8): `k_part_one`, then `k_part_two`, 16 bytes each.
-    pub const POQ: Self = Self::new("logos-pq/PoQ/v1", &[K_PART_BYTES, K_PART_BYTES]);
+    pub const POQ: Self = Self::new("logos-pq/PoQ/v2", &[K_PART_BYTES, K_PART_BYTES]);
 
     /// The statement `name` with byte inputs of the lengths `byte_lengths`,
     /// in order.
@@ -253,7 +253,7 @@ mod tests {
         let d = digest::<S>(100);
         let b = Binding::new::<S>(&StatementId::POQ, &cfg, &d, &[&k_one, &k_two]).expect("binding");
         let mut expected = Vec::new();
-        for bytes in [b"logos-pq/PoQ/v1".as_slice(), S::NAME.as_bytes()] {
+        for bytes in [StatementId::POQ.name().as_bytes(), S::NAME.as_bytes()] {
             expected.push(f(bytes.len()));
             expected.extend(bytes_to_elems::<S::F>(bytes));
         }
@@ -278,8 +278,13 @@ mod tests {
         } else {
             7
         };
-        let without = Binding::new::<S>(&StatementId::new("logos-pq/PoQ/v1", &[]), &cfg, &d, &[])
-            .expect("binding");
+        let without = Binding::new::<S>(
+            &StatementId::new(StatementId::POQ.name(), &[]),
+            &cfg,
+            &d,
+            &[],
+        )
+        .expect("binding");
         assert_eq!(b.elems().len() - without.elems().len(), 2 * per_k);
         let msg = Binding::new::<S>(&StatementId::POL, &cfg, &d, &[&[0u8; 32]]).expect("binding");
         let per_msg = if S::F::ORDER_U64 > u32::MAX as u64 {
@@ -303,7 +308,8 @@ mod tests {
         let mut others = vec![
             Binding::new::<S>(&StatementId::ZK_TRANSFER, &cfg, &d, &[&msg]),
             Binding::new::<S>(
-                &StatementId::new("logos-pq/PoL/v2", &[32]),
+                // Another version of the statement.
+                &StatementId::new("logos-pq/PoL/v999", &[32]),
                 &cfg,
                 &d,
                 &[&msg],
@@ -358,7 +364,7 @@ mod tests {
         short[31] = 0;
         let zero_end = Binding::new::<S>(&StatementId::POL, &cfg, &d, &[&short]).expect("binding");
         let declared_31 = Binding::new::<S>(
-            &StatementId::new("logos-pq/PoL/v1", &[31]),
+            &StatementId::new(StatementId::POL.name(), &[31]),
             &cfg,
             &d,
             &[&short[..31]],

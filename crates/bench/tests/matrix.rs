@@ -136,7 +136,8 @@ fn main_row_set_is_the_matrix() {
 
 #[test]
 fn poq_baseline_and_grinding_row_sets() {
-    let instances = Instances::build();
+    // The row sets of the committed matrix: its AIR (version 1).
+    let instances = Instances::air_v1();
     let main = rows::main_rows(&instances, QUERY_POW, MAX_GRINDING);
 
     // PoQ: the three roles at one configuration per regime, the smallest of
@@ -489,7 +490,8 @@ fn committed() -> Vec<Record> {
 /// expected bytes). Calculator only: nothing is proven.
 #[test]
 fn committed_csv_matches_the_calculator() {
-    let instances = Instances::build();
+    // The committed rows describe AIR version 1 (`Instances::air_v1`).
+    let instances = Instances::air_v1();
     let records = committed();
     let first_measured = table::COLUMNS
         .iter()

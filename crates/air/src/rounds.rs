@@ -106,10 +106,10 @@ pub trait AirSuite: Suite {
     fn concluding_constants() -> Option<&'static [Self::F]>;
 
     /// The inverse of the RPO linear layer `M`, row-major (`WIDTH × WIDTH`),
-    /// for a suite with a concluding step: the paired layout of the
-    /// permutation AIR reads the last half-round's output back from the
-    /// permutation's output, `t = M⁻¹·(o − c_fin)` (`permutation.rs`).
-    /// `None` for the suites without a concluding step.
+    /// for a suite with a concluding step: the folded layout of the
+    /// permutation AIR reads a permutation's input back from its row 0,
+    /// round 0's output (`PermutationAir::inputs`, tests and tooling; no
+    /// constraint uses it). `None` for the suites without a concluding step.
     fn concluding_inverse() -> Option<&'static [Self::F]> {
         None
     }
@@ -183,7 +183,7 @@ pub fn permute_by_rounds<S: AirSuite>(state: &mut [S::F]) {
 ///
 /// `const` so that `apply_round` evaluates it once per suite, at compile time
 /// (the casts are lossless: `u64` into `i128`, and back from `[0, n)`).
-const fn inverse_exponent(alpha: u64, n: u64) -> u64 {
+pub(crate) const fn inverse_exponent(alpha: u64, n: u64) -> u64 {
     // Extended Euclid on (n, alpha), tracking the coefficient of alpha.
     let (mut r0, mut r1) = (n as i128, alpha as i128);
     let (mut t0, mut t1) = (0i128, 1i128);

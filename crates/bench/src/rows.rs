@@ -100,7 +100,71 @@ impl Instances {
     pub fn get(&self, suite_ext: SuiteExt, statement: Statement) -> &Instance {
         &self.0[&(suite_ext.suite(), statement.circuit())]
     }
+
+    /// The zero-knowledge instances of AIR version 1, the AIR the matrix of
+    /// `docs/benchmarks/2026-12-09-prover-a-matrix.csv` was sized and
+    /// measured on (RPO checked one half-round per row, kb-rpo in the paired
+    /// layout, the schedule's preprocessed columns uncompressed), recorded
+    /// from its circuits before the AIR optimization: the committed rows are
+    /// evaluated against these, never against the current circuits.
+    pub fn air_v1() -> Self {
+        let mut map = BTreeMap::new();
+        for &(suite, circuit, v) in AIR_V1 {
+            let [
+                log_trace,
+                n_constraints,
+                degree,
+                chunks,
+                points,
+                lookups,
+                interactions,
+                width,
+            ] = [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]];
+            let instance = Instance {
+                log_trace,
+                n_constraints,
+                degree,
+                quotient_chunks: chunks,
+                opening_points: points,
+                heights: vec![log_trace],
+                lookups: Some(pq_security::LogUp {
+                    columns: lookups,
+                    interactions,
+                    max_message_width: width,
+                }),
+                columns: pq_security::Columns::Committed {
+                    main: v[8],
+                    main_next: v[9] == 1,
+                    prep: v[10],
+                    prep_next: v[11] == 1,
+                },
+            };
+            map.insert((suite, circuit), instance);
+        }
+        Self(map)
+    }
 }
+
+/// AIR version 1's zero-knowledge instances ([`Instances::air_v1`]): per
+/// suite and circuit, `[log_trace, constraints, degree, quotient chunks,
+/// opening points, LogUp columns, LogUp interactions, widest tuple, main,
+/// main read on the next row, preprocessed, preprocessed read on the next
+/// row]`.
+#[rustfmt::skip]
+const AIR_V1: &[(&str, CircuitKind, [usize; 12])] = &[
+    ("gl-p2", CircuitKind::Transfer, [14, 134, 4, 8, 2, 4, 83, 2, 58, 1, 45, 0]),
+    ("gl-p2", CircuitKind::Pol, [14, 134, 4, 8, 2, 4, 44, 2, 58, 1, 45, 0]),
+    ("gl-p2", CircuitKind::Poq, [14, 134, 4, 8, 2, 4, 49, 2, 58, 1, 45, 0]),
+    ("gl-rpo", CircuitKind::Transfer, [13, 218, 4, 8, 2, 4, 83, 2, 70, 1, 45, 0]),
+    ("gl-rpo", CircuitKind::Pol, [13, 218, 4, 8, 2, 4, 44, 2, 70, 1, 45, 0]),
+    ("gl-rpo", CircuitKind::Poq, [13, 218, 4, 8, 2, 4, 49, 2, 70, 1, 45, 0]),
+    ("kb-p2", CircuitKind::Transfer, [14, 214, 4, 8, 2, 4, 150, 2, 87, 1, 62, 0]),
+    ("kb-p2", CircuitKind::Pol, [14, 214, 4, 8, 2, 4, 81, 2, 87, 1, 62, 0]),
+    ("kb-p2", CircuitKind::Poq, [14, 214, 4, 8, 2, 4, 85, 2, 87, 1, 62, 0]),
+    ("kb-rpo", CircuitKind::Transfer, [13, 287, 4, 8, 2, 5, 151, 2, 87, 1, 64, 0]),
+    ("kb-rpo", CircuitKind::Pol, [13, 287, 4, 8, 2, 5, 82, 2, 87, 1, 64, 0]),
+    ("kb-rpo", CircuitKind::Poq, [13, 287, 4, 8, 2, 5, 86, 2, 87, 1, 64, 0]),
+];
 
 /// Whether a row is proven.
 #[derive(Clone, Debug, PartialEq, Eq)]
