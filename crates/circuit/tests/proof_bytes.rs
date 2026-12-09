@@ -60,14 +60,14 @@ fn pol_proof_bytes_unchanged() {
     // scalar permutation, scalar Merkle trees), in a default and a
     // `-C target-cpu=native` build (the same bytes).
     let expected: [(&str, usize, u64); 4] = [
-        ("gl-p2", 160345, 0xebf7_65cd_af01_249c),
-        // gl-rpo re-pinned with one round per row (height 4096 → 2048):
-        // 149 591 bytes, 0x0886_ec0a_f368_80fb before.
-        ("gl-rpo", 129699, 0x6f1d_9afa_4c66_3376),
-        ("kb-p2", 166897, 0x25c0_a5a5_25e2_f4e9),
-        // kb-rpo re-pinned with its folded layout (one round per row, height
-        // 4096 → 2048): 139 531 bytes, 0x6503_d5a2_cd70_7a6a before.
-        ("kb-rpo", 126015, 0x65d3_969e_243e_505e),
+        // Re-pinned with the compressed schedule columns (the mask's
+        // selectors, periodic `Hold` and byte table) after the RPO suites'
+        // one round per row; before: gl-p2 160 345 B, gl-rpo 129 699 B,
+        // kb-p2 166 897 B, kb-rpo 126 015 B.
+        ("gl-p2", 159377, 0xf61e_04ca_9b35_5299),
+        ("gl-rpo", 130139, 0x1bd0_c251_155f_6f83),
+        ("kb-p2", 162737, 0x3f91_4354_f17a_c13c),
+        ("kb-rpo", 120055, 0x6f92_b5af_f389_47fc),
     ];
     for ((name, (len, fingerprint)), (e_name, e_len, e_fp)) in got.into_iter().zip(expected) {
         assert_eq!(name, e_name);

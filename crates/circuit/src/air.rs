@@ -9,8 +9,10 @@
 //! - Hash part (circuits with hash calls), with `a`, `h`, `bit` the absorbed,
 //!   digest and bit cells, primes the next row's:
 //!   - the `HashAir` constraints on its columns (`HashAir::eval_rows`, with
-//!     the round constants and selectors periodic; degree 3);
-//!   - `jive_row · bit · (1 − bit) = 0` (degree 3): a Merkle bit is boolean;
+//!     the round constants and selectors, `Hold` and the output-row
+//!     selector periodic; degree 3, RPO 4);
+//!   - `Jive · bit · (1 − bit) = 0` (degree 3, `HashAir`'s Jive selector):
+//!     a Merkle bit is boolean;
 //!   - `Hold · (bit' − bit) = 0` (degree 2): the bit is held across its
 //!     permutation, like the absorbed cells (`HashAir`'s `Hold`). Link
 //!     reads the bit on a level's row 0 and its input port on another row
@@ -38,7 +40,8 @@
 //!    two on kb-rpo). The selectors
 //!    are periodic, the ids and counts preprocessed. Their values have
 //!    degree 2: each sits alone in its fraction column (`1 + 2`).
-//! 4. bus `"byte"`: `(w0)` with count `q_rng`; `(table)` with count `−mult`.
+//! 4. bus `"byte"`: `(w0)` with count `q_rng`; `(table)` with count `−mult`,
+//!    `table` the last periodic column.
 //!
 //! Every count is a preprocessed column or `first` times a constant, never a
 //! row selector (Plonky3 reads `is_first_row` differently in the prover's
@@ -72,32 +75,19 @@ use p3_lookup::{
 };
 use p3_matrix::dense::RowMajorMatrix;
 use p3_uni_stark::AirConstraints;
-use pq_air::{AirSuite, HashAir, ModeSelector, PermutationAir};
+use pq_air::{AirSuite, HashAir, PermutationAir};
 
 use crate::layout::{BYTE_BUS, HashCols, MAIN, PREP, Row0Tuple, Row0Value, WIRE_BUS};
 
 /// The hash part of a statement AIR: its columns and the declared per-row
 /// bounds of its port counts.
-#[derive(Debug)]
-pub(crate) struct HashPart<F> {
+#[derive(Clone, Debug)]
+pub(crate) struct HashPart {
     pub(crate) cols: HashCols,
-    /// The periodic columns (`HashCols::periodic_columns`).
-    pub(crate) periodic: Arc<Vec<Vec<F>>>,
     /// The count bound of each input port.
     pub(crate) pin_weight: Vec<u32>,
     /// The count bound of each output port.
     pub(crate) pout_weight: Vec<u32>,
-}
-
-impl<F> Clone for HashPart<F> {
-    fn clone(&self) -> Self {
-        Self {
-            cols: self.cols.clone(),
-            periodic: Arc::clone(&self.periodic),
-            pin_weight: self.pin_weight.clone(),
-            pout_weight: self.pout_weight.clone(),
-        }
-    }
 }
 
 /// The AIR of one circuit of suite `S`. Built by
@@ -109,8 +99,11 @@ pub struct StatementAir<S: AirSuite> {
     n_public: usize,
     row0: Vec<Row0Tuple<S::F>>,
     weights: [u32; 4],
-    hash: Option<HashPart<S::F>>,
+    hash: Option<HashPart>,
     prep: Arc<RowMajorMatrix<S::F>>,
+    /// The periodic columns: the hash part's (`HashCols::periodic_columns`),
+    /// then the byte table.
+    periodic: Arc<Vec<Vec<S::F>>>,
     _suite: PhantomData<S>,
 }
 
@@ -123,6 +116,7 @@ impl<S: AirSuite> Clone for StatementAir<S> {
             weights: self.weights,
             hash: self.hash.clone(),
             prep: Arc::clone(&self.prep),
+            periodic: Arc::clone(&self.periodic),
             _suite: PhantomData,
         }
     }
@@ -134,8 +128,9 @@ impl<S: AirSuite> StatementAir<S> {
         n_public: usize,
         row0: Vec<Row0Tuple<S::F>>,
         weights: [u32; 4],
-        hash: Option<HashPart<S::F>>,
+        hash: Option<HashPart>,
         prep: Arc<RowMajorMatrix<S::F>>,
+        periodic: Arc<Vec<Vec<S::F>>>,
     ) -> Self {
         Self {
             height,
@@ -144,6 +139,7 @@ impl<S: AirSuite> StatementAir<S> {
             weights,
             hash,
             prep,
+            periodic,
             _suite: PhantomData,
         }
     }
@@ -231,7 +227,10 @@ impl<S: AirSuite> StatementAir<S> {
     /// 5. the suite's constraint constants outside the periodic columns
     ///    (`PermutationAir::constraint_constants`): on kb-rpo `c_fin`, then
     ///    round 0's forward and inverse constants; nothing on the other
-    ///    suites.
+    ///    suites;
+    /// 6. the hash part's sponge block lengths (`HashAir::blocks`, the
+    ///    mask's selectors): their number, then each (`0` without a hash
+    ///    part).
     ///
     /// The preprocessed columns are not in it (their commitment is the
     /// verifier key's).
@@ -272,6 +271,9 @@ impl<S: AirSuite> StatementAir<S> {
             out.extend(hash.pout_weight.iter().map(|&w| int(w as usize)));
         }
         out.extend(PermutationAir::<S>::constraint_constants());
+        let blocks = self.hash.as_ref().map_or(&[][..], |h| &h.cols.blocks[..]);
+        out.push(int(blocks.len()));
+        out.extend(blocks.iter().map(|&b| int(b)));
         out
     }
 
@@ -385,14 +387,11 @@ impl<S: AirSuite> BaseAir<S::F> for StatementAir<S> {
 
     /// The hash part's (layout module): none without hash calls.
     fn num_periodic_columns(&self) -> usize {
-        self.hash.as_ref().map_or(0, |h| h.cols.periodic_width)
+        self.periodic.len()
     }
 
     fn periodic_columns(&self) -> Cow<'_, [Vec<S::F>]> {
-        match &self.hash {
-            None => Cow::Borrowed(&[]),
-            Some(h) => Cow::Borrowed(&h.periodic[..]),
-        }
+        Cow::Borrowed(&self.periodic[..])
     }
 }
 
@@ -433,13 +432,15 @@ impl<S: AirSuite, AB: InteractionBuilder<F = S::F>> Air<AB> for StatementAir<S> 
         // Byte bus.
         builder.push_interaction(BYTE_BUS, [w(0)], Count::bounded(p[PREP.q_rng].into(), 1));
         let mult: AB::Expr = local[MAIN.mult].into();
-        builder.push_interaction(BYTE_BUS, [p[PREP.table].into()], Count::provided(-mult));
+        // The table: the last periodic column (`0..256`, period 256).
+        let table: AB::Expr = builder.periodic_values()[self.periodic.len() - 1].into();
+        builder.push_interaction(BYTE_BUS, [table], Count::provided(-mult));
     }
 }
 
 impl<S: AirSuite> StatementAir<S> {
     /// The hash part's constraints and ports (module documentation).
-    fn eval_hash<AB: InteractionBuilder<F = S::F>>(&self, builder: &mut AB, hash: &HashPart<S::F>) {
+    fn eval_hash<AB: InteractionBuilder<F = S::F>>(&self, builder: &mut AB, hash: &HashPart) {
         let d = S::DIGEST_LEN;
         let cols = &hash.cols;
         let main = builder.main();
@@ -449,7 +450,14 @@ impl<S: AirSuite> StatementAir<S> {
         let (hl, hn) = (&local[cols.main.clone()], &next[cols.main.clone()]);
         let hp = &p[cols.prep.clone()];
         let periodic = builder.periodic_values().to_vec();
-        HashAir::<S>::eval_rows(builder, hl, hn, hp, &periodic[cols.periodic.clone()]);
+        HashAir::<S>::eval_rows(
+            builder,
+            hl,
+            hn,
+            hp,
+            &periodic[cols.periodic.clone()],
+            &cols.blocks,
+        );
         let per = |c: usize| -> AB::Expr { periodic[c].into() };
 
         let a_cols = HashAir::<S>::absorbed_columns();
@@ -457,10 +465,10 @@ impl<S: AirSuite> StatementAir<S> {
         let h = &hl[HashAir::<S>::digest_columns()];
         let (bit, bit_next): (AB::Expr, AB::Expr) = (local[cols.bit].into(), next[cols.bit].into());
         let pre = |c: usize| -> AB::Expr { p[c].into() };
-        let hold: AB::Expr = hp[HashAir::<S>::selector_column(ModeSelector::Hold)].into();
+        let hold = per(cols.periodic.start + HashAir::<S>::hold_column());
 
         // The bit: boolean on Jive rows, held across the permutation.
-        builder.assert_zero(pre(cols.jive_row) * bit.clone() * (AB::Expr::ONE - bit.clone()));
+        builder.assert_zero(pre(cols.jive) * bit.clone() * (AB::Expr::ONE - bit.clone()));
         builder.when(hold).assert_eq(bit_next.clone(), bit.clone());
 
         // Link: the next level's accumulator half is this digest.
@@ -606,7 +614,11 @@ mod tests {
         } else {
             assert!(S::concluding_constants().is_none());
         }
-        assert_eq!(&ser[at..], &constants[..]);
+        assert_eq!(&ser[at..at + constants.len()], &constants[..]);
+        at += constants.len();
+        let blocks: Vec<usize> = ser[at + 1..].iter().map(|&x| u(x)).collect();
+        assert_eq!(u(ser[at]), hash.cols.blocks.len());
+        assert_eq!(blocks, hash.cols.blocks);
     }
 
     /// Any change of the shape, a periodic value, a bus tuple or a count
@@ -622,18 +634,28 @@ mod tests {
         a.n_public += 1;
         changed.push(("public count", a));
         let mut a = air.clone();
-        let hash = a.hash.as_mut().expect("a hash part");
-        let mut periodic = (*hash.periodic).clone();
+        let mut periodic = (*a.periodic).clone();
         periodic[0][1] += S::F::ONE;
-        hash.periodic = Arc::new(periodic);
+        a.periodic = Arc::new(periodic);
         changed.push(("round constant", a));
         let mut a = air.clone();
-        let hash = a.hash.as_mut().expect("a hash part");
-        let mut periodic = (*hash.periodic).clone();
-        let last = periodic.len() - 1;
-        periodic[last][0] += S::F::ONE;
-        hash.periodic = Arc::new(periodic);
+        let mut periodic = (*a.periodic).clone();
+        let port = a.hash.as_ref().expect("a hash part").cols.pouts[0]
+            .sel
+            .start;
+        let n = periodic[port].len();
+        periodic[port][S::DIGEST_LEN % n] += S::F::ONE;
+        a.periodic = Arc::new(periodic);
         changed.push(("port selector", a));
+        let mut a = air.clone();
+        let mut periodic = (*a.periodic).clone();
+        let last = periodic.len() - 1;
+        periodic[last][3] += S::F::ONE;
+        a.periodic = Arc::new(periodic);
+        changed.push(("byte table", a));
+        let mut a = air.clone();
+        a.hash.as_mut().expect("a hash part").cols.blocks[0] += 1;
+        changed.push(("block length", a));
         let mut a = air.clone();
         let t = a
             .row0

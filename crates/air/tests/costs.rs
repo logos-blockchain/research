@@ -32,22 +32,29 @@ fn generator_runs_on_all_suites() {
     }
     // The sponge / Jive AIR's shape, from `HashAir` itself.
     let hash = [
-        (HashAir::<GlP2>::main_width(), HashAir::<GlP2>::prep_width()),
+        (
+            HashAir::<GlP2>::main_width(),
+            HashAir::<GlP2>::prep_width_of(2),
+        ),
         (
             HashAir::<GlRpo>::main_width(),
-            HashAir::<GlRpo>::prep_width(),
+            HashAir::<GlRpo>::prep_width_of(2),
         ),
-        (HashAir::<KbP2>::main_width(), HashAir::<KbP2>::prep_width()),
+        (
+            HashAir::<KbP2>::main_width(),
+            HashAir::<KbP2>::prep_width_of(2),
+        ),
         (
             HashAir::<KbRpo>::main_width(),
-            HashAir::<KbRpo>::prep_width(),
+            HashAir::<KbRpo>::prep_width_of(2),
         ),
     ];
     for (shape, (main, prep)) in shapes.iter().zip(hash) {
         assert_eq!(shape.hash_main_columns, main, "{}", shape.suite);
         assert_eq!(shape.hash_preprocessed_columns, prep, "{}", shape.suite);
         assert_eq!(
-            shape.hash_periodic_columns, shape.periodic_columns,
+            shape.hash_periodic_columns,
+            shape.periodic_columns + 2,
             "{}",
             shape.suite
         );
@@ -65,7 +72,7 @@ fn generator_runs_on_all_suites() {
             shapes[0].hash_main_columns,
             shapes[0].hash_preprocessed_columns
         ),
-        (52, 22),
+        (52, 11),
         "gl-p2"
     );
     assert_eq!(
@@ -73,7 +80,7 @@ fn generator_runs_on_all_suites() {
             shapes[2].hash_main_columns,
             shapes[2].hash_preprocessed_columns
         ),
-        (81, 39),
+        (81, 16),
         "kb-p2"
     );
 

@@ -213,6 +213,12 @@ impl<S: AirSuite> Circuit<S> {
         self.cells[wire.index()].clone()
     }
 
+    /// The hash calls' AIR (their schedule, its preprocessed layout), if
+    /// any.
+    pub fn hash_air(&self) -> Option<&HashAir<S>> {
+        self.hash.as_ref()
+    }
+
     /// The hash calls' shapes, in schedule order (empty without hash calls).
     pub fn hash_schedule(&self) -> &[HashCallShape] {
         self.hash.as_ref().map_or(&[], |h| &h.schedule)

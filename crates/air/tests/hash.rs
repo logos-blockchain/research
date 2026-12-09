@@ -764,24 +764,25 @@ fn no_free_cell<S: AirSuite>() {
 }
 
 /// The preprocessed columns follow the schedule (module documentation of
-/// `hash.rs`): the mask (on every row of
-/// a permutation, where its absorbed cells are held), the initial capacity
-/// `[n, tag(dst)]` on the first row of a sponge call, and the mode
-/// selectors; no next-row selector (absorb, hold, window) is set on the last
-/// permutation's output row (which may be the trace's last row, wrapping to
-/// row 0), and every preprocessed cell of a padding row is zero.
+/// `hash.rs`): the mask's selectors (on every row of a permutation, where
+/// its absorbed cells are held) give the mask of the data lanes, the
+/// initial capacity `[n, tag(dst)]` is on the first row of a sponge call,
+/// and the mode selectors; no next-row selector (absorb, window; hold is
+/// periodic) is set on the last permutation's output row (which may be the
+/// trace's last row, wrapping to row 0), and every preprocessed cell of a
+/// padding row is zero.
 fn preprocessed_shape<S: AirSuite>() {
     let (air, _) = table_instance::<S>(12);
     let prep = air.preprocessed_trace().expect("preprocessed columns");
-    assert_eq!(prep.width(), HashAir::<S>::prep_width(), "{}", S::NAME);
+    assert_eq!(prep.width(), air.prep_width(), "{}", S::NAME);
     assert_eq!(air.preprocessed_width(), prep.width());
     assert_eq!(prep.height(), air.height());
     let (w, d) = (S::WIDTH, S::DIGEST_LEN);
     let rpp = rows_per_permutation::<S>();
     let rate = w - d;
-    let sel = |s: ModeSelector| HashAir::<S>::selector_column(s);
-    let mask = HashAir::<S>::mask_columns();
-    let iv = HashAir::<S>::iv_columns();
+    let sel = |s: ModeSelector| air.selector_column(s);
+    let blocks = air.block_columns();
+    let iv = air.iv_columns();
     let one = S::F::ONE;
     for row in 0..prep.height() {
         let v = prep.row_slice(row).expect("row").to_vec();
@@ -815,15 +816,35 @@ fn preprocessed_shape<S: AirSuite>() {
                 (false, true)
             }
         };
-        assert_eq!(v[mask.clone()], m, "{} row {row}: mask", S::NAME);
+        let mask: Vec<S::F> = (0..w)
+            .map(|lane| {
+                HashAir::<S>::mask_expr(
+                    lane,
+                    v[HashAir::<S>::jive_column()],
+                    &v[blocks.clone()],
+                    air.blocks(),
+                )
+            })
+            .collect();
+        assert_eq!(mask, m, "{} row {row}: mask", S::NAME);
+        assert_eq!(
+            v[HashAir::<S>::jive_column()],
+            S::F::from_bool(jive),
+            "{} row {row}: Jive",
+            S::NAME
+        );
+        assert!(
+            v[blocks.clone()].iter().filter(|x| !x.is_zero()).count()
+                == usize::from(sponge && m.iter().any(|x| !x.is_zero())),
+            "{} row {row}: one block selector",
+            S::NAME
+        );
         assert_eq!(v[iv.clone()], capacity, "{} row {row}: capacity", S::NAME);
         let last = j + 1 == count;
         let expected = [
             (ModeSelector::First, first && j == 0),
             (ModeSelector::Absorb, sponge && out && !last),
-            (ModeSelector::Hold, !out),
             (ModeSelector::SpongeDigest, sponge && out && last),
-            (ModeSelector::JiveDigest, jive && out),
             (
                 ModeSelector::DigestWindow,
                 last && r + HashAir::<S>::window_len() >= rpp && !out,
@@ -838,38 +859,48 @@ fn preprocessed_shape<S: AirSuite>() {
             );
         }
         if k == air.num_perms() - 1 && out {
-            for s in [
-                ModeSelector::Absorb,
-                ModeSelector::Hold,
-                ModeSelector::DigestWindow,
-            ] {
+            for s in [ModeSelector::Absorb, ModeSelector::DigestWindow] {
                 assert!(v[sel(s)].is_zero(), "{}: {s:?}", S::NAME);
             }
         }
     }
     assert_eq!(
-        w + d + 6,
-        HashAir::<S>::prep_width(),
+        1 + air.blocks().len() + d + 4,
+        air.prep_width(),
         "{}: preprocessed width",
         S::NAME
     );
 }
 
 /// No round constant or round selector is preprocessed: the hash AIR's
-/// preprocessed columns are the mask, the initial capacity and the six mode
-/// selectors (schedule data), and its periodic columns are the permutation
-/// AIR's (per-permutation data, one period per permutation).
+/// preprocessed columns are the Jive and block selectors, the initial
+/// capacity and the four mode selectors (schedule data), and its periodic
+/// columns are the permutation AIR's (per-permutation data, one period per
+/// permutation), then `Hold` and the output-row selector.
 fn no_round_constant_in_preprocessed<S: AirSuite>() {
     let (air, _) = table_instance::<S>(22);
-    let (w, d) = (S::WIDTH, S::DIGEST_LEN);
-    assert_eq!(HashAir::<S>::prep_width(), w + d + 6, "{}", S::NAME);
-    assert_eq!(HashAir::<S>::mask_columns(), 0..w, "{}", S::NAME);
+    let d = S::DIGEST_LEN;
     assert_eq!(
-        HashAir::<S>::selector_column(ModeSelector::DigestWindow) + 1,
-        HashAir::<S>::prep_width()
+        air.prep_width(),
+        1 + air.blocks().len() + d + 4,
+        "{}",
+        S::NAME
+    );
+    assert_eq!(
+        air.block_columns(),
+        1..1 + air.blocks().len(),
+        "{}",
+        S::NAME
+    );
+    assert_eq!(
+        air.selector_column(ModeSelector::DigestWindow) + 1,
+        air.prep_width()
     );
     assert_eq!(PermutationAir::<S>::prep_width(), 0, "{}", S::NAME);
-    let periodic = PermutationAir::<S>::periodic_table();
+    let rpp = rows_per_permutation::<S>();
+    let mut periodic = PermutationAir::<S>::periodic_table();
+    periodic.push((0..rpp).map(|r| S::F::from_bool(r + 1 < rpp)).collect());
+    periodic.push((0..rpp).map(|r| S::F::from_bool(r + 1 == rpp)).collect());
     assert_eq!(HashAir::<S>::periodic_table(), periodic, "{}", S::NAME);
     assert_eq!(&*air.periodic_columns(), &periodic[..], "{}", S::NAME);
     assert_eq!(air.num_periodic_columns(), periodic.len(), "{}", S::NAME);
@@ -1379,7 +1410,7 @@ impl<S: AirSuite> BaseAir<S::F> for Embedded<S> {
     }
 
     fn preprocessed_trace(&self) -> Option<RowMajorMatrix<S::F>> {
-        let (inner, height) = (HashAir::<S>::prep_width(), self.hash.height());
+        let (inner, height) = (self.hash.prep_width(), self.hash.height());
         let mut rows = self.hash.preprocessed_rows();
         rows.resize(height * inner, S::F::ZERO);
         let mut values = Vec::with_capacity(height * (HOST + inner));
@@ -1391,7 +1422,7 @@ impl<S: AirSuite> BaseAir<S::F> for Embedded<S> {
     }
 
     fn preprocessed_width(&self) -> usize {
-        HOST + HashAir::<S>::prep_width()
+        HOST + self.hash.prep_width()
     }
 
     fn preprocessed_next_row_columns(&self) -> Vec<usize> {
@@ -1430,6 +1461,7 @@ impl<S: AirSuite, AB: p3_air::AirBuilder<F = S::F>> p3_air::Air<AB> for Embedded
             &next[HOST..],
             &prep[HOST..],
             &periodic[HOST..],
+            self.hash.blocks(),
         );
     }
 }

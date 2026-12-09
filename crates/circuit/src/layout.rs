@@ -11,23 +11,24 @@
 //! rows are the calls' permutations, `PermutationAir::rows_per_permutation()`
 //! rows each). Each part owns a contiguous range of main, preprocessed and
 //! periodic columns: [`MAIN`] and [`PREP`] for the gate and byte parts,
-//! [`HashCols`] after them for the hash part (the only part with periodic
-//! columns).
+//! [`HashCols`] after them for the hash part; the byte table is the last
+//! periodic column.
 //!
 //! | part | main | preprocessed | periodic |
 //! |------|------|--------------|----------|
 //! | gate | `w0..w3` | `q_m, q_0..q_3, q_c`, `id_0..id_3`, `cnt_0..cnt_3` | |
-//! | byte | `mult` | `table`, `q_rng` | |
+//! | byte | `mult` | `q_rng` | `table` (`0..256`, period 256) |
 //! | (all) | | `first` | |
-//! | hash | `HashAir` main (state, S-box cells, absorbed `a`, digest `h`), `bit` | `HashAir` preprocessed (mask, IV, mode selectors), per input port `pin_id`, `pin_cnt`, per output port `pout_id`, `pout_cnt`, then `link`, `jive_row` | `HashAir` periodic (round constants and selectors), per input port `pin_sel_0..pin_sel_W`, per output port `pout_sel_0..pout_sel_{D−1}` |
+//! | hash | `HashAir` main (state, S-box cells, absorbed `a`, digest `h`), `bit` | `HashAir` preprocessed (Jive and block selectors, IV, mode selectors), per input port `pin_id`, `pin_cnt`, per output port `pout_id`, `pout_cnt`, then `link` | `HashAir` periodic (round constants and selectors, `Hold`, output row), per input port `pin_sel_0..pin_sel_W`, per output port `pout_sel_0..pout_sel_{D−1}` |
 //!
-//! Periodic columns have one period per permutation
+//! The hash part's periodic columns have one period per permutation
 //! (`PermutationAir::rows_per_permutation()`, a power of two dividing the
-//! height): they hold what every permutation repeats, and the verifier
-//! evaluates them itself. Preprocessed columns hold the schedule.
+//! height): they hold what every permutation repeats; the byte table has
+//! period 256 (the height is at least 256). The verifier evaluates them
+//! itself. Preprocessed columns hold the schedule.
 //!
-//! Padding rows: every main and preprocessed cell zero (but `table` on rows
-//! `0..256`), except the hash part's main cells, which hold permutations of
+//! Padding rows: every main and preprocessed cell zero, except the hash
+//! part's main cells, which hold permutations of
 //! the zero state (`HashAir::padding_rows`): the periodic round constraints
 //! hold on every row.
 //!
@@ -89,7 +90,8 @@
 //!
 //! Bus `"byte"` carries 1-tuples: the query `(w0)` with count `q_rng` and the
 //! table entry `(table)` with count `−mult`; `mult` (main) is the number of
-//! queries of each byte, filled by the trace generator.
+//! queries of each byte on rows `0..256`, filled by the trace generator, and
+//! zero on the rows where the periodic table repeats.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -143,8 +145,6 @@ pub(crate) struct PrepCols {
     pub(crate) cnt: Range<usize>,
     /// `1` on row 0 only: the row of the public and constant tuples.
     pub(crate) first: usize,
-    /// Byte part: the table entry (`r` on row `r < 256`, else `0`).
-    pub(crate) table: usize,
     /// Byte part: the byte query on `w0` is on.
     pub(crate) q_rng: usize,
     /// Width of the gate and byte parts.
@@ -166,9 +166,8 @@ pub(crate) const PREP: PrepCols = PrepCols {
     id: 6..10,
     cnt: 10..14,
     first: 14,
-    table: 15,
-    q_rng: 16,
-    width: 17,
+    q_rng: 15,
+    width: 16,
 };
 
 /// The columns of the hash part (absolute indices), after the gate and byte
@@ -191,8 +190,11 @@ pub(crate) struct HashCols {
     /// Preprocessed: the digest row of a call whose next call is a Merkle
     /// level it is the accumulator of.
     pub(crate) link: usize,
-    /// Preprocessed: every row of a Jive permutation.
-    pub(crate) jive_row: usize,
+    /// Preprocessed: `HashAir`'s Jive selector, every row of a Jive
+    /// permutation.
+    pub(crate) jive: usize,
+    /// The schedule's sponge block lengths (`HashAir::blocks`).
+    pub(crate) blocks: Vec<usize>,
     /// Total main width.
     pub(crate) main_width: usize,
     /// Total preprocessed width.
@@ -214,11 +216,12 @@ pub(crate) struct PinCols {
 }
 
 impl HashCols {
-    /// The hash part's columns for suite `S`.
-    pub(crate) fn of<S: AirSuite>() -> Self {
+    /// The hash part's columns for suite `S` and the schedule's sponge
+    /// block lengths `blocks` (`HashAir::blocks`).
+    pub(crate) fn of<S: AirSuite>(blocks: &[usize]) -> Self {
         let main = MAIN.width..MAIN.width + HashAir::<S>::main_width();
         let bit = main.end;
-        let prep = PREP.width..PREP.width + HashAir::<S>::prep_width();
+        let prep = PREP.width..PREP.width + HashAir::<S>::prep_width_of(blocks.len());
         let periodic = 0..HashAir::<S>::periodic_width();
         let ports = pin_ports::<S>();
         let pins: Vec<PinCols> = (0..ports)
@@ -242,7 +245,8 @@ impl HashCols {
             })
             .collect();
         let after = after + 2 * outs;
-        let (link, jive_row) = (after, after + 1);
+        let link = after;
+        let jive = prep.start + HashAir::<S>::jive_column();
         Self {
             main,
             bit,
@@ -251,9 +255,10 @@ impl HashCols {
             pins,
             pouts,
             link,
-            jive_row,
+            jive,
+            blocks: blocks.to_vec(),
             main_width: bit + 1,
-            prep_width: jive_row + 1,
+            prep_width: link + 1,
             periodic_width: pin_end + outs * d,
         }
     }
@@ -697,13 +702,10 @@ fn hash_plan<S: AirSuite>(program: &Program<S::F>) -> Option<HashPlan<S>> {
     })
 }
 
-/// The gate and byte parts' preprocessed cells: `first`, the byte table,
-/// each gate's coefficients and range flag.
+/// The gate and byte parts' preprocessed cells: `first`, each gate's
+/// coefficients and range flag.
 fn fill_gate_prep<F: Field>(prep: &mut PrepTrace<F>, program: &Program<F>) {
     prep.set(0, PREP.first, F::ONE);
-    for r in 0..BYTE_TABLE {
-        prep.set(r, PREP.table, F::from_usize(r));
-    }
     for (r, gate_row) in program.rows.iter().enumerate() {
         let g = &gate_row.gate;
         prep.set(r, PREP.q_m, g.q_m);
@@ -718,28 +720,21 @@ fn fill_gate_prep<F: Field>(prep: &mut PrepTrace<F>, program: &Program<F>) {
 }
 
 /// The hash part's schedule cells (the ports aside): the `HashAir`
-/// preprocessed rows, `jive_row` on every row of a Jive permutation, `link`
-/// on the digest row of a call linked into the next.
+/// preprocessed rows, `link` on the digest row of a call linked into the
+/// next.
 fn fill_hash_prep<S: AirSuite>(
     prep: &mut PrepTrace<S::F>,
     program: &Program<S::F>,
     plan: &HashPlan<S>,
     cols: &HashCols,
 ) {
-    let rpp = PermutationAir::<S>::rows_per_permutation();
-    let hp = HashAir::<S>::prep_width();
+    let hp = plan.air.prep_width();
     for (r, row) in plan.air.preprocessed_rows().chunks_exact(hp).enumerate() {
         for (c, &v) in row.iter().enumerate() {
             prep.set(r, cols.prep.start + c, v);
         }
     }
     for (call, rec) in program.calls.iter().enumerate() {
-        if plan.air.schedule[call] == HashCallShape::Jive {
-            let first = plan.row(call, 0, 0);
-            for r in first..first + rpp {
-                prep.set(r, cols.jive_row, S::F::ONE);
-            }
-        }
         if rec.link_next {
             prep.set(plan.air.digest_row(call), cols.link, S::F::ONE);
         }
@@ -910,7 +905,7 @@ pub(crate) fn compile<S: AirSuite>(program: Program<S::F>, faults: &[LayoutFault
     let gate_rows = program.rows.len();
     let hash_rows = plan.as_ref().map_or(0, |p| p.air.num_perms() * rpp);
     let height = height_for(gate_rows.max(hash_rows));
-    let cols = plan.as_ref().map(|_| HashCols::of::<S>());
+    let cols = plan.as_ref().map(|p| HashCols::of::<S>(p.air.blocks()));
     let width = cols.as_ref().map_or(PREP.width, |c| c.prep_width);
     let mut prep = PrepTrace::new(height, width);
     fill_gate_prep(&mut prep, &program);
@@ -919,8 +914,13 @@ pub(crate) fn compile<S: AirSuite>(program: Program<S::F>, faults: &[LayoutFault
     }
     let placed = Placement::new::<S>(&program, &entries, &mut prep, cols.as_ref());
 
+    // The periodic columns: the hash part's, then the byte table (`0..256`,
+    // period 256).
+    let mut periodic = cols
+        .as_ref()
+        .map_or(Vec::new(), |c| c.periodic_columns::<S>());
+    periodic.push((0..BYTE_TABLE).map(S::F::from_usize).collect());
     let hash = cols.map(|cols| HashPart {
-        periodic: Arc::new(cols.periodic_columns::<S>()),
         cols,
         pin_weight: placed.pin_weight,
         pout_weight: placed.pout_weight,
@@ -932,6 +932,7 @@ pub(crate) fn compile<S: AirSuite>(program: Program<S::F>, faults: &[LayoutFault
         placed.weights,
         hash,
         Arc::new(RowMajorMatrix::new(prep.values, width)),
+        Arc::new(periodic),
     );
     check_weight_bound(&air);
     Circuit {

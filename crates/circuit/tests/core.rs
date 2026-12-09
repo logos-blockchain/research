@@ -142,7 +142,7 @@ fn shape<S: AirSuite>() {
         m.circuit.shape(),
         Shape {
             main: 5,
-            prep: 17,
+            prep: 16,
             aux_ext_cols: 4,
             rows: 256,
             used_hash_rows: 0,

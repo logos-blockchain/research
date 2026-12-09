@@ -211,7 +211,7 @@ fn shape<S: AirSuite>(field: &'static str) -> Shape {
             air.height(),
         ),
         hash_main_columns: HashAir::<S>::main_width(),
-        hash_preprocessed_columns: HashAir::<S>::prep_width(),
+        hash_preprocessed_columns: hash.prep_width(),
         hash_periodic_columns: HashAir::<S>::periodic_width(),
         hash_max_degree: get_max_constraint_degree::<S::F, _>(
             &hash,
@@ -511,7 +511,8 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
          permutation, evaluated by the verifier, not committed): no \
          preprocessed column. Padding: permutations of the zero state. The \
          sponge / Jive AIR (`HashAir`) adds `W + D` main columns and \
-         `W + D + 6` preprocessed ones (schedule data; shape below); it is \
+         `D + 5` preprocessed ones and a column per sponge block length \
+         (schedule data; shape below); it is \
          not measured here.\n\
          \n\
          ## Measurement\n\
@@ -565,10 +566,12 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
     out += "\n## Sponge / Jive AIR shape per suite\n\n\
             `HashAir`: the permutation AIR's columns, then the absorbed cells \
             (`W`, held on every row of a permutation) and the digest (`D`, \
-            held on the `D` rows ending at a call's output row); \
-            preprocessed, the mask (`W`), the initial capacity (`D`) and six \
-            mode selectors (`First`, `Absorb`, `Hold`, `SpongeDigest`, \
-            `JiveDigest`, `DigestWindow`); periodic, the permutation's. Same \
+            held on the window ending at a call's output row); \
+            preprocessed, the mask's selectors (Jive, and one per sponge \
+            block length of the schedule: two for the schedule measured \
+            here), the initial capacity (`D`) and four mode selectors \
+            (`First`, `Absorb`, `SpongeDigest`, `DigestWindow`); periodic, \
+            the permutation's, `Hold` and the output-row selector. Same \
             rows per permutation as above.\n\n\
             | suite | main columns | preprocessed columns | periodic columns | max constraint degree |\n\
             |---|---:|---:|---:|---:|\n";

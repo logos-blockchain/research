@@ -568,10 +568,16 @@ fn exact_power_of_two_height_checks() {
         .row_slice(circuit.height() - 1)
         .expect("last row")
         .to_vec();
-    let sel = |s: ModeSelector| cols.prep.start + HashAir::<S>::selector_column(s);
+    let hash = circuit.hash_air().expect("hash calls");
+    let sel = |s: ModeSelector| cols.prep.start + hash.selector_column(s);
+    // Hold is periodic: zero on every output row, the last row among them.
+    let hold = &circuit.air().periodic_columns()[HashAir::<S>::hold_column()];
+    assert!(
+        hold[(circuit.height() - 1) % rpp].is_zero(),
+        "Hold on the last row"
+    );
     for (what, col) in [
         ("Link", cols.link),
-        ("Hold", sel(ModeSelector::Hold)),
         ("Absorb", sel(ModeSelector::Absorb)),
         ("DigestWindow", sel(ModeSelector::DigestWindow)),
     ] {
@@ -701,6 +707,7 @@ fn assert_lanes_bound<S: AirSuite>(circuit: &Circuit<S>) -> Vec<usize> {
     let cols = circuit.hash_columns().expect("hash part");
     let prep = circuit.air().preprocessed_trace().expect("preprocessed");
     let rpp = PermutationAir::<S>::rows_per_permutation();
+    let hash = circuit.hash_air().expect("hash calls");
     for (call, shape) in schedule.iter().enumerate() {
         let lanes = match shape {
             HashCallShape::Sponge { len, .. } => *len,
@@ -711,8 +718,13 @@ fn assert_lanes_bound<S: AirSuite>(circuit: &Circuit<S>) -> Vec<usize> {
         let masked: usize = rows
             .step_by(rpp)
             .map(|r| {
-                HashAir::<S>::mask_columns()
-                    .filter(|&c| !prep.get(r, cols.prep.start + c).expect("cell").is_zero())
+                let cell = |c: usize| prep.get(r, cols.prep.start + c).expect("cell");
+                let jive = cell(HashAir::<S>::jive_column());
+                let blocks: Vec<_> = hash.block_columns().map(cell).collect();
+                (0..S::WIDTH)
+                    .filter(|&lane| {
+                        !HashAir::<S>::mask_expr(lane, jive, &blocks, hash.blocks()).is_zero()
+                    })
                     .count()
             })
             .sum();

@@ -1015,8 +1015,8 @@ string `b` as `[|b|] ‖ bytes_to_elems(b)` (its byte length as one element, the
 the encoding of Plonky3's `observe_seed`), a list of elements as its element count
 followed by the elements.
 
-1. The statement ID, a byte string (ASCII): `"logos-pq/ZKTransfer/v3"`,
-   `"logos-pq/PoL/v3"` or `"logos-pq/PoQ/v3"`.
+1. The statement ID, a byte string (ASCII): `"logos-pq/ZKTransfer/v4"`,
+   `"logos-pq/PoL/v4"` or `"logos-pq/PoQ/v4"`.
 2. The suite name, a byte string (ASCII): `"gl-p2"`, `"gl-rpo"`, `"kb-p2"` or
    `"kb-rpo"` (§1.1).
 3. The configuration, a list of 13 elements in this order: the extension degree `k`;
@@ -1044,7 +1044,8 @@ followed by the elements.
    periodic columns, and the numbers of input and of output ports of the hash part
    (`0` each without a hash part);
 2. the periodic columns, in column order: for each, its length (its period), then its
-   values in row order (the round constants and selectors, the port selectors);
+   values in row order (the round constants and selectors, the hash part's `Hold` and
+   output-row selectors, the port selectors, the byte table `0..256`);
 3. the row-0 tuples of the wire bus, in order: their number, then for each
    `[id, 0, i, n]` if its value is public value `i`, or `[id, 1, c, n]` if it is the
    constant `c`, with `n` its count;
@@ -1055,7 +1056,10 @@ followed by the elements.
    (`W` elements), then round 0's forward and inverse constants (`W` each: the
    permutation's first round is checked against its input in the sponge and Jive
    constraints, and its concluding step is the output expression); nothing on the
-   other suites.
+   other suites;
+6. the sponge block lengths of the hash part, ascending (the mask of a sponge
+   permutation's data lanes is the selector of its block's length): their number, then
+   each (`0` without a hash part).
 
 The preprocessed columns are not in it: their commitment is absorbed (note item 9).
 The constraint polynomials themselves (the gate, the bus interactions, the hash rounds)
