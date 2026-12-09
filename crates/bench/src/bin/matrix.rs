@@ -6,7 +6,7 @@
 //! ```text
 //! RUSTFLAGS="-C target-cpu=native" cargo run --release -p pq-bench --bin matrix -- \
 //!     [--query-pow 16] [--max-grinding 16] [--reps 3] [--out docs/benchmarks] \
-//!     [--sections main,poq,baseline,grinding,fri-shape,model-check] [--dry-run]
+//!     [--sections main,poq,baseline,grinding,fri-shape,model-check,fri-extended] [--dry-run]
 //! cargo run --release -p pq-bench --bin matrix -- --markdown [--out docs/benchmarks]
 //! ```
 //!
@@ -108,6 +108,10 @@ fn main() {
         print!("{}", pq_bench::report::landscape(&instances, &main));
         println!("\n## Blowup landscape (expected bytes (queries), cap 0)\n");
         print!("{}", pq_bench::report::blowup_landscape(&instances, &main));
+        let cells = rows::fri_cells(&instances, &main);
+        let extended = rows::fri_extended_cells(&instances, &main, &cells);
+        println!("\n## Extended scan (expected bytes, cap 0)\n");
+        print!("{}", pq_bench::report::extended_scan(&instances, &extended));
         return;
     }
     let instances = Instances::build();
@@ -141,27 +145,21 @@ fn main() {
     if a.sections.contains(&Section::Grinding) {
         run.all("grinding", &rows::grinding_rows(&instances, &main16));
     }
+    let wants_extended = a.sections.contains(&Section::FriExtended);
+    let cells = if a.sections.contains(&Section::FriShape) || wants_extended {
+        rows::fri_cells(&instances, &main16)
+    } else {
+        Vec::new()
+    };
     if a.sections.contains(&Section::FriShape) {
-        let cells = rows::fri_cells(&instances, &main16);
-        let total = cells.iter().map(|c| c.ranked.len().min(FRI_TOP)).sum();
-        run.progress.phase("fri-shape", total);
-        for cell in cells {
-            // The top FRI_TOP buildable shapes by expected bytes: an
-            // unbuildable one is recorded and the next one taken.
-            let mut buildable = 0;
-            for row in &cell.ranked {
-                if buildable == FRI_TOP {
-                    break;
-                }
-                let rec = run.row(row);
-                if rec.is_some_and(|r| r.get("status") == "feasible") || run.dry_run {
-                    buildable += 1;
-                }
-            }
-        }
+        run.top("fri-shape", &cells);
     }
     if a.sections.contains(&Section::ModelCheck) {
         run.all("model-check", &rows::model_check_rows(&instances));
+    }
+    if wants_extended {
+        let extended = rows::fri_extended_cells(&instances, &main16, &cells);
+        run.top("fri-extended", &extended);
     }
     eprintln!("done: {}", run.csv.display());
 }
@@ -177,6 +175,25 @@ struct Runner {
 impl Runner {
     fn reload(&mut self) {
         self.records = table::read(&self.csv).expect("read the CSV");
+    }
+
+    /// The top [`FRI_TOP`] buildable shapes of every cell, by expected bytes:
+    /// an unbuildable one is recorded and the next one taken.
+    fn top(&mut self, phase: &str, cells: &[rows::FriCell]) {
+        let total = cells.iter().map(|c| c.ranked.len().min(FRI_TOP)).sum();
+        self.progress.phase(phase, total);
+        for cell in cells {
+            let mut buildable = 0;
+            for row in &cell.ranked {
+                if buildable == FRI_TOP {
+                    break;
+                }
+                let rec = self.row(row);
+                if rec.is_some_and(|r| r.get("status") == "feasible") || self.dry_run {
+                    buildable += 1;
+                }
+            }
+        }
     }
 
     fn all(&mut self, phase: &str, rows: &[Row]) {

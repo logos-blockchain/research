@@ -524,6 +524,7 @@ fn committed_csv_matches_the_calculator() {
     assert_eq!(per_section["grinding"], (3 * 2 + 1) * 36);
     assert_eq!(per_section["fri-shape"], 48 * rows::FRI_TOP);
     assert_eq!(per_section["model-check"], 10);
+    assert_eq!(per_section["fri-extended"], 12 * rows::FRI_TOP);
 }
 
 /// The FRI shape sweep: one cell per (ZKTransfer or PoL, suite and
@@ -568,4 +569,71 @@ fn fri_cells_cover_every_shape() {
         }
     }
     assert_eq!(keys.len(), 48 * 120);
+}
+
+/// The extended sweep: for ZKTransfer and PoL in every regime, the winning
+/// suite and extension of the main matrix and the FRI shape sweep and the
+/// best Goldilocks one, each over blowups 2 to 128 × final lengths 32 to 128
+/// × arity 8 and 16 × caps 0 to 4, ranked by expected bytes, every ranked
+/// shape feasible.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: 8 280 calls of tune")]
+fn fri_extended_cells_cover_the_larger_shapes() {
+    let instances = Instances::build();
+    let main = rows::main_rows(&instances, QUERY_POW, MAX_GRINDING);
+    let cells = rows::fri_cells(&instances, &main);
+    let extended = rows::fri_extended_cells(&instances, &main, &cells);
+    let pool: Vec<&Row> = main
+        .iter()
+        .chain(cells.iter().flat_map(|c| &c.ranked))
+        .collect();
+    let shapes = rows::EXTENDED_LOG_BLOWUPS.len()
+        * rows::EXTENDED_LOG_FINALS.len()
+        * rows::EXTENDED_LOG_ARITIES.len()
+        * rows::CAPS.len();
+    assert_eq!(shapes, 7 * 3 * 2 * 5);
+    let mut seen = BTreeSet::new();
+    for regime in Regime::ALL {
+        for st in [Statement::ZkTransfer, Statement::Pol] {
+            let suites: Vec<SuiteExt> = extended
+                .iter()
+                .filter(|c| c.base.regime == Some(regime) && c.base.statement == st)
+                .map(|c| c.base.suite_ext)
+                .collect();
+            // The winner over the main matrix and the sweep comes first.
+            let winner = pool
+                .iter()
+                .filter(|r| {
+                    r.status == Status::Feasible
+                        && r.spec.statement == st
+                        && r.spec.regime == Some(regime)
+                })
+                .min_by(|a, b| a.model_bytes().total_cmp(&b.model_bytes()))
+                .unwrap();
+            assert_eq!(suites[0], winner.spec.suite_ext);
+            assert!(
+                suites
+                    .iter()
+                    .any(|s| s.ext().field == BaseField::Goldilocks)
+            );
+            assert!(suites.len() <= 2);
+        }
+    }
+    for cell in &extended {
+        assert_eq!(cell.base.section, Section::FriExtended);
+        assert_eq!(cell.evaluated, shapes);
+        assert!(!cell.ranked.is_empty());
+        for pair in cell.ranked.windows(2) {
+            assert!(pair[0].model_bytes() <= pair[1].model_bytes());
+        }
+        for row in &cell.ranked {
+            assert_eq!(row.status, Status::Feasible);
+            assert!(rows::EXTENDED_LOG_BLOWUPS.contains(&row.spec.log_blowup));
+            assert!(rows::EXTENDED_LOG_FINALS.contains(&row.spec.log_final));
+            assert!(rows::EXTENDED_LOG_ARITIES.contains(&row.spec.log_arity));
+            check_row(row);
+            assert!(seen.insert(row.spec), "{:?}", row.spec);
+        }
+    }
+    assert_eq!(extended.len(), 12);
 }

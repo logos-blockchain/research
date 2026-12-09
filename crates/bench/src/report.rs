@@ -481,6 +481,155 @@ fn fri_table(rows: &[&Record]) -> String {
     )
 }
 
+/// The pool prove time a winner may take, as a multiple of the main
+/// matrix's winner's, before it is flagged.
+pub const PROVE_TIME_FLAG: f64 = 4.0;
+
+/// The extended sweep's rows, with their pool prove time against the main
+/// matrix's smallest row of the same statement and regime (flagged beyond
+/// [`PROVE_TIME_FLAG`]×).
+fn extended_table(rows: &[&Record], main: &[&Record]) -> String {
+    let mut sorted: Vec<&Record> = rows.to_vec();
+    sorted.sort_by(|a, b| {
+        (
+            a.get("statement"),
+            a.get("regime"),
+            a.get("suite"),
+            a.get("ext"),
+        )
+            .cmp(&(
+                b.get("statement"),
+                b.get("regime"),
+                b.get("suite"),
+                b.get("ext"),
+            ))
+            .then(num(a, "model_bytes").total_cmp(&num(b, "model_bytes")))
+    });
+    let lines: Vec<Vec<String>> = sorted
+        .iter()
+        .map(|r| {
+            let winner = smallest(main.iter().copied().filter(|m| {
+                m.get("regime") == r.get("regime") && m.get("statement") == r.get("statement")
+            }));
+            let ratio = winner.map_or(f64::NAN, |w| {
+                num(r, "prove_ms_pool") / num(w, "prove_ms_pool")
+            });
+            vec![
+                r.get("statement"),
+                r.get("suite"),
+                ext_label(&r.get("ext")).into(),
+                r.get("regime"),
+                blowup(r),
+                pow2(r, "log_arity"),
+                pow2(r, "log_final"),
+                r.get("cap"),
+                cell(r, "queries"),
+                grinding(r),
+                bytes(r, "model_bytes"),
+                bytes(r, "bytes_mean"),
+                err(r),
+                bytes(r, "prove_ms_1t"),
+                bytes(r, "prove_ms_pool"),
+                if ratio > PROVE_TIME_FLAG {
+                    format!("**{ratio:.1}× (over {PROVE_TIME_FLAG:.0}×)**")
+                } else {
+                    format!("{ratio:.1}×")
+                },
+                cell(r, "verify_ms_pool"),
+                format!("{} / {}", cell(r, "rss_1t_mib"), cell(r, "rss_pool_mib")),
+                match r.get("status").as_str() {
+                    "feasible" => "ok".into(),
+                    s => format!("{s}: {}", r.get("reason")),
+                },
+            ]
+        })
+        .collect();
+    table(
+        &[
+            "statement",
+            "suite",
+            "ext",
+            "regime",
+            "blowup",
+            "arity",
+            "final",
+            "cap",
+            "queries",
+            "grinding l/o/b/c/q",
+            "expected bytes",
+            "bytes",
+            "model error",
+            "prove 1 thr ms",
+            "prove pool ms",
+            "pool vs main winner",
+            "verify ms",
+            "peak MiB 1 thr / pool",
+            "status",
+        ],
+        &lines,
+    )
+}
+
+/// The calculator's scan beyond the extended sweep (nothing proven): for
+/// PoL on every suite and extension of the extended sweep, the fewest
+/// expected bytes over arity 8 and 16 at cap 0, per blowup (8 to 256) and
+/// final length (32 to 256). ZKTransfer has the same layout per suite, so
+/// the same figures.
+pub fn extended_scan(instances: &crate::Instances, cells: &[crate::rows::FriCell]) -> String {
+    use crate::rows::{EXTENDED_LOG_ARITIES, Status};
+    use crate::spec::{Spec, Statement, regime_name};
+    let finals = [5usize, 6, 7, 8];
+    let mut s = String::new();
+    for cell in cells.iter().filter(|c| c.base.statement == Statement::Pol) {
+        let regime = cell.base.regime.expect("a regime");
+        let _ = writeln!(
+            s,
+            "\n**PoL, {}** ({} {}), expected bytes (queries, arity):\n",
+            regime_name(regime),
+            cell.base.suite_ext.suite(),
+            ext_label(cell.base.suite_ext.ext_name()),
+        );
+        let instance = instances.get(cell.base.suite_ext, Statement::Pol);
+        let mut lines = Vec::new();
+        for log_blowup in 3..=8 {
+            let mut l = vec![(1usize << log_blowup).to_string()];
+            for log_final in finals {
+                let evaluated: Vec<crate::Row> = EXTENDED_LOG_ARITIES
+                    .iter()
+                    .map(|&log_arity| {
+                        crate::evaluate(
+                            &Spec {
+                                log_blowup,
+                                log_arity,
+                                log_final,
+                                cap: 0,
+                                ..cell.base
+                            },
+                            instance,
+                        )
+                    })
+                    .collect();
+                let best = evaluated
+                    .iter()
+                    .filter(|r| r.status == Status::Feasible)
+                    .min_by(|a, b| a.model_bytes().total_cmp(&b.model_bytes()));
+                let why = evaluated[0].status.reason().replace(',', ";");
+                l.push(best.map_or(format!("— ({why})"), |r| {
+                    format!(
+                        "{} ({}, {})",
+                        group(r.model_bytes()),
+                        r.fri.map_or(0, |f| f.num_queries),
+                        1usize << r.spec.log_arity
+                    )
+                }));
+            }
+            lines.push(l);
+        }
+        s += &table(&["blowup \\ final", "32", "64", "128", "256"], &lines);
+    }
+    s
+}
+
 /// The model's error over the measured rows of `records` (each
 /// configuration once).
 fn model_errors(records: &[Record]) -> String {
@@ -492,6 +641,7 @@ fn model_errors(records: &[Record]) -> String {
         "grinding",
         "fri-shape",
         "model-check",
+        "fri-extended",
     ] {
         let errs: Vec<(f64, &Record)> = section(records, name)
             .into_iter()
@@ -599,6 +749,7 @@ pub fn markdown(records: &[Record], out: &Path) -> String {
     let mut s = String::new();
     let main = section(records, "main");
     let fri = section(records, "fri-shape");
+    let extended = section(records, "fri-extended");
     let rows_of = |name: &str| -> Vec<Vec<String>> {
         section(records, name)
             .iter()
@@ -615,6 +766,11 @@ pub fn markdown(records: &[Record], out: &Path) -> String {
         both.extend(fri.iter().copied());
         let _ = writeln!(s, "\n## Headline: with the FRI shape sweep\n");
         s += &headline(&both);
+        if !extended.is_empty() {
+            both.extend(extended.iter().copied());
+            let _ = writeln!(s, "\n## Headline: with the extended FRI shape sweep\n");
+            s += &headline(&both);
+        }
     }
     for regime in REGIMES {
         let _ = writeln!(s, "\n## Main matrix: {regime}\n");
@@ -640,6 +796,15 @@ pub fn markdown(records: &[Record], out: &Path) -> String {
         let _ = writeln!(s, "\n## Where the bytes go: smallest FRI-shape rows\n");
         s += &where_bytes_go(&smallest_each(&fri));
     }
+    if !extended.is_empty() {
+        let mut all = fri.clone();
+        all.extend(extended.iter().copied());
+        let _ = writeln!(
+            s,
+            "\n## Where the bytes go: smallest rows with the extended sweep\n"
+        );
+        s += &where_bytes_go(&smallest_each(&all));
+    }
     let _ = writeln!(s, "\n## Grinding trade-off\n");
     s += &grinding_tables(&section(records, "grinding"));
     if !fri.is_empty() {
@@ -649,6 +814,14 @@ pub fn markdown(records: &[Record], out: &Path) -> String {
             crate::rows::FRI_TOP
         );
         s += &fri_table(&fri);
+    }
+    if !extended.is_empty() {
+        let _ = writeln!(
+            s,
+            "\n## Extended FRI shape sweep (top {} per cell)\n",
+            crate::rows::FRI_TOP
+        );
+        s += &extended_table(&extended, &main);
     }
     let check = section(records, "model-check");
     if !check.is_empty() {

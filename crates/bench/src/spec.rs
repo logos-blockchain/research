@@ -199,6 +199,10 @@ pub enum Section {
     Grinding,
     /// The FRI shape sweep: folding arity, final polynomial, cap height.
     FriShape,
+    /// The FRI shape sweep beyond the matrix's edge: blowups up to 128 and
+    /// final polynomials up to 128, at arity 8 and 16, for the winning and
+    /// the best Goldilocks suite of each regime.
+    FriExtended,
     /// Shapes the sweep's top ranks never reach (arity 4 and 16, final
     /// lengths 8 to 32, caps 3 and 4), proven only to check the size model
     /// there.
@@ -207,13 +211,14 @@ pub enum Section {
 
 impl Section {
     /// Every section, in table order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Main,
         Self::Poq,
         Self::Baseline,
         Self::Grinding,
         Self::FriShape,
         Self::ModelCheck,
+        Self::FriExtended,
     ];
 
     /// The name in the CSV.
@@ -225,6 +230,7 @@ impl Section {
             Self::Grinding => "grinding",
             Self::FriShape => "fri-shape",
             Self::ModelCheck => "model-check",
+            Self::FriExtended => "fri-extended",
         }
     }
 

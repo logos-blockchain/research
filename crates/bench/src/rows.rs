@@ -42,6 +42,14 @@ pub const LOG_FINALS: [usize; 6] = [0, 1, 2, 3, 4, 5];
 pub const CAPS: [usize; 5] = [0, 1, 2, 3, 4];
 /// Configurations measured per cell of the FRI shape sweep.
 pub const FRI_TOP: usize = 3;
+/// The blowups of the extended sweep, as `log2`: 2 to 128.
+pub const EXTENDED_LOG_BLOWUPS: [usize; 7] = [1, 2, 3, 4, 5, 6, 7];
+/// The final polynomial lengths of the extended sweep, as `log2`: 32, 64,
+/// 128.
+pub const EXTENDED_LOG_FINALS: [usize; 3] = [5, 6, 7];
+/// The folding arities of the extended sweep, as `log2`: 8 and 16, the
+/// arities the sweep's top ranks use.
+pub const EXTENDED_LOG_ARITIES: [usize; 2] = [3, 4];
 
 /// The zero-knowledge instance of every statement circuit of every suite
 /// (`Instance::from_circuit(circuit, true)`).
@@ -558,4 +566,93 @@ pub fn fri_cells(instances: &Instances, main: &[Row]) -> Vec<FriCell> {
         }
     }
     cells
+}
+
+/// The suites and extensions of the extended sweep for `statement` in
+/// `regime`: the one with the fewest expected bytes over the main matrix and
+/// the FRI shape sweep (`rows`), and the best Goldilocks one if that is not
+/// already it.
+pub fn extended_suites(rows: &[&Row], statement: Statement, regime: Regime) -> Vec<SuiteExt> {
+    let best = |gl_only: bool| {
+        rows.iter()
+            .filter(|r| {
+                r.status == Status::Feasible
+                    && r.spec.statement == statement
+                    && r.spec.regime == Some(regime)
+                    && (!gl_only
+                        || r.spec.suite_ext.ext().field == pq_security::BaseField::Goldilocks)
+            })
+            .min_by(|a, b| a.model_bytes().total_cmp(&b.model_bytes()))
+            .map(|r| r.spec.suite_ext)
+    };
+    let mut out: Vec<SuiteExt> = best(false).into_iter().collect();
+    if let Some(gl) = best(true)
+        && !out.contains(&gl)
+    {
+        out.push(gl);
+    }
+    out
+}
+
+/// The extended FRI shape sweep: for ZKTransfer and PoL in every regime, on
+/// [`extended_suites`] (from `main` and the sweep's `cells`), every blowup of
+/// [`EXTENDED_LOG_BLOWUPS`] × final length of [`EXTENDED_LOG_FINALS`] ×
+/// arity of [`EXTENDED_LOG_ARITIES`] × cap of [`CAPS`], re-tuned and ranked
+/// by expected bytes, the feasible ones kept (tune and D4).
+pub fn fri_extended_cells(instances: &Instances, main: &[Row], cells: &[FriCell]) -> Vec<FriCell> {
+    let pool: Vec<&Row> = main
+        .iter()
+        .chain(cells.iter().flat_map(|c| &c.ranked))
+        .collect();
+    let mut out = Vec::new();
+    for regime in Regime::ALL {
+        for statement in [Statement::ZkTransfer, Statement::Pol] {
+            for suite_ext in extended_suites(&pool, statement, regime) {
+                let base = Spec {
+                    section: Section::FriExtended,
+                    statement,
+                    suite_ext,
+                    regime: Some(regime),
+                    log_blowup: 0,
+                    log_arity: 0,
+                    log_final: 0,
+                    cap: 0,
+                    query_pow: QUERY_POW,
+                    max_grinding: MAX_GRINDING,
+                };
+                let instance = instances.get(suite_ext, statement);
+                let mut evaluated = 0;
+                let mut ranked = Vec::new();
+                for log_blowup in EXTENDED_LOG_BLOWUPS {
+                    for log_final in EXTENDED_LOG_FINALS {
+                        for log_arity in EXTENDED_LOG_ARITIES {
+                            for cap in CAPS {
+                                evaluated += 1;
+                                let row = evaluate(
+                                    &Spec {
+                                        log_blowup,
+                                        log_arity,
+                                        log_final,
+                                        cap,
+                                        ..base
+                                    },
+                                    instance,
+                                );
+                                if row.status == Status::Feasible {
+                                    ranked.push(row);
+                                }
+                            }
+                        }
+                    }
+                }
+                ranked.sort_by(|a, b| a.model_bytes().total_cmp(&b.model_bytes()));
+                out.push(FriCell {
+                    base,
+                    evaluated,
+                    ranked,
+                });
+            }
+        }
+    }
+    out
 }
