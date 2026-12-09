@@ -1,5 +1,7 @@
 # Statement AIR costs per suite (preliminary)
 
+> **Superseded for the RPO suites by the AIR optimization of 2026-12-09** ([matrix, AIR optimization](2026-12-09-prover-a-matrix.md#air-optimization); [trace maps](2026-12-09-trace-maps.md)).
+
 > **Preliminary — non-ZK — no security claim.** The proofs are not zero-knowledge (FRI without hiding, no trace randomization). The FRI parameters below are plan 2a's untuned baseline, not a sized configuration: no security level is claimed; plan 2c's calculator sizes the parameters. The proof hash is the suite's own permutation, but the spec §1.5 separation wiring is **not applied** yet, and the statement ID, suite and configuration are not yet absorbed into the transcript (plan 2c). Numbers will move when ZK and §1.5 land.
 
 > **Prove ms measures the proof hash more than the AIR.** The proof hash (Merkle trees, transcript, grinding) runs the suite's permutation on scalars, unvectorized (plan 2a: ≈76–98 % of the prove time; RPO's inverse S-box makes the RPO suites' proof hash much slower). The prove times compare proof-hash implementations more than AIRs; proof bytes do not depend on the permutation's speed.

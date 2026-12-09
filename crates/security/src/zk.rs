@@ -21,7 +21,7 @@
 //!   Prover A's replay-and-retry loop rejects both events and re-proves with
 //!   fresh randomness, so no released proof has them: with
 //!   [`ZkShape::retry_mitigated`] they are reported but kept out of the
-//!   statistical total. The written ZK proof (plan 2d) owes the argument that
+//!   statistical total. The written ZK proof owes the argument that
 //!   the retry's rejection is simulatable, with statistical distance at most
 //!   `Pr[bad]` (the two terms above).
 //! - **ChaCha12** (ruling R5): the hiding PCS draws the trace randomization,

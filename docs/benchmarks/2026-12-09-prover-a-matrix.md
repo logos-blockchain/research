@@ -1060,7 +1060,7 @@ That is 210 shapes per cell, re-tuned and ranked by expected bytes with the same
   - gl-rpo GL³ at ρ = 1/128 takes 32–37 s on the pool (3.2–4.0×) and 154–177 s on one thread, with 2.2 GiB peak memory.
   - kb-rpo's prover parallelizes worst ([main matrix](#main-matrix)), so at large blowups GL³ is the faster of two near-equal proofs.
 - **Where the curves turn** (the calculator's scan below, nothing proven, cap 0, the better of arity 8 and 16):
-  - the final polynomial stops paying past 128 in conjectured and in proven-JB at ρ = 1/32 and beyond (256 is up to 2.25 % larger there, conjectured at ρ = 1/256: gl-rpo GL³ +2.25 %, kb-rpo KB⁵ +2.03 %; the scan's "Final 256 against 128" lines); in proven-UDR, 256 still saves 0.6–1.0 %;
+  - the final polynomial stops paying past 128 in conjectured and in proven-JB at ρ = 1/32 and beyond (256 is up to 2.25 % larger there, conjectured at ρ = 1/256: gl-rpo GL³ +2.25 %, kb-rpo KB⁵ +2.03 %; the scan's "Final 256 against 128" lines); in proven-UDR, 256 still saves 0.44–0.81 % (kb-rpo KB⁵) and 0.74–1.16 % (gl-rpo GL³);
   - proven-UDR's blowup turns at ρ = 1/16;
   - proven-JB on GL³ and conjectured have not turned by ρ = 1/256 (165 796 B and 93 511 B for PoL), but each further doubling saves only 6–7 % for twice the prove time and memory.
 

@@ -450,7 +450,7 @@ bytes of that generator's stream (min-entropy `4 · log2 p ≈ 256` bits on Gold
   MMCS generators) and the randomizer polynomial's values (the PCS's generator).
 
 Prover A's zero knowledge is therefore statistical up to ChaCha12's advantage as a
-pseudorandom generator: the zero-knowledge proof (plan 2d) owes one PRG term per
+pseudorandom generator: the written zero-knowledge proof owes one PRG term per
 ChaCha12 key of a proof, on top of the statistical terms (D4, Z1, Z4). A prover that
 draws these values from a generator stream directly (prover B, plan 3) has no such
 term.
