@@ -455,6 +455,23 @@ ChaCha12 key of a proof, on top of the statistical terms (D4, Z1, Z4). A prover 
 draws these values from a generator stream directly (prover B, plan 3) has no such
 term.
 
+**Zero-knowledge accounting (D4; informative).** The target is checked per proof and per
+random-oracle query: the distinguishing advantage `Q_P·(ε_HVZK + q·L/2^s)`, over `Q_P`
+proofs, `q` queries of the distinguisher to the proof hash (not the FRI queries) and `L`
+salted leaves of `s` salt bits, is at most `2^-128` at `Q_P = q = 1`, i.e.
+`s ≥ 128 + log2 L`, the binding salt rule. Over many proofs and queries the bound
+degrades by the factor `Q_P·q`, paid from the salt margin `s − log2 L − 128` that the
+calculator (`pq-security`) reports per configuration: 40.95 bits on Goldilocks and 3.95
+bits on KoalaBear at the largest `L` of the benchmark matrix. The events the retry loop
+excludes (`α` in a proper subfield of the extension, `ζ` in the trace domain or the LDE
+coset; security review Z1, Z4) are handled by rejection sampling: a released proof's `α`
+and `ζ` are random-oracle outputs conditioned on the good set, the distribution a
+simulator samples and programs, and the attempt count is not in the proof, so these
+events cost no statistical distance. The one residual is the abort after the retry
+loop's 8 attempts, `Pr[bad]^8` (at most `2^-991.6` on KoalaBear and `2^-1024` on
+Goldilocks), which the statistical total includes. ChaCha12 is the computational term
+above, outside the statistical total.
+
 Properties. The binding and the counter make the streams of two attempts, and of two
 proofs of different statements, configurations or byte inputs, distinct even when `e`
 repeats or is constant, so no mask or salt is reused across two transcripts and the

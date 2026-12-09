@@ -13,6 +13,7 @@ use p3_security::shape::{InstanceShape, StarkAirParams};
 use p3_security::stark::{conjectured_security_report, proven_security_report};
 use pq_circuit::statements::pol::pol_circuit;
 use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo, Suite};
+use pq_prover::retry::MAX_ATTEMPTS;
 use pq_prover::{ZkParams, salt_elems};
 use pq_security::{
     ALI_LABEL, BaseField, Columns, Error, Extension, FriShape, Grinding, HashConfig, Instance,
@@ -25,6 +26,11 @@ const EXTENSIONS: [Extension; 4] = [
     Extension::KB5,
     Extension::KB8,
 ];
+
+/// Two bit counts equal up to floating-point rounding.
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
 
 /// Review §4.1's reference instance at trace `2^log_trace`.
 fn reference(log_trace: usize) -> Instance {
@@ -222,7 +228,7 @@ fn hash_terms() {
         "{}",
         gl.generic_bits
     );
-    assert_eq!(gl.bits, 128.0);
+    assert!(close(gl.bits, 128.0), "{}", gl.bits);
     assert_eq!(
         HashConfig::of_suite::<GlRpo>(),
         HashConfig::of_suite::<GlP2>()
@@ -234,7 +240,7 @@ fn hash_terms() {
         kb.generic_bits
     );
     // The permutations' design level (128) caps the reported figure.
-    assert_eq!(kb.bits, 128.0);
+    assert!(close(kb.bits, 128.0), "{}", kb.bits);
     assert_eq!(
         HashConfig::of_suite::<KbRpo>(),
         HashConfig::of_suite::<KbP2>()
@@ -256,7 +262,7 @@ fn hash_terms() {
     for r in &reports {
         assert!(!r.passes_128, "{:?}", r.regime);
         assert_eq!(r.binding_term, COLLISION_LABEL);
-        assert_eq!(r.bits, t.bits);
+        assert!(close(r.bits, t.bits), "{} against {}", r.bits, t.bits);
     }
 }
 
@@ -325,7 +331,8 @@ fn quantum_example() {
     );
     // KB⁵, 112 algebraic + 16 grinding bits: 64, not the withdrawn 120.
     let kb = HashConfig::of_suite::<KbP2>().hash_term().expect("KB");
-    assert_eq!(quantum::quantum_bits([112.0 + 16.0], &kb), 64.0);
+    let q = quantum::quantum_bits([112.0 + 16.0], &kb);
+    assert!(close(q, 64.0), "{q}");
     // The hash terms do not bind: d/3 is 85.3 (GL) and 93.0 (KB).
     let gl = HashConfig::of_suite::<GlP2>().hash_term().expect("GL");
     assert!((gl.digest_bits / 3.0 - 85.33).abs() < 0.01);
@@ -530,7 +537,6 @@ fn matches_plonky3_composites() {
                 let proven = proven_security_report(&regime, &air, &shape, &[], &sites);
                 let conj = conjectured_security_report(&regime, &air, &shape, &[], &sites);
                 let algebraic = |r: &Report| r.algebraic_bits();
-                let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
                 assert!(close(
                     algebraic(report(&reports, Regime::ProvenUdr)),
                     proven.udr.security_bits()
@@ -587,8 +593,14 @@ fn salts_cover_the_leaf_count() {
     // Z4 on the floored `log2 |EF|`: `⌊5·log2 p⌋ − log2(|H′| + |K|)`.
     let (lt, lb) = (inst.log_trace as f64, baseline(5).log_blowup as f64);
     let domains = (lt.exp2() + (lt + lb).exp2()).log2();
-    assert_eq!(z.zeta_domain + domains, ext.modulus_bits() as f64);
+    assert!(close(z.zeta_domain + domains, ext.modulus_bits() as f64));
     assert!(z.retry_mitigated && z.hvzk.is_infinite());
+    // The abort after MAX_ATTEMPTS rejected attempts: Pr[bad]^8, about
+    // 2^-990, in the total; the total is the salt term at this precision.
+    let bad = -((-z.alpha_subfield).exp2() + (-z.zeta_domain).exp2()).log2();
+    assert!(close(z.abort, MAX_ATTEMPTS as f64 * bad), "{}", z.abort);
+    assert!(z.abort > 990.0 && z.abort < 992.0, "{}", z.abort);
+    assert!(close(z.total, z.salts), "{} against {}", z.total, z.salts);
     assert!(z.chacha12.contains("ChaCha12"));
     // Not mitigated by the retry, Z1 is in the statistical total and KB⁵ fails D4.
     let no_retry = ZkShape {
@@ -597,6 +609,7 @@ fn salts_cover_the_leaf_count() {
     };
     let reports = assess(&inst, &baseline(5), ext, &design_hash(ext), &no_retry).expect("assess");
     assert!(!reports[0].zk.passes_128 && reports[0].zk.total < 128.0);
+    assert!(reports[0].zk.abort.is_infinite());
 }
 
 // ---------------------------------------------------------------------------

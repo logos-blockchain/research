@@ -1114,6 +1114,109 @@ pub fn air_optimization(before: &[Record], after: &[Record]) -> String {
     )
 }
 
+/// The zero-knowledge accounting of every measured configuration with a
+/// claimed level (`before`: the matrix CSV, sized on AIR version 1;
+/// `after`: the AIR optimization CSV, on the current AIR), each sized again
+/// by the calculator ([`crate::rows::evaluate`]): D4's convention, then per
+/// field the salt bits `s`, the largest `log2 L`, the margin
+/// `s − log2 L − 128` left for `Q_P·q`, and the retry loop's abort term
+/// (`Pr[bad]^MAX_ATTEMPTS`, `pq_security::ZkTerms::abort`).
+pub fn zk_accounting(before: &[Record], after: &[Record]) -> String {
+    use crate::rows::{Instances, Status, evaluate};
+    use crate::spec::Spec;
+    use pq_security::BaseField;
+    let v1 = Instances::air_v1();
+    let current = Instances::build();
+    let mut rows = Vec::new();
+    for (records, instances) in [(before, &v1), (after, &current)] {
+        for r in records.iter().filter(|r| measured(r)) {
+            let Some(spec) = Spec::from_key(&r.get("key")) else {
+                continue;
+            };
+            if spec.regime.is_none() {
+                continue;
+            }
+            let row = evaluate(&spec, instances.get(spec.suite_ext, spec.statement));
+            if row.status == Status::Feasible {
+                rows.push(row);
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    for (field, name) in [
+        (BaseField::Goldilocks, "Goldilocks"),
+        (BaseField::KoalaBear, "KoalaBear"),
+    ] {
+        let zk: Vec<_> = rows
+            .iter()
+            .filter(|r| r.spec.suite_ext.ext().field == field)
+            .map(|r| &r.reports[0].zk)
+            .collect();
+        let Some(first) = zk.first() else { continue };
+        let fold = |f: fn(&pq_security::ZkTerms) -> f64, max: bool| {
+            zk.iter().map(|z| f(z)).fold(
+                if max {
+                    f64::NEG_INFINITY
+                } else {
+                    f64::INFINITY
+                },
+                if max { f64::max } else { f64::min },
+            )
+        };
+        let largest_l = fold(|z| z.log2_leaves, true);
+        let margin = fold(|z| z.salts, false);
+        let abort = fold(|z| z.abort, false);
+        lines.push(vec![
+            name.to_string(),
+            zk.len().to_string(),
+            format!("{:.0}", first.salt_bits),
+            format!("{largest_l:.2}"),
+            format!("{:.2}", margin - pq_security::TARGET_BITS),
+            format!("2^-{abort:.1}"),
+        ]);
+    }
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "D4 is checked **per proof and per random-oracle query**: \
+         `Q_P·(ε_HVZK + q·L/2^s) ≤ 2^-128` at `Q_P = 1` proof and `q = 1` query of the \
+         distinguisher to the random oracle (the proof hash; not the FRI queries), i.e. the salt \
+         rule `s ≥ 128 + log2 L`, the project's binding rule. Over `Q_P` proofs and `q` queries \
+         the bound degrades by the factor `Q_P·q`, which the salt margin `s − log2 L − 128` \
+         absorbs: `log2(Q_P·q)` may reach the margin below before the salt term exceeds \
+         `2^-128`.\n"
+    );
+    let _ = writeln!(
+        s,
+        "The retry loop rejects `α` in a proper subfield and `ζ` in the trace domain or the LDE \
+         coset (security review Z1, Z4) by rejection sampling: a released proof's `α` and `ζ` are \
+         random-oracle outputs conditioned on the good set, the distribution a simulator samples \
+         and programs, and the attempt count is not in the proof. These events cost no \
+         statistical distance. The one residual is the abort after {} rejected attempts \
+         (`Pr[bad]^{}`), which the statistical total includes. ChaCha12 in the hiding PCS is a \
+         computational assumption (spec §1.5), outside the statistical total.\n",
+        pq_prover::retry::MAX_ATTEMPTS,
+        pq_prover::retry::MAX_ATTEMPTS,
+    );
+    let _ = writeln!(
+        s,
+        "Over every measured row with a claimed level (both CSVs), sized again by the \
+         calculator:\n"
+    );
+    s += &table(
+        &[
+            "field",
+            "measured rows",
+            "salt bits s",
+            "largest log2 L",
+            "margin for log2(Q_P·q), bits",
+            "abort, at most",
+        ],
+        &lines,
+    );
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

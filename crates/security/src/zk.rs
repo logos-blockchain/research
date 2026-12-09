@@ -2,7 +2,8 @@
 //! Z1, Z3, Z4; spec §1.5 ruling R5).
 //!
 //! **Target (D4).** Distinguishing advantage `≤ Q_P·(ε_HVZK + q·L/2^s)` over
-//! `Q_P` proofs, `q` queries and `L` salted Merkle leaves of `s` salt bits, at
+//! `Q_P` proofs, `q` random-oracle queries of the distinguisher (not the FRI
+//! queries) and `L` salted Merkle leaves of `s` salt bits, at
 //! most `2^−128` with `Q_P = q = 1`, i.e. `s ≥ 128 + log2 L` and
 //! `ε_HVZK ≤ 2^−128`. The terms are per proof:
 //!
@@ -21,16 +22,40 @@
 //!   Prover A's replay-and-retry loop rejects both events and re-proves with
 //!   fresh randomness, so no released proof has them: with
 //!   [`ZkShape::retry_mitigated`] they are reported but kept out of the
-//!   statistical total. The written ZK proof owes the argument that
-//!   the retry's rejection is simulatable, with statistical distance at most
-//!   `Pr[bad]` (the two terms above).
+//!   statistical total, and the abort term below takes their place.
+//! - **Abort** (with the retry): `Pr[bad]^MAX_ATTEMPTS`, every attempt
+//!   rejected ([`pq_prover::retry::MAX_ATTEMPTS`]; the prover returns
+//!   `TooManyRetries`), `Pr[bad]` the sum of the Z1 and Z4 terms. It is the
+//!   only cost of the rejection (argument below).
 //! - **ChaCha12** (ruling R5): the hiding PCS draws the trace randomization,
 //!   the random codewords and the quotient masks from ChaCha12 keyed by the
 //!   proof's generator. Zero knowledge is statistical up to ChaCha12's
 //!   advantage as a PRG, one term per key: a computational assumption with no
 //!   number attached, never added to the statistical total.
+//!
+//! **Why the rejected events cost nothing but the abort.** The HVZK
+//! simulator samples `α` and `ζ` uniformly from the good set (`α` in no
+//! proper subfield, `ζ` neither in `H′` nor in the LDE coset) and programs
+//! the random oracle with them. The honest retry loop releases `α` and `ζ`
+//! distributed as random-oracle outputs conditioned on that same good set:
+//! each attempt draws fresh randomness, and a rejected attempt is never
+//! released. The two distributions are equal, so Z1 and Z4 contribute no
+//! statistical distance. The number of attempts is not in the proof and does
+//! not depend on the witness (`Pr[bad]` is a function of the configuration
+//! alone). What remains is the abort after [`pq_prover::retry::MAX_ATTEMPTS`]
+//! rejected attempts, which a simulator that never aborts does not match:
+//! `Pr[bad]^MAX_ATTEMPTS`, about `2^−990` on KB⁵ and KB⁸, reported as
+//! [`ZkTerms::abort`] and added to the statistical total. The written ZK
+//! proof owes this argument in full.
+//!
+//! **Convention.** The total is evaluated per proof and per random-oracle
+//! query (`Q_P = q = 1`, `q` the distinguisher's random-oracle queries):
+//! the salt rule `s ≥ 128 + log2 L`. Over `Q_P` proofs and `q` queries the
+//! bound degrades by the factor `Q_P·q`, paid from the salt margin
+//! `s − log2 L − 128` ([`ZkTerms::salts`] minus 128).
 
 use pq_primitives::Suite;
+use pq_prover::retry::MAX_ATTEMPTS;
 use pq_prover::{ZkParams, salt_elems};
 
 use crate::{BaseField, Error, Extension, FriShape, Instance, TARGET_BITS};
@@ -98,9 +123,14 @@ pub struct ZkTerms {
     pub zeta_domain: f64,
     /// Whether Z1 and Z4 are rejected by the prover (and so not in `hvzk`).
     pub retry_mitigated: bool,
+    /// The abort: every one of the retry loop's `MAX_ATTEMPTS` attempts
+    /// rejected, `Pr[bad]^MAX_ATTEMPTS` with `Pr[bad]` the sum of Z1 and Z4
+    /// (`+∞` without the retry, which never aborts). In the total.
+    pub abort: f64,
     /// Whether every private matrix is within Plonky3's masking budget.
     pub budget_ok: bool,
-    /// The statistical total `ε_HVZK + L/2^s` (one proof, one query).
+    /// The statistical total `ε_HVZK + L/2^s + abort` (one proof, one
+    /// query: module documentation, *Convention*).
     pub total: f64,
     /// `total ≥ 128`, the salt check and the budget.
     pub passes_128: bool,
@@ -176,14 +206,19 @@ pub fn terms(
     let mask_height = ((instance.log_trace.max(1) - 1) as f64).exp2();
     let budget_ok =
         mask_height >= 2.0 * (fri.num_queries + ext.degree * instance.opening_points) as f64;
-    let hvzk = if !budget_ok {
-        0.0
+    let bad = sum_bits(&[alpha_subfield, zeta_domain]);
+    // With the retry, the released `α` and `ζ` are the simulator's (uniform
+    // on the good set, the oracle programmed): Z1 and Z4 cost no statistical
+    // distance, and the abort after `MAX_ATTEMPTS` rejected attempts is the
+    // only residual (module documentation).
+    let (hvzk, abort) = if !budget_ok {
+        (0.0, f64::INFINITY)
     } else if zk.retry_mitigated {
-        f64::INFINITY
+        (f64::INFINITY, MAX_ATTEMPTS as f64 * bad)
     } else {
-        sum_bits(&[alpha_subfield, zeta_domain])
+        (bad, f64::INFINITY)
     };
-    let total = sum_bits(&[hvzk, salt.margin_bits]);
+    let total = sum_bits(&[hvzk, salt.margin_bits, abort]);
     Ok(ZkTerms {
         hvzk,
         salts: salt.margin_bits,
@@ -193,6 +228,7 @@ pub fn terms(
         alpha_subfield,
         zeta_domain,
         retry_mitigated: zk.retry_mitigated,
+        abort,
         budget_ok,
         total,
         passes_128: budget_ok && salt.ok && total >= TARGET_BITS,

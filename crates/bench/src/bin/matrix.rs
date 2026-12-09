@@ -23,8 +23,10 @@
 //!   shape and grinding sections keep 16 / 16 (security review §4.8).
 //! - A row whose configuration (statement, suite, extension, parameters) is
 //!   already measured under another key copies that measurement.
-//! - `--markdown` prints the document's tables from the CSV, and the AIR
-//!   optimization's table from its own CSV.
+//! - `--markdown` prints the document's tables from the CSV, the AIR
+//!   optimization's table from its own CSV and the zero-knowledge
+//!   accounting (D4's convention, the salt margins and the abort term, by
+//!   the calculator).
 //! - `--sections air-opt` (alone) re-measures, on the current AIR, the
 //!   configurations `rows::air_opt_rows` picks from the matrix CSV, into
 //!   `<out>/2026-12-09-prover-a-air-opt.csv`.
@@ -121,11 +123,16 @@ fn main() {
         println!("\n## Extended scan (expected bytes, cap 0)\n");
         print!("{}", pq_bench::report::extended_scan(&instances, &extended));
         let air_opt = a.out.join(format!("{AIR_OPT_STEM}.csv"));
-        if air_opt.exists() {
+        let after = if air_opt.exists() {
             let after = table::read(&air_opt).expect("read the AIR optimization CSV");
             println!("\n## AIR optimization\n");
             print!("{}", pq_bench::report::air_optimization(&records, &after));
-        }
+            after
+        } else {
+            Vec::new()
+        };
+        println!("\n## Zero-knowledge accounting\n");
+        print!("{}", pq_bench::report::zk_accounting(&records, &after));
         return;
     }
     if a.sections.contains(&Section::AirOpt) {

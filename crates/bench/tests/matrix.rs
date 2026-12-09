@@ -682,3 +682,58 @@ fn fri_extended_cells_cover_the_larger_shapes() {
     }
     assert_eq!(extended.len(), 12);
 }
+
+/// The AIR optimization's committed CSV.
+fn committed_air_opt() -> Vec<Record> {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/benchmarks/2026-12-09-prover-a-air-opt.csv");
+    table::read(&path).expect("the AIR optimization CSV")
+}
+
+/// The zero-knowledge accounting: per field, the margin `s − log2 L − 128`
+/// at the largest `L` of every measured row with a claimed level, and the
+/// abort term, by the calculator; the README and the spec quote the same
+/// margins.
+#[test]
+fn zk_accounting_margins_are_the_calculators() {
+    let before = committed();
+    let after = committed_air_opt();
+    let text = pq_bench::report::zk_accounting(&before, &after);
+    let mut margins = Vec::new();
+    for (field, name, salt_bits) in [("GL", "Goldilocks", 191.0), ("KB", "KoalaBear", 154.0)] {
+        let margin = before
+            .iter()
+            .chain(&after)
+            .filter(|r| {
+                r.get("ext").starts_with(field)
+                    && r.get("status") == "feasible"
+                    && !r.get("bytes_mean").is_empty()
+            })
+            .map(|r| r.num("salt_bits").unwrap() - r.num("log2_leaves").unwrap())
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            (margin - salt_bits + 22.05).abs() < 0.01,
+            "{name}: margin {margin}"
+        );
+        let spare = format!("{:.2}", margin - TARGET_BITS);
+        assert!(
+            text.contains(&format!("| {name} |")) && text.contains(&format!("| {spare} |")),
+            "{name}: {spare} in {text}"
+        );
+        margins.push(spare);
+    }
+    // The abort is far below 2^-128 on both fields.
+    assert!(
+        text.contains("2^-1024.0") && text.contains("2^-991.6"),
+        "{text}"
+    );
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let readme = std::fs::read_to_string(root.join("README.md")).expect("README");
+    let spec = std::fs::read_to_string(root.join("spec/pq-statements.md")).expect("spec");
+    let quoted = format!(
+        "{} bits on Goldilocks and {} bits on KoalaBear",
+        margins[0], margins[1]
+    );
+    assert!(readme.contains(&quoted), "README: {quoted}");
+    assert!(spec.replace('\n', " ").contains(&quoted), "spec: {quoted}");
+}
