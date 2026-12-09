@@ -720,3 +720,69 @@ pub fn fri_extended_cells(instances: &Instances, main: &[Row], cells: &[FriCell]
     }
     out
 }
+
+/// The AIR optimization's rows ([`Section::AirOpt`]), from the matrix's
+/// committed records `v1` (AIR version 1): for ZKTransfer and PoL on
+/// kb-rpo KB⁵ and gl-rpo GL³, in every regime, the measured configuration
+/// with the fewest bytes among the main matrix and the FRI shape sweeps
+/// (query proof of work 16, other sites at most 16); then kb-rpo KB⁵ in
+/// proven-JB at the FRI shape of the proven-JB winners (`ρ = 1/128`, arity
+/// 8, final polynomial 128, cap 0), out of reach before (its batch term
+/// needed 41 bits of grinding). Each sized again on `instances` (the
+/// current AIR).
+pub fn air_opt_rows(instances: &Instances, v1: &[crate::table::Record]) -> Vec<Row> {
+    let mut specs: Vec<Spec> = Vec::new();
+    for statement in [Statement::ZkTransfer, Statement::Pol] {
+        for suite_ext in [SuiteExt::KbRpoKb5, SuiteExt::GlRpoGl3] {
+            for regime in Regime::ALL {
+                let best = v1
+                    .iter()
+                    .filter_map(|r| Spec::from_key(&r.get("key")).map(|s| (s, r)))
+                    .filter(|(s, r)| {
+                        matches!(
+                            s.section,
+                            Section::Main
+                                | Section::FriShape
+                                | Section::FriExtended
+                                | Section::ModelCheck
+                        ) && s.statement == statement
+                            && s.suite_ext == suite_ext
+                            && s.regime == Some(regime)
+                            && (s.query_pow, s.max_grinding) == (QUERY_POW, MAX_GRINDING)
+                            && r.get("status") == "feasible"
+                            && !r.get("bytes_mean").is_empty()
+                    })
+                    .min_by(|a, b| {
+                        let bytes = |r: &crate::table::Record| -> f64 {
+                            r.get("bytes_mean").parse().unwrap_or(f64::INFINITY)
+                        };
+                        bytes(a.1).total_cmp(&bytes(b.1))
+                    });
+                if let Some((spec, _)) = best {
+                    specs.push(Spec {
+                        section: Section::AirOpt,
+                        ..spec
+                    });
+                }
+            }
+        }
+        specs.push(Spec {
+            section: Section::AirOpt,
+            statement,
+            suite_ext: SuiteExt::KbRpoKb5,
+            regime: Some(Regime::ProvenJb),
+            log_blowup: 7,
+            log_arity: 3,
+            log_final: 7,
+            cap: 0,
+            query_pow: QUERY_POW,
+            max_grinding: MAX_GRINDING,
+        });
+    }
+    specs.sort();
+    specs.dedup();
+    specs
+        .iter()
+        .map(|s| evaluate(s, instances.get(s.suite_ext, s.statement)))
+        .collect()
+}

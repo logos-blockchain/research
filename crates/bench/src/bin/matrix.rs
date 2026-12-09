@@ -7,6 +7,8 @@
 //! RUSTFLAGS="-C target-cpu=native" cargo run --release -p pq-bench --bin matrix -- \
 //!     [--query-pow 16] [--max-grinding 16] [--reps 3] [--out docs/benchmarks] \
 //!     [--sections main,poq,baseline,grinding,fri-shape,model-check,fri-extended] [--dry-run]
+//! RUSTFLAGS="-C target-cpu=native" cargo run --release -p pq-bench --bin matrix -- \
+//!     --sections air-opt [--reps 3] [--out docs/benchmarks]
 //! cargo run --release -p pq-bench --bin matrix -- --markdown [--out docs/benchmarks]
 //! ```
 //!
@@ -21,7 +23,11 @@
 //!   shape and grinding sections keep 16 / 16 (security review §4.8).
 //! - A row whose configuration (statement, suite, extension, parameters) is
 //!   already measured under another key copies that measurement.
-//! - `--markdown` prints the document's tables from the CSV.
+//! - `--markdown` prints the document's tables from the CSV, and the AIR
+//!   optimization's table from its own CSV.
+//! - `--sections air-opt` (alone) re-measures, on the current AIR, the
+//!   configurations `rows::air_opt_rows` picks from the matrix CSV, into
+//!   `<out>/2026-12-09-prover-a-air-opt.csv`.
 //! - Every finished row appends one line to `target/pq-bench/progress.log`
 //!   (`--progress <path>` elsewhere; `tail -f` to follow a run): phase,
 //!   count, row, bytes, prove times, elapsed time and ETA.
@@ -36,6 +42,7 @@ use pq_bench::table::{self, Record};
 use pq_bench::{Instances, Measured, Row, Section, Spec, measure};
 
 const STEM: &str = "2026-12-09-prover-a-matrix";
+const AIR_OPT_STEM: &str = "2026-12-09-prover-a-air-opt";
 
 struct Args {
     out: PathBuf,
@@ -113,6 +120,29 @@ fn main() {
         let extended = rows::fri_extended_cells(&instances, &main, &cells);
         println!("\n## Extended scan (expected bytes, cap 0)\n");
         print!("{}", pq_bench::report::extended_scan(&instances, &extended));
+        let air_opt = a.out.join(format!("{AIR_OPT_STEM}.csv"));
+        if air_opt.exists() {
+            let after = table::read(&air_opt).expect("read the AIR optimization CSV");
+            println!("\n## AIR optimization\n");
+            print!("{}", pq_bench::report::air_optimization(&records, &after));
+        }
+        return;
+    }
+    if a.sections.contains(&Section::AirOpt) {
+        assert_eq!(a.sections.len(), 1, "air-opt runs alone (its own CSV)");
+        let v1 = table::read(&csv).expect("read the matrix CSV");
+        let instances = Instances::build();
+        let rows = rows::air_opt_rows(&instances, &v1);
+        let mut run = Runner {
+            csv: a.out.join(format!("{AIR_OPT_STEM}.csv")),
+            reps: a.reps,
+            dry_run: a.dry_run,
+            records: Vec::new(),
+            progress: Progress::open((!a.dry_run).then_some(a.progress.as_path())),
+        };
+        run.reload();
+        run.all("air-opt", &rows);
+        eprintln!("done: {}", run.csv.display());
         return;
     }
     let instances = Instances::build();

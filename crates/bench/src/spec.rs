@@ -207,6 +207,12 @@ pub enum Section {
     /// lengths 8 to 32, caps 3 and 4), proven only to check the size model
     /// there.
     ModelCheck,
+    /// The AIR optimization's re-measurement (its own CSV,
+    /// `2026-12-09-prover-a-air-opt.csv`): the smallest configuration of
+    /// every regime for ZKTransfer and PoL on kb-rpo KB⁵ and gl-rpo GL³, and
+    /// kb-rpo KB⁵ in proven-JB at the JB winners' FRI shape, on the
+    /// optimized AIR. Not in [`Section::ALL`]: run on its own.
+    AirOpt,
 }
 
 impl Section {
@@ -231,12 +237,16 @@ impl Section {
             Self::FriShape => "fri-shape",
             Self::ModelCheck => "model-check",
             Self::FriExtended => "fri-extended",
+            Self::AirOpt => "air-opt",
         }
     }
 
     /// The section named `name`.
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|s| s.name() == name)
+        Self::ALL
+            .into_iter()
+            .chain([Self::AirOpt])
+            .find(|s| s.name() == name)
     }
 }
 

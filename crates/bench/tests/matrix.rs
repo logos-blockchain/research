@@ -529,6 +529,49 @@ fn committed_csv_matches_the_calculator() {
     assert_eq!(per_section["fri-extended"], 12 * rows::FRI_TOP);
 }
 
+/// The AIR optimization's committed CSV
+/// (`docs/benchmarks/2026-12-09-prover-a-air-opt.csv`), measured on the
+/// current AIR (version 2: RPO one round per row, the compressed schedule
+/// columns, kb-rpo's degree-1 port values): its rows are exactly
+/// `rows::air_opt_rows` of the matrix CSV, each sized again on the current
+/// circuits gives the same status and calculator columns, and each was
+/// measured and verified with a rebuilt key. The matrix CSV holds no such
+/// row: it stays AIR version 1's (`committed_csv_matches_the_calculator`).
+#[test]
+fn committed_air_opt_csv_matches_the_calculator() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/benchmarks/2026-12-09-prover-a-air-opt.csv");
+    let records = table::read(&path).expect("the AIR optimization CSV");
+    let v1 = committed();
+    assert!(v1.iter().all(|r| r.get("section") != "air-opt"));
+    let instances = Instances::build();
+    let expected: BTreeSet<String> = rows::air_opt_rows(&instances, &v1)
+        .iter()
+        .map(|r| r.spec.key())
+        .collect();
+    let got: BTreeSet<String> = records.iter().map(|r| r.get("key")).collect();
+    assert_eq!(got.len(), records.len(), "no duplicate row");
+    assert_eq!(got, expected);
+    assert_eq!(records.len(), 14);
+    let first_measured = table::COLUMNS
+        .iter()
+        .position(|c| *c == table::FIRST_MEASURED)
+        .unwrap();
+    for rec in &records {
+        let key = rec.get("key");
+        let spec = Spec::from_key(&key).unwrap_or_else(|| panic!("a row key: {key}"));
+        assert_eq!(spec.section, Section::AirOpt);
+        let row = pq_bench::evaluate(&spec, instances.get(spec.suite_ext, spec.statement));
+        let fresh = table::record(&row, None, None);
+        for c in &table::COLUMNS[..first_measured] {
+            assert_eq!(rec.get(c), fresh.get(c), "{key}: column {c}");
+        }
+        assert_eq!(rec.get("status"), "feasible", "{key}");
+        assert!(!rec.get("bytes_mean").is_empty(), "{key}: measured");
+        assert_eq!(rec.get("fresh_key_ok"), "true", "{key}");
+    }
+}
+
 /// The FRI shape sweep: one cell per (ZKTransfer or PoL, suite and
 /// extension, regime), each at the blowup of its smallest main row with
 /// every arity × final length × cap evaluated, every shape feasible (D4

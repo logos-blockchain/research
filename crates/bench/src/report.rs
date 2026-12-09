@@ -967,3 +967,112 @@ pub fn blowup_landscape(instances: &crate::Instances, main: &[crate::Row]) -> St
         &lines,
     )
 }
+
+/// The AIR optimization's table: each row of `after` (the AIR optimization
+/// CSV, the current AIR) against the matrix record `before` of the same
+/// configuration (statement, suite, extension, regime, FRI shape, budgets;
+/// AIR version 1), bytes and prove times, with the model error of every
+/// measured row. A configuration the matrix found infeasible shows its
+/// reason.
+pub fn air_optimization(before: &[Record], after: &[Record]) -> String {
+    let same = |a: &Record, b: &Record| {
+        [
+            "statement",
+            "suite",
+            "ext",
+            "regime",
+            "log_blowup",
+            "log_arity",
+            "log_final",
+            "cap",
+            "query_pow_budget",
+            "max_grinding",
+        ]
+        .iter()
+        .all(|c| a.get(c) == b.get(c))
+    };
+    let shape = |r: &Record| {
+        format!(
+            "ρ = 1/{}, {}/{}/{}",
+            blowup(r),
+            pow2(r, "log_arity"),
+            pow2(r, "log_final"),
+            r.get("cap")
+        )
+    };
+    let delta = |b: &Record, a: &Record, c: &str| match (b.num(c), a.num(c)) {
+        (Some(x), Some(y)) => {
+            let pct = 100.0 * (y / x - 1.0);
+            let sign = if pct < 0.0 { "−" } else { "+" };
+            format!("{} → {} ({sign}{:.1} %)", group(x), group(y), pct.abs())
+        }
+        (None, Some(y)) => format!("— → {}", group(y)),
+        _ => "—".into(),
+    };
+    let mut rows = Vec::new();
+    for a in after {
+        let b = before
+            .iter()
+            .filter(|b| same(a, b))
+            .find(|b| measured(b))
+            .or_else(|| before.iter().find(|b| same(a, b)));
+        let (bytes_cell, one, pool, queries) = match b {
+            Some(b) if measured(b) => (
+                delta(b, a, "bytes_mean"),
+                delta(b, a, "prove_ms_1t"),
+                delta(b, a, "prove_ms_pool"),
+                format!("{} → {}", cell(b, "queries"), cell(a, "queries")),
+            ),
+            Some(b) => (
+                format!(
+                    "{} ({}) → {}",
+                    b.get("status"),
+                    b.get("reason"),
+                    bytes(a, "bytes_mean")
+                ),
+                format!("— → {}", bytes(a, "prove_ms_1t")),
+                format!("— → {}", bytes(a, "prove_ms_pool")),
+                format!("— → {}", cell(a, "queries")),
+            ),
+            None => (
+                format!("— → {}", bytes(a, "bytes_mean")),
+                format!("— → {}", bytes(a, "prove_ms_1t")),
+                format!("— → {}", bytes(a, "prove_ms_pool")),
+                format!("— → {}", cell(a, "queries")),
+            ),
+        };
+        rows.push(vec![
+            a.get("statement"),
+            format!("{} {}", a.get("suite"), ext_label(&a.get("ext"))),
+            a.get("regime"),
+            shape(a),
+            queries,
+            grinding(a),
+            bytes_cell,
+            bytes(a, "model_bytes"),
+            err(a),
+            one,
+            pool,
+            cell(a, "verify_ms_pool"),
+            cell(a, "status"),
+        ]);
+    }
+    table(
+        &[
+            "statement",
+            "suite",
+            "regime",
+            "FRI shape (arity/final/cap)",
+            "queries",
+            "grinding l/o/b/c/q",
+            "bytes (mean)",
+            "expected bytes",
+            "model error",
+            "prove ms, 1 thread",
+            "prove ms, pool",
+            "verify ms",
+            "status",
+        ],
+        &rows,
+    )
+}
