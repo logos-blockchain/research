@@ -25,8 +25,9 @@
 //! lengths, so a 31- or 33-byte `msg` (a trailing zero byte removed or
 //! appended) has the public values of the 32-byte one, and likewise a
 //! 17-byte `k_part` (and a 15-byte one on Goldilocks). The defence is spec
-//! §2.6 O6's fixed-length absorption of the byte inputs into the transcript
-//! (plan 2c).
+//! §2.6 O6's binding, prover A's (`pq_prover::Binding`): each byte input
+//! absorbed length-prefixed at its fixed length, another length rejected
+//! before absorbing. The unbound non-ZK baseline has only the array types.
 
 use std::ops::Range;
 

@@ -36,7 +36,8 @@
 //!   `key_nullifier`), and with a `k_part_one` one element short or long;
 //!   a 17-byte `k_part` (and a 15-byte one on Goldilocks) has the public
 //!   values of the 16-byte one (`k_part_byte_length_aliases`): only the API
-//!   type and plan 2c's transcript can reject it;
+//!   type and prover A's transcript binding reject it
+//!   (`tests/transcript.rs`);
 //!   malformed public inputs are an `Err` of the encoder, `prove_poq` and
 //!   `verify_poq`.
 //!
@@ -1444,11 +1445,13 @@ where
 /// KoalaBear (3-byte chunks) 15 bytes are 5 elements, one fewer than 16
 /// bytes' 6, so that case changes the public-value length (`PublicLength`,
 /// `public_values_bound`). The aliased cases cannot be rejected on public
-/// values; only the API type `[u8; 16]` does, here. The defence is O6's
-/// fixed-length (or length-prefixed) absorption of the byte inputs into the
-/// transcript, plan 2c's (the internal plan 2c handover item
-/// 2), which must test the 15- and 17-byte cases. This test pins the
-/// aliasing so that the transcript work cannot overlook it.
+/// values; the API type `[u8; 16]` excludes them here, and prover A's
+/// transcript binding (O6: each byte input length-prefixed at its fixed
+/// length) rejects a 15- or 17-byte `k_part_*`: `ZkConfig::verify` returns
+/// `VerifyError::ByteInputs` before absorbing anything
+/// (`tests/transcript.rs`, `n6`). The unbound non-ZK baseline
+/// (`suite_config`) still has only the API type. This test pins the
+/// public-value layer's aliasing.
 fn k_part_byte_length_aliases<S: AirSuite>() {
     let mut k = [0u8; K_PART_BYTES];
     for (i, byte) in k.iter_mut().enumerate() {

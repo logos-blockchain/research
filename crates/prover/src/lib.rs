@@ -19,17 +19,25 @@
 //!   salts for the verifier key's preprocessed commitment (R2), hedged
 //!   randomness per proof and the replay-and-retry loop of [`retry`]
 //!   (review Z1, Z4).
+//! - [`Binding`]: the transcript binding of spec §2.6 O6 (statement ID,
+//!   suite, configuration, [`circuit_digest`], byte inputs at their fixed
+//!   length), built by [`ZkConfig::binding`] from the configuration's
+//!   [`StatementId`].
+//! - [`statements`]: ZKTransfer, PoL and PoQ in zero knowledge, bound.
 //!
 //! Each hash type gives the outputs of its native reference in
 //! `pq-primitives` (`proof_leaf_hash`, `proof_compress`, `ProofTranscript`,
 //! `proof_rng_stream`).
 
+mod binding;
 mod challenger;
 mod proof_hash;
 pub mod retry;
 mod rng;
+pub mod statements;
 mod zk;
 
+pub use binding::{Binding, ByteInputsError, ConfigParams, StatementId, circuit_digest};
 pub use challenger::ProofChallenger;
 pub use proof_hash::{ProofCompression, ProofLeafHasher};
 pub use rng::{ProofRng, os_entropy};

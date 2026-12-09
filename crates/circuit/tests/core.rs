@@ -29,8 +29,8 @@ use pq_circuit::{
     CellRole, CheckError, Circuit, CircuitBuilder, LaneBinding, LayoutFault, Prepared, Shape,
     VerifyError, Wire, WitnessError, suite_config, test_config,
 };
-use pq_primitives::{Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, MerklePath, bytes_to_elems, path_root};
-use pq_prover::{GlZkConfig, KbZkConfig, ZkConfig, ZkParams};
+use pq_primitives::{Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, MerklePath, path_root};
+use pq_prover::{GlZkConfig, KbZkConfig, StatementId, ZkConfig, ZkParams};
 
 /// `c = a·b`, `d2 = c + k`, `d2 = d`: `a` witness, `b` and `d` public (in
 /// that order).
@@ -406,12 +406,11 @@ macro_rules! suite_tests {
             /// Prover A's zero-knowledge configuration of the suite.
             type Zk = $zk;
 
-            /// The zero-knowledge configuration with statement ID `id` (and
-            /// its elements as the transcript binding), baseline parameters.
-            fn zk_config(id: &[u8]) -> Zk {
+            /// The zero-knowledge configuration of the statement `id` (no
+            /// byte inputs), baseline parameters.
+            fn zk_config(id: &'static str) -> Zk {
                 ZkConfig::new(
-                    id,
-                    bytes_to_elems::<F>(id),
+                    StatementId::new(id, &[]),
                     ZkParams::baseline(Zk::EXTENSION_DEGREE),
                 )
             }
@@ -629,19 +628,19 @@ macro_rules! suite_tests {
             /// public), and that a changed public value `tamper` is
             /// rejected.
             fn zk_smoke(circuit: &Circuit<S>, publics: &[F], witness: &[F], tamper: usize) {
-                let zk = zk_config(b"logos-pq/test/core/v1");
+                let zk = zk_config("logos-pq/test/core/v1");
                 let key = zk.setup_key(circuit).expect("setup");
                 let proof = zk
-                    .prove_with(circuit, &key, publics, witness)
+                    .prove_with(circuit, &key, publics, witness, &[])
                     .expect("ZK prover");
-                zk.verify_with(circuit, &key.common, publics, &proof)
+                zk.verify_with(circuit, &key.common, publics, &[], &proof)
                     .expect("ZK verifier, the prover's key");
-                zk.verify(circuit, publics, &proof)
+                zk.verify(circuit, publics, &[], &proof)
                     .expect("ZK verifier, a key derived afresh");
                 let mut tampered = publics.to_vec();
                 tampered[tamper] += F::ONE;
                 assert!(matches!(
-                    zk.verify(circuit, &tampered, &proof),
+                    zk.verify(circuit, &tampered, &[], &proof),
                     Err(VerifyError::Rejected(_))
                 ));
             }

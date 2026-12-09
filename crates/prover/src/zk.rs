@@ -4,18 +4,24 @@
 //! verifier key's preprocessed commitment (R2) and hedged randomness for
 //! every proof (spec §1.5 *RNG hedge*).
 //!
-//! - Every challenger is built by [`ZkConfig::challenger`], with the
-//!   configuration's binding observed: the prover's, the verifier's and the
-//!   retry loop's replay alike.
+//! - A configuration holds one [`StatementId`]: the binding of every proof
+//!   ([`ZkConfig::binding`]: statement ID, suite, configuration, circuit
+//!   digest, byte inputs at their fixed length) and the verifier key's
+//!   public root both derive from it, so they cannot name different
+//!   statements.
+//! - Every challenger is built by `ZkConfig::challenger` from a proof's
+//!   binding: the prover's, the verifier's and the retry loop's replay
+//!   alike. Byte inputs of another length are rejected before it is built.
 //! - The verifier key ([`ZkConfig::setup_key`]) is the circuit's prover data
 //!   under a key configuration (crate-private: it proves with public
 //!   randomness), whose generators
 //!   come from a public root: the hedge stream of the statement ID and the
 //!   suite name (`[|id|] ‖ bytes_to_elems(id) ‖ [|suite|] ‖
-//!   bytes_to_elems(suite)`). The preprocessed commitment's salts are thus
-//!   a function of the statement, the suite and the configuration alone, and
-//!   a verifier rebuilds the key from them ([`ZkConfig::verify`]). The
-//!   preprocessed columns hold no secret, and these salts hide nothing.
+//!   bytes_to_elems(suite)`, [`Binding::statement_prefix`]). The
+//!   preprocessed commitment's salts are thus a function of the statement,
+//!   the suite and the configuration alone, and a verifier rebuilds the key
+//!   from them ([`ZkConfig::verify`]). The preprocessed columns hold no
+//!   secret, and these salts hide nothing.
 //! - Every proof attempt builds a fresh configuration whose generators come
 //!   from the attempt's root ([`ProofRng::attempt_root`]): the hiding
 //!   MMCS's `from_rng(root)` (the FRI MMCS forked from it by Plonky3 when it
@@ -28,18 +34,17 @@ use core::marker::PhantomData;
 use p3_batch_stark::{CommonData, ProverData};
 use p3_commit::{ExtensionMmcs, HidingMmcs};
 use p3_dft::Radix2DitParallel;
-use p3_field::{
-    BasedVectorSpace, ExtensionField, Field, PrimeCharacteristicRing, PrimeField64, TwoAdicField,
-};
+use p3_field::{BasedVectorSpace, ExtensionField, Field, PrimeField64, TwoAdicField};
 use p3_fri::{FriParameters, HidingFriPcs};
 use p3_merkle_tree::MerkleTreeHidingMmcs;
 use p3_uni_stark::StarkConfig;
 use pq_air::AirSuite;
 use pq_air::config::{LOG_BLOWUP, NUM_QUERIES, QUERY_POW_BITS};
 use pq_circuit::{Circuit, CircuitConfig, Proof, ProveError, VerifyError};
-use pq_primitives::{Suite, bytes_to_elems};
+use pq_primitives::Suite;
 use rand::SeedableRng;
 
+use crate::binding::{Binding, ByteInputsError, ConfigParams, StatementId, circuit_digest};
 use crate::proof_hash::check_shape;
 use crate::retry::{self, Challenges, ReplayConfig};
 use crate::rng::{ProofRng, os_entropy};
@@ -159,6 +164,8 @@ pub type KbZkConfig<S, EF> = ZkConfig<S, EF, 24, 9, 5>;
 /// Why no zero-knowledge proof was produced.
 #[derive(Debug)]
 pub enum ZkProveError {
+    /// The byte inputs are not the statement's (count or lengths).
+    ByteInputs(ByteInputsError),
     /// The circuit refused the input, or Plonky3's prover failed.
     Prove(ProveError),
     /// The operating system gave no entropy.
@@ -181,8 +188,7 @@ pub enum ZkProveError {
 /// length and `SALT` its salt length ([`salt_elems`]), checked when it is
 /// built; use [`GlZkConfig`] or [`KbZkConfig`].
 pub struct ZkConfig<S: Suite, EF, const W: usize, const D: usize, const SALT: usize> {
-    statement_id: Vec<u8>,
-    binding: Vec<S::F>,
+    statement: StatementId,
     params: ZkParams,
     /// One DFT for every configuration built: clones share its twiddles.
     dft: Radix2DitParallel<S::F>,
@@ -195,6 +201,15 @@ where
 {
     /// The extension degree of the challenges.
     pub const EXTENSION_DEGREE: usize = EF::DIMENSION;
+
+    /// The configuration list of the binding (spec §2.6 O6 item 3).
+    pub fn config_params(&self) -> ConfigParams {
+        ConfigParams {
+            extension_degree: EF::DIMENSION,
+            params: self.params,
+            salt_elems: SALT,
+        }
+    }
 }
 
 impl<S, EF, const W: usize, const D: usize, const SALT: usize> ZkConfig<S, EF, W, D, SALT>
@@ -203,16 +218,17 @@ where
     EF: BasedVectorSpace<S::F>,
     Radix2DitParallel<S::F>: Default,
 {
-    /// The configuration of statement `statement_id` with the transcript
-    /// binding `binding` (spec §2.6 O6, items 1–5: also the start of every
-    /// hedge input) and the parameters `params`.
+    /// The configuration of `statement` with the parameters `params`: the
+    /// verifier key's salts and the binding of every proof (spec §2.6 O6)
+    /// derive from `statement`.
     ///
     /// # Panics
     ///
     /// If `W`, `D` are not the suite's width and digest length or `SALT`
-    /// not its salt length (at compile time), or if `params` has fewer
-    /// random codewords than the extension degree.
-    pub fn new(statement_id: &[u8], binding: Vec<S::F>, params: ZkParams) -> Self {
+    /// not its salt length (at compile time), if `params` has fewer random
+    /// codewords than the extension degree, or a parameter not below `p`
+    /// (the binding encodes each as one element).
+    pub fn new(statement: StatementId, params: ZkParams) -> Self {
         const {
             check_shape::<S, W, D>();
             assert!(
@@ -224,25 +240,24 @@ where
             params.num_random_codewords >= EF::DIMENSION,
             "at least one random codeword per extension coordinate"
         );
-        Self {
-            statement_id: statement_id.to_vec(),
-            binding,
+        let config = Self {
+            statement,
             params,
             dft: Radix2DitParallel::default(),
             _ef: PhantomData,
-        }
+        };
+        assert!(
+            config.config_params().fits::<S::F>(),
+            "every configuration value below p"
+        );
+        config
     }
 }
 
 impl<S: Suite, EF, const W: usize, const D: usize, const SALT: usize> ZkConfig<S, EF, W, D, SALT> {
-    /// The statement ID.
-    pub fn statement_id(&self) -> &[u8] {
-        &self.statement_id
-    }
-
-    /// The transcript binding.
-    pub fn binding(&self) -> &[S::F] {
-        &self.binding
+    /// The statement.
+    pub fn statement(&self) -> StatementId {
+        self.statement
     }
 
     /// The parameters.
@@ -250,10 +265,11 @@ impl<S: Suite, EF, const W: usize, const D: usize, const SALT: usize> ZkConfig<S
         &self.params
     }
 
-    /// The transcript with the binding observed: the one constructor of
-    /// every challenger of this configuration (prover, verifier, replay).
-    pub fn challenger(&self) -> ProofChallenger<S, W, D> {
-        ProofChallenger::new(&self.binding)
+    /// The transcript with `binding` observed: the one constructor of every
+    /// challenger of this configuration (prover, verifier, replay), always
+    /// given a binding of [`Self::binding`].
+    pub(crate) fn challenger(&self, binding: &Binding<S::F>) -> ProofChallenger<S, W, D> {
+        ProofChallenger::new(binding.elems())
     }
 
     /// The hiding Merkle trees, salts drawn from `rng`.
@@ -286,12 +302,31 @@ impl<S: Suite, EF, const W: usize, const D: usize, const SALT: usize> ZkConfig<S
     /// bytes_to_elems(suite)`, the statement ID and the suite name as the
     /// binding encodes them (spec §2.6 O6, items 1–2).
     pub(crate) fn key_root(&self) -> ProofRng<S> {
-        let mut input = Vec::new();
-        for bytes in [&self.statement_id[..], S::NAME.as_bytes()] {
-            input.push(S::F::from_usize(bytes.len()));
-            input.extend(bytes_to_elems::<S::F>(bytes));
-        }
-        ProofRng::hedge(&input)
+        ProofRng::hedge(&Binding::statement_prefix::<S>(&self.statement))
+    }
+}
+
+impl<S, EF, const W: usize, const D: usize, const SALT: usize> ZkConfig<S, EF, W, D, SALT>
+where
+    S: AirSuite,
+    EF: BasedVectorSpace<S::F>,
+{
+    /// The transcript binding of a proof of `circuit` with the byte inputs
+    /// `byte_inputs` (spec §2.6 O6): this configuration's statement, suite
+    /// and configuration list, the circuit's digest ([`circuit_digest`]),
+    /// the byte inputs at the statement's fixed lengths (another count or
+    /// length is an `Err`, before anything is built).
+    pub fn binding(
+        &self,
+        circuit: &Circuit<S>,
+        byte_inputs: &[&[u8]],
+    ) -> Result<Binding<S::F>, ByteInputsError> {
+        Binding::new::<S>(
+            &self.statement,
+            &self.config_params(),
+            &circuit_digest(circuit),
+            byte_inputs,
+        )
     }
 }
 
@@ -304,8 +339,13 @@ where
 {
     /// The Plonky3 configuration whose generators fork from `root`, in the
     /// order of spec §1.5: the hiding MMCS's `from_rng(root)`, the FRI
-    /// MMCS's forked from it (Plonky3's clone), the PCS's `from_rng(root)`.
-    pub(crate) fn stark_config(&self, root: &mut ProofRng<S>) -> ZkStarkConfig<S, EF, W, D, SALT> {
+    /// MMCS's forked from it (Plonky3's clone), the PCS's `from_rng(root)`;
+    /// its transcript `challenger`.
+    pub(crate) fn stark_config(
+        &self,
+        root: &mut ProofRng<S>,
+        challenger: ProofChallenger<S, W, D>,
+    ) -> ZkStarkConfig<S, EF, W, D, SALT> {
         let mmcs = self.mmcs(ProofRng::from_rng(root));
         let fri = self.fri_params(ExtensionMmcs::new(mmcs.clone()));
         let pcs = HidingFriPcs::new::<EF>(
@@ -315,7 +355,7 @@ where
             self.params.num_random_codewords,
             ProofRng::from_rng(root),
         );
-        StarkConfig::new(pcs, self.challenger())
+        StarkConfig::new(pcs, challenger)
             .with_lookup_proof_of_work_bits(self.params.lookup_pow_bits)
             .with_ood_proof_of_work_bits(self.params.ood_pow_bits)
     }
@@ -323,12 +363,15 @@ where
     /// A fresh configuration of the verifier key: its generators come from
     /// the public root (statement ID and suite: module documentation), so
     /// [`Circuit::setup`] under it gives the verifier key, and
-    /// [`Circuit::verify`] under it rebuilds the key before verifying. The
-    /// verifier draws nothing from them. Crate-private: a proof made under
-    /// it would draw all its randomness from the public root and hide
-    /// nothing.
-    pub(crate) fn key_config(&self) -> ZkStarkConfig<S, EF, W, D, SALT> {
-        self.stark_config(&mut self.key_root())
+    /// [`Circuit::verify`] under it, with a proof's bound `challenger`,
+    /// rebuilds the key before verifying. The verifier draws nothing from
+    /// the generators. Crate-private: a proof made under it would draw all
+    /// its randomness from the public root and hide nothing.
+    pub(crate) fn key_config(
+        &self,
+        challenger: ProofChallenger<S, W, D>,
+    ) -> ZkStarkConfig<S, EF, W, D, SALT> {
+        self.stark_config(&mut self.key_root(), challenger)
     }
 }
 
@@ -343,7 +386,10 @@ where
     /// The circuit's prover data with the public preprocessed salts (R2);
     /// its `common` part is the verifier key, the same on every call.
     pub fn setup_key(&self, circuit: &Circuit<S>) -> Result<ZkKey<S, EF, W, D, SALT>, ProveError> {
-        circuit.setup(&self.key_config())
+        // Plonky3's setup commits the preprocessed columns with the PCS
+        // alone (`ProverData::from_airs_and_degrees`): no transcript is
+        // read, and no binding exists before a proof's byte inputs.
+        circuit.setup(&self.key_config(ProofChallenger::new(&[])))
     }
 
     /// [`Self::prove_with`] with a key set up afresh.
@@ -352,9 +398,10 @@ where
         circuit: &Circuit<S>,
         publics: &[S::F],
         witness: &[S::F],
+        byte_inputs: &[&[u8]],
     ) -> Result<ZkProof<S, EF, W, D, SALT>, ZkProveError> {
         let key = self.setup_key(circuit).map_err(ZkProveError::Prove)?;
-        self.prove_with(circuit, &key, publics, witness)
+        self.prove_with(circuit, &key, publics, witness, byte_inputs)
     }
 
     /// A zero-knowledge proof that `publics` are the public values of a
@@ -362,14 +409,18 @@ where
     /// proven with fresh hedged randomness (operating-system entropy) until
     /// the proof's challenges are good ([`Challenges::is_good`]: `α` in no
     /// proper subfield, `ζ` in neither the trace domain nor the LDE coset),
-    /// at most [`retry::MAX_ATTEMPTS`] attempts. The hedge absorbs `witness`
-    /// as given: the circuit's witness vector (spec §1.5, item 4).
+    /// at most [`retry::MAX_ATTEMPTS`] attempts. The transcript and the hedge
+    /// start with the binding of `circuit` and `byte_inputs`
+    /// ([`Self::binding`]; byte inputs not the statement's are
+    /// [`ZkProveError::ByteInputs`]); the hedge absorbs `witness` as given:
+    /// the circuit's witness vector (spec §1.5, item 4).
     pub fn prove_with(
         &self,
         circuit: &Circuit<S>,
         key: &ZkKey<S, EF, W, D, SALT>,
         publics: &[S::F],
         witness: &[S::F],
+        byte_inputs: &[&[u8]],
     ) -> Result<ZkProof<S, EF, W, D, SALT>, ZkProveError> {
         retry::prove_until_good(
             self,
@@ -377,34 +428,123 @@ where
             key,
             publics,
             witness,
+            byte_inputs,
             os_entropy,
             Challenges::is_good,
         )
         .map(|(proof, _)| proof)
     }
 
-    /// Verifies `proof` against `circuit` and `publics` with a verifier key
-    /// rebuilt from the circuit and this configuration (statement, suite,
-    /// parameters). Malformed input is an `Err`, never a panic; a proof of
-    /// the non-ZK degree is [`VerifyError::ZkMismatch`].
+    /// Verifies `proof` against `circuit`, `publics` and `byte_inputs` with
+    /// a verifier key rebuilt from the circuit and this configuration
+    /// (statement, suite, parameters), the transcript bound to them
+    /// ([`Self::binding`]). Byte inputs not the statement's are
+    /// [`VerifyError::ByteInputs`], before anything is absorbed. Malformed
+    /// input is an `Err`, never a panic; a proof of the non-ZK degree is
+    /// [`VerifyError::ZkMismatch`].
     pub fn verify(
         &self,
         circuit: &Circuit<S>,
         publics: &[S::F],
+        byte_inputs: &[&[u8]],
         proof: &ZkProof<S, EF, W, D, SALT>,
     ) -> Result<(), VerifyError> {
-        circuit.verify(&self.key_config(), publics, proof)
+        let binding = self.binding(circuit, byte_inputs)?;
+        circuit.verify(&self.key_config(self.challenger(&binding)), publics, proof)
     }
 
-    /// [`Self::verify`] with the verifier key `key` (the `common` part of
-    /// [`Self::setup_key`]).
+    /// [`Self::verify`] with the verifier key `key`: the `common` part of
+    /// [`Self::setup_key`] of `circuit` under this configuration, held by the
+    /// verifier, never taken from a prover (a key of other preprocessed
+    /// columns or salts makes a forged proof verify).
     pub fn verify_with(
         &self,
         circuit: &Circuit<S>,
         key: &CommonData<ZkStarkConfig<S, EF, W, D, SALT>>,
         publics: &[S::F],
+        byte_inputs: &[&[u8]],
         proof: &ZkProof<S, EF, W, D, SALT>,
     ) -> Result<(), VerifyError> {
-        circuit.verify_with(&self.key_config(), key, publics, proof)
+        let binding = self.binding(circuit, byte_inputs)?;
+        circuit.verify_with(
+            &self.key_config(self.challenger(&binding)),
+            key,
+            publics,
+            proof,
+        )
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use p3_field::extension::{CubicTrinomialExtensionField, QuinticTrinomialExtensionField};
+    use p3_goldilocks::Goldilocks;
+    use p3_koala_bear::KoalaBear;
+    use pq_circuit::CircuitBuilder;
+    use pq_primitives::{GlP2, KbRpo};
+
+    use super::*;
+
+    /// `c = a · b` with `b`, `c` public.
+    fn circuit<S: AirSuite>() -> Circuit<S> {
+        let mut b = CircuitBuilder::<S>::new();
+        let publics = b.public(2);
+        let a = b.witness();
+        let c = b.mul(a, publics[0]);
+        b.assert_eq(c, publics[1]);
+        b.build()
+    }
+
+    /// The verifier key's public root is the hedge stream of the binding's
+    /// first two items, both from the configuration's one statement: the
+    /// key and the transcript cannot name different statements.
+    macro_rules! key_root_is_binding_statement {
+        ($name:ident, $suite:ty, $ef:ty, $w:literal, $d:literal, $salt:literal) => {
+            #[test]
+            fn $name() {
+                type S = $suite;
+                let circuit = circuit::<S>();
+                let msg = [9u8; 32];
+                let mut prefixes = Vec::new();
+                for statement in [StatementId::POL, StatementId::ZK_TRANSFER] {
+                    let zk = ZkConfig::<S, $ef, $w, $d, $salt>::new(
+                        statement,
+                        ZkParams::baseline(<$ef as BasedVectorSpace<<S as Suite>::F>>::DIMENSION),
+                    );
+                    assert_eq!(zk.statement(), statement);
+                    let binding = zk.binding(&circuit, &[&msg]).expect("binding");
+                    let prefix = Binding::statement_prefix::<S>(&statement);
+                    assert!(binding.elems().starts_with(&prefix));
+                    let mut root = zk.key_root();
+                    let mut hedge = ProofRng::<S>::hedge(&binding.elems()[..prefix.len()]);
+                    for _ in 0..3 * <S as Suite>::WIDTH {
+                        assert_eq!(root.next_element(), hedge.next_element());
+                    }
+                    prefixes.push(prefix);
+                }
+                assert_ne!(prefixes[0], prefixes[1]);
+                assert_ne!(
+                    prefixes[0],
+                    Binding::statement_prefix::<S>(&StatementId::POQ)
+                );
+            }
+        };
+    }
+
+    key_root_is_binding_statement!(
+        key_root_is_binding_statement_gl_p2,
+        GlP2,
+        CubicTrinomialExtensionField<Goldilocks>,
+        12,
+        4,
+        3
+    );
+    key_root_is_binding_statement!(
+        key_root_is_binding_statement_kb_rpo,
+        KbRpo,
+        QuinticTrinomialExtensionField<KoalaBear>,
+        24,
+        9,
+        5
+    );
 }

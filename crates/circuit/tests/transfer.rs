@@ -29,7 +29,8 @@
 //!   element changed, and with a `msg` one element short. The 31- and
 //!   33-byte `msg` (a trailing zero byte removed or appended) have the
 //!   public values of the 32-byte one (`msg_byte_length_aliases`): only
-//!   the API type and plan 2c's transcript can reject them.
+//!   the API type and prover A's transcript binding reject them
+//!   (`tests/transcript.rs`).
 //!
 //! Negative tests build the adversarial witness by changing witness values,
 //! overriding hinted wires (`trace_with_overrides`) or the permutation
@@ -823,13 +824,14 @@ where
 /// N6's byte-length case (spec §2.6 N6 and O6, §2.2): a `msg` of 31 or 33
 /// bytes (a trailing zero byte removed or appended) has exactly the public
 /// values of the 32-byte `msg`, in every suite (`bytes_to_elems` is not
-/// injective across lengths). No public-value check can reject it; only the
-/// API type `[u8; 32]` does, here. The defence is O6's fixed-length (or
-/// length-prefixed) absorption of the byte inputs into the transcript, plan
-/// 2c's (the internal plan 2c handover item 2), which must test
-/// these cases. This test pins the aliasing (ZKTransfer and PoL share
-/// `msg_elems`) so that the transcript work cannot overlook it; it fails if
-/// the encoding stops aliasing them.
+/// injective across lengths). No public-value check can reject it; the API
+/// type `[u8; 32]` excludes it here, and prover A's transcript binding (O6:
+/// each byte input length-prefixed at its fixed length) rejects it:
+/// `ZkConfig::verify` returns `VerifyError::ByteInputs` for a 31- or 33-byte
+/// `msg` before absorbing anything (`tests/transcript.rs`, `n6`). The
+/// unbound non-ZK baseline (`suite_config`) still has only the API type.
+/// This test pins the public-value layer's aliasing (ZKTransfer and PoL share
+/// `msg_elems`); it fails if the encoding stops aliasing them.
 fn msg_byte_length_aliases<S: AirSuite>() {
     let mut msg = [0u8; MSG_BYTES];
     for (i, byte) in msg.iter_mut().enumerate() {

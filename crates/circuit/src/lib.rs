@@ -103,6 +103,19 @@ impl<S: AirSuite> Circuit<S> {
         &self.air
     }
 
+    /// The serialization of the AIR that the circuit digest hashes (spec
+    /// §2.6 O6 item 4): the shape `[log2 h, w_main, w_prep, n_pub, n_per,
+    /// n_pin]`; each periodic column (its length, then its values); the
+    /// row-0 tuples of the wire bus (their number, then `[id, 0, i, n]` for
+    /// public value `i` or `[id, 1, c, n]` for the constant `c`); the count
+    /// bounds (the four gate cells', then each input port's and the output
+    /// port's); the suite's constraint constants (`c_fin` then `M⁻¹` on
+    /// kb-rpo). Prover A hashes it with the proof leaf sponge
+    /// (`pq_prover::circuit_digest`).
+    pub fn digest_input(&self) -> Vec<S::F> {
+        self.air.digest_input()
+    }
+
     /// The trace height: the next power of two of `max(gate rows, hash
     /// rows, 256)`.
     pub fn height(&self) -> usize {

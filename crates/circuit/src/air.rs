@@ -63,7 +63,7 @@ use std::sync::Arc;
 use p3_air::symbolic::AirLayout;
 use p3_air::{Air, AirBuilder, BaseAir, WindowAccess};
 use p3_batch_stark::symbolic::{get_log_num_quotient_chunks, get_max_constraint_degree};
-use p3_field::PrimeCharacteristicRing;
+use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use p3_lookup::{
     Count, InteractionBuilder, InteractionSymbolicBuilder, LogUpGadget, LookupProtocol, Lookups,
 };
@@ -208,6 +208,62 @@ impl<S: AirSuite> StatementAir<S> {
         AirConstraints::new(self, builder.finish())
             .check_next_row_reads()
             .map_err(|e| format!("{e:?}"))
+    }
+
+    /// The serialization of the circuit digest (spec §2.6 O6 item 4), every
+    /// integer as one element:
+    ///
+    /// 1. the shape `[log2 h, w_main, w_prep, n_pub, n_per, n_pin]`;
+    /// 2. each periodic column, in column order: its length, then its values;
+    /// 3. the row-0 tuples of the wire bus: their number, then each as
+    ///    `[id, 0, i, n]` (public value `i`) or `[id, 1, c, n]` (constant
+    ///    `c`), `n` its count;
+    /// 4. the count bounds: the four gate cells', then (with a hash part)
+    ///    each input port's and the output port's;
+    /// 5. the suite's constraint constants: `c_fin` then `M⁻¹` (row-major) on
+    ///    kb-rpo, nothing on the other suites.
+    ///
+    /// The preprocessed columns are not in it (their commitment is the
+    /// verifier key's).
+    pub(crate) fn digest_input(&self) -> Vec<S::F> {
+        let int = |x: usize| -> S::F {
+            assert!((x as u64) < S::F::ORDER_U64, "circuit digest: {x} ≥ p");
+            S::F::from_usize(x)
+        };
+        let periodic = BaseAir::<S::F>::periodic_columns(self);
+        let pins = self.hash.as_ref().map_or(0, |h| h.cols.pins.len());
+        let mut out: Vec<S::F> = [
+            self.height.trailing_zeros() as usize,
+            BaseAir::<S::F>::width(self),
+            BaseAir::<S::F>::preprocessed_width(self),
+            self.n_public,
+            periodic.len(),
+            pins,
+        ]
+        .map(int)
+        .to_vec();
+        for column in periodic.iter() {
+            out.push(int(column.len()));
+            out.extend_from_slice(column);
+        }
+        out.push(int(self.row0.len()));
+        for t in &self.row0 {
+            let (kind, value) = match t.value {
+                Row0Value::Public(i) => (0, int(i)),
+                Row0Value::Constant(c) => (1, c),
+            };
+            out.extend([int(t.id as usize), int(kind), value, int(t.n as usize)]);
+        }
+        out.extend(self.weights.map(|w| int(w as usize)));
+        if let Some(hash) = &self.hash {
+            out.extend(hash.pin_weight.iter().map(|&w| int(w as usize)));
+            out.push(int(hash.pout_weight as usize));
+        }
+        if let (Some(c_fin), Some(m_inv)) = (S::concluding_constants(), S::concluding_inverse()) {
+            out.extend_from_slice(c_fin);
+            out.extend_from_slice(m_inv);
+        }
+        out
     }
 
     /// The largest constraint degree, the packed LogUp columns included
@@ -374,5 +430,169 @@ impl<S: AirSuite> StatementAir<S> {
             [pre(cols.pout_id), pout],
             Count::bounded(pre(cols.pout_cnt), hash.pout_weight),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use p3_air::BaseAir;
+    use p3_field::{PrimeCharacteristicRing, PrimeField64};
+    use pq_air::AirSuite;
+    use pq_primitives::{Dst, GlP2, GlRpo, KbP2, KbRpo};
+
+    use crate::layout::Row0Value;
+    use crate::{Circuit, CircuitBuilder, Wire};
+
+    /// A circuit with a hash call, publics and a constant on the bus:
+    /// `hash(KDF, sk) = d` with `d` public, and `sk_0 + 9` computed twice and
+    /// asserted equal.
+    fn circuit<S: AirSuite>() -> Circuit<S> {
+        let mut b = CircuitBuilder::<S>::new();
+        let digest = b.public(S::DIGEST_LEN);
+        let sk: Vec<Wire> = (0..S::SECRET_LEN).map(|_| b.witness()).collect();
+        let nine = b.constant(S::F::from_u64(9));
+        let sum = b.add(sk[0], nine);
+        let again = b.add(sk[0], nine);
+        b.assert_eq(sum, again);
+        let h = b.hash(Dst::Kdf, &sk);
+        for (&p, &x) in digest.iter().zip(&h.digest) {
+            b.assert_eq(p, x);
+        }
+        b.build()
+    }
+
+    /// The serialization is the spec's sections, read back from the AIR.
+    fn sections<S: AirSuite>() {
+        let c = circuit::<S>();
+        let air = c.air();
+        let ser = air.digest_input();
+        let u = |x: S::F| x.as_canonical_u64() as usize;
+        let periodic = BaseAir::<S::F>::periodic_columns(air);
+        let hash = air.hash.as_ref().expect("a hash part");
+        let shape: Vec<usize> = ser[..6].iter().map(|&x| u(x)).collect();
+        assert_eq!(
+            shape,
+            [
+                air.height().trailing_zeros() as usize,
+                BaseAir::<S::F>::width(air),
+                BaseAir::<S::F>::preprocessed_width(air),
+                BaseAir::<S::F>::num_public_values(air),
+                BaseAir::<S::F>::num_periodic_columns(air),
+                hash.cols.pins.len(),
+            ]
+        );
+        assert!(!periodic.is_empty());
+        let mut at = 6;
+        for column in periodic.iter() {
+            assert_eq!(u(ser[at]), column.len());
+            assert_eq!(&ser[at + 1..at + 1 + column.len()], &column[..]);
+            at += 1 + column.len();
+        }
+        assert_eq!(u(ser[at]), air.row0.len());
+        at += 1;
+        assert!(
+            air.row0
+                .iter()
+                .any(|t| matches!(t.value, Row0Value::Public(_)))
+        );
+        assert!(
+            air.row0
+                .iter()
+                .any(|t| matches!(t.value, Row0Value::Constant(_)))
+        );
+        for t in &air.row0 {
+            let (kind, value) = match t.value {
+                Row0Value::Public(i) => (0, S::F::from_usize(i)),
+                Row0Value::Constant(c) => (1, c),
+            };
+            assert_eq!(u(ser[at]), t.id as usize);
+            assert_eq!(u(ser[at + 1]), kind);
+            assert_eq!(ser[at + 2], value);
+            assert_eq!(u(ser[at + 3]), t.n as usize);
+            at += 4;
+        }
+        let weights: Vec<usize> = ser[at..at + 4].iter().map(|&x| u(x)).collect();
+        assert_eq!(weights, air.weights.map(|w| w as usize));
+        at += 4;
+        for &w in &hash.pin_weight {
+            assert_eq!(u(ser[at]), w as usize);
+            at += 1;
+        }
+        assert_eq!(u(ser[at]), hash.pout_weight as usize);
+        at += 1;
+        let mut constants = Vec::new();
+        if S::NAME == "kb-rpo" {
+            constants.extend_from_slice(S::concluding_constants().expect("c_fin"));
+            constants.extend_from_slice(S::concluding_inverse().expect("M⁻¹"));
+            assert_eq!(constants.len(), S::WIDTH + S::WIDTH * S::WIDTH);
+        } else {
+            assert!(S::concluding_constants().is_none() && S::concluding_inverse().is_none());
+        }
+        assert_eq!(&ser[at..], &constants[..]);
+    }
+
+    /// Any change of the shape, a periodic value, a bus tuple or a count
+    /// bound changes the serialization.
+    fn sensitive<S: AirSuite>() {
+        let air = circuit::<S>().air().clone();
+        let base = air.digest_input();
+        let mut changed = Vec::new();
+        let mut a = air.clone();
+        a.height *= 2;
+        changed.push(("height", a));
+        let mut a = air.clone();
+        a.n_public += 1;
+        changed.push(("public count", a));
+        let mut a = air.clone();
+        let hash = a.hash.as_mut().expect("a hash part");
+        let mut periodic = (*hash.periodic).clone();
+        periodic[0][1] += S::F::ONE;
+        hash.periodic = Arc::new(periodic);
+        changed.push(("round constant", a));
+        let mut a = air.clone();
+        let hash = a.hash.as_mut().expect("a hash part");
+        let mut periodic = (*hash.periodic).clone();
+        let last = periodic.len() - 1;
+        periodic[last][0] += S::F::ONE;
+        hash.periodic = Arc::new(periodic);
+        changed.push(("port selector", a));
+        let mut a = air.clone();
+        let t = a
+            .row0
+            .iter_mut()
+            .find(|t| matches!(t.value, Row0Value::Constant(_)))
+            .expect("a constant");
+        t.value = Row0Value::Constant(S::F::from_u64(10));
+        changed.push(("bus constant", a));
+        let mut a = air.clone();
+        a.row0[0].n += 1;
+        changed.push(("bus count", a));
+        let mut a = air.clone();
+        a.weights[3] += 1;
+        changed.push(("gate weight", a));
+        let mut a = air.clone();
+        a.hash.as_mut().expect("a hash part").pout_weight += 1;
+        changed.push(("output-port weight", a));
+        for (what, a) in changed {
+            assert_ne!(a.digest_input(), base, "{}: {what}", S::NAME);
+        }
+    }
+
+    #[test]
+    fn digest_input_sections() {
+        sections::<GlP2>();
+        sections::<GlRpo>();
+        sections::<KbP2>();
+        sections::<KbRpo>();
+    }
+
+    #[test]
+    fn digest_input_sensitive() {
+        sensitive::<GlP2>();
+        sensitive::<GlRpo>();
+        sensitive::<KbP2>();
+        sensitive::<KbRpo>();
     }
 }

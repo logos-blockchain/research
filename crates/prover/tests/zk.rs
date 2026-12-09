@@ -71,8 +71,8 @@ use pq_prover::retry::{
     Challenges, LDE_COSET_PANIC, MAX_ATTEMPTS, prove_until_good, prove_until_good_with_hook, replay,
 };
 use pq_prover::{
-    GlZkConfig, KbZkConfig, ProofRng, ZkConfig, ZkParams, ZkProof, ZkProveError, os_entropy,
-    salt_elems,
+    GlZkConfig, KbZkConfig, ProofRng, StatementId, ZkConfig, ZkParams, ZkProof, ZkProveError,
+    os_entropy, salt_elems,
 };
 use pq_statements::vectors::read_vectors;
 use rand::rngs::{SmallRng, StdRng};
@@ -144,13 +144,19 @@ fn vectors_dir<S: Suite>() -> PathBuf {
         .join(S::NAME)
 }
 
-/// A statement instance: its ID, circuit, public values and witness.
+/// A statement instance: its ID, circuit, public values, witness and byte
+/// inputs.
 type Instance<S> = (
-    &'static [u8],
+    StatementId,
     Circuit<S>,
     Vec<<S as Suite>::F>,
     Vec<<S as Suite>::F>,
+    Vec<Vec<u8>>,
 );
+
+/// The gate and hash smoke circuits' statements: no byte inputs.
+const GATE: StatementId = StatementId::new("logos-pq/test/gate/v1", &[]);
+const HASH: StatementId = StatementId::new("logos-pq/test/hash/v1", &[]);
 
 /// ZKTransfer, PoL and PoQ (the three roles) of the test vectors, encoded
 /// as the circuits take them.
@@ -158,24 +164,30 @@ fn statements<S: AirSuite>() -> Vec<Instance<S>> {
     let v = read_vectors::<S>(&vectors_dir::<S>()).expect("vectors");
     let mut out: Vec<Instance<S>> = vec![
         (
-            b"logos-pq/ZKTransfer/v1",
+            StatementId::ZK_TRANSFER,
             transfer_circuit::<S>(),
             transfer_public_values::<S>(&v.transfer.public, &v.transfer.outputs).expect("publics"),
             transfer_witness::<S>(&v.transfer.witness),
+            vec![v.transfer.public.msg.to_vec()],
         ),
         (
-            b"logos-pq/PoL/v1",
+            StatementId::POL,
             pol_circuit::<S>(),
             pol_public_values::<S>(&v.pol.public, &v.pol.outputs).expect("publics"),
             pol_witness::<S>(&v.pol.witness),
+            vec![v.pol.public.msg.to_vec()],
         ),
     ];
     for case in &v.poq {
         out.push((
-            b"logos-pq/PoQ/v1",
+            StatementId::POQ,
             poq_circuit::<S>(),
             poq_public_values::<S>(&case.public, &case.outputs).expect("publics"),
             poq_witness::<S>(&case.witness),
+            vec![
+                case.public.k_part_one.to_vec(),
+                case.public.k_part_two.to_vec(),
+            ],
         ));
     }
     out
@@ -388,10 +400,9 @@ macro_rules! zk_tests {
             type Config = $cfg<S, EF>;
             type Proof = ZkProof<S, EF, $w, $d, $salt>;
 
-            fn config(id: &[u8]) -> Config {
+            fn config(statement: StatementId) -> Config {
                 ZkConfig::new(
-                    id,
-                    bytes_to_elems::<F>(id),
+                    statement,
                     ZkParams::baseline(<EF as BasedVectorSpace<F>>::DIMENSION),
                 )
             }
@@ -399,11 +410,18 @@ macro_rules! zk_tests {
             /// Proves with the configuration's own key and verifies with a
             /// key rebuilt from the circuit; a changed public value is
             /// rejected.
-            fn fresh_key(id: &[u8], circuit: &Circuit<S>, publics: &[F], witness: &[F]) {
-                let zk = config(id);
+            fn fresh_key(
+                statement: StatementId,
+                circuit: &Circuit<S>,
+                publics: &[F],
+                witness: &[F],
+                bytes: &[Vec<u8>],
+            ) {
+                let zk = config(statement);
+                let bytes: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
                 let key = zk.setup_key(circuit).expect("setup");
                 let proof = zk
-                    .prove_with(circuit, &key, publics, witness)
+                    .prove_with(circuit, &key, publics, witness, &bytes)
                     .expect("ZK prover");
                 assert_eq!(
                     proof.degree_bits,
@@ -411,11 +429,12 @@ macro_rules! zk_tests {
                 );
                 // Rebuilt by `ZkConfig::verify` from the circuit and the
                 // configuration.
-                zk.verify(circuit, publics, &proof).expect("fresh key");
+                zk.verify(circuit, publics, &bytes, &proof)
+                    .expect("fresh key");
                 let mut tampered = publics.to_vec();
                 tampered[0] += F::ONE;
                 assert!(matches!(
-                    zk.verify(circuit, &tampered, &proof),
+                    zk.verify(circuit, &tampered, &bytes, &proof),
                     Err(VerifyError::Rejected(_))
                 ));
             }
@@ -434,11 +453,11 @@ macro_rules! zk_tests {
             #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
             fn fresh_key_verifies_in_zk() {
                 let (c, p, w) = gate_circuit::<S>();
-                fresh_key(b"logos-pq/test/gate/v1", &c, &p, &w);
+                fresh_key(GATE, &c, &p, &w, &[]);
                 let (c, p, w) = hash_circuit::<S>();
-                fresh_key(b"logos-pq/test/hash/v1", &c, &p, &w);
-                for (id, c, p, w) in statements::<S>() {
-                    fresh_key(id, &c, &p, &w);
+                fresh_key(HASH, &c, &p, &w, &[]);
+                for (id, c, p, w, bytes) in statements::<S>() {
+                    fresh_key(id, &c, &p, &w, &bytes);
                 }
             }
 
@@ -454,15 +473,12 @@ macro_rules! zk_tests {
                         .expect("preprocessed columns")
                         .commitment
                 };
-                let zk = config(b"logos-pq/test/hash/v1");
+                let zk = config(HASH);
                 assert_eq!(commitment(&zk), commitment(&zk));
-                assert_eq!(
-                    commitment(&zk),
-                    commitment(&config(b"logos-pq/test/hash/v1"))
-                );
+                assert_eq!(commitment(&zk), commitment(&config(HASH)));
                 assert_ne!(
                     commitment(&zk),
-                    commitment(&config(b"logos-pq/test/other/v1"))
+                    commitment(&config(StatementId::new("logos-pq/test/other/v1", &[])))
                 );
             }
 
@@ -473,10 +489,10 @@ macro_rules! zk_tests {
             #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
             fn two_proofs_share_no_salt_and_differ() {
                 let (circuit, publics, witness) = hash_circuit::<S>();
-                let zk = config(b"logos-pq/test/hash/v1");
+                let zk = config(HASH);
                 let key = zk.setup_key(&circuit).expect("setup");
                 let prove = || -> Proof {
-                    zk.prove_with(&circuit, &key, &publics, &witness)
+                    zk.prove_with(&circuit, &key, &publics, &witness, &[])
                         .expect("ZK prover")
                 };
                 let (a, b) = (prove(), prove());
@@ -533,7 +549,7 @@ macro_rules! zk_tests {
             #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
             fn same_entropy_same_proof() {
                 let (circuit, publics, witness) = gate_circuit::<S>();
-                let zk = config(b"logos-pq/test/gate/v1");
+                let zk = config(GATE);
                 let key = zk.setup_key(&circuit).expect("setup");
                 let prove = |reject: usize| {
                     let mut calls = 0;
@@ -543,6 +559,7 @@ macro_rules! zk_tests {
                         &key,
                         &publics,
                         &witness,
+                        &[],
                         constant_entropy(7),
                         |_: &Challenges<F, EF>| {
                             calls += 1;
@@ -561,7 +578,7 @@ macro_rules! zk_tests {
             /// challenges, `pick` naming the challenge it looks at.
             fn forced_retries(n: usize, pick: fn(&Challenges<F, EF>) -> EF) {
                 let (circuit, publics, witness) = gate_circuit::<S>();
-                let zk = config(b"logos-pq/test/gate/v1");
+                let zk = config(GATE);
                 let key = zk.setup_key(&circuit).expect("setup");
                 let mut rejected = Vec::new();
                 let mut os = StdRng::seed_from_u64(n as u64);
@@ -571,6 +588,7 @@ macro_rules! zk_tests {
                     &key,
                     &publics,
                     &witness,
+                    &[],
                     || {
                         let mut e = [0u8; 32];
                         os.fill_bytes(&mut e);
@@ -604,8 +622,9 @@ macro_rules! zk_tests {
                     .map(|x| x.as_basis_coefficients_slice().to_vec())
                     .collect();
                 assert_eq!(distinct.len(), n, "fresh randomness on every attempt");
-                zk.verify(&circuit, &publics, &proof).expect("verifier");
-                let c = replay(&zk, &circuit, &key.common, &publics, &proof).expect("replay");
+                zk.verify(&circuit, &publics, &[], &proof)
+                    .expect("verifier");
+                let c = replay(&zk, &circuit, &key.common, &publics, &[], &proof).expect("replay");
                 assert!(
                     !rejected.contains(&pick(&c)),
                     "a rejected challenge in the proof"
@@ -637,7 +656,7 @@ macro_rules! zk_tests {
             #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
             fn prover_panics() {
                 let (circuit, publics, witness) = gate_circuit::<S>();
-                let zk = config(b"logos-pq/test/gate/v1");
+                let zk = config(GATE);
                 let key = zk.setup_key(&circuit).expect("setup");
                 let run = |hook: &mut dyn FnMut(usize)| {
                     prove_until_good_with_hook(
@@ -646,6 +665,7 @@ macro_rules! zk_tests {
                         &key,
                         &publics,
                         &witness,
+                        &[],
                         os_entropy,
                         Challenges::is_good,
                         hook,
@@ -662,7 +682,8 @@ macro_rules! zk_tests {
                 })
                 .expect("retried past the LDE-coset panics");
                 assert_eq!(attempts, 3);
-                zk.verify(&circuit, &publics, &proof).expect("verifier");
+                zk.verify(&circuit, &publics, &[], &proof)
+                    .expect("verifier");
 
                 assert!(matches!(
                     run(&mut |_| panic!("{LDE_COSET_PANIC}")),
@@ -694,11 +715,13 @@ macro_rules! zk_tests {
             fn zk_verify_with_non_zk_key_rejected() {
                 let (circuit, publics, witness) = gate_circuit::<S>();
                 let log_h = circuit.height().trailing_zeros() as usize;
-                let zk = config(b"logos-pq/test/gate/v1");
-                let mut proof = zk.prove(&circuit, &publics, &witness).expect("ZK prover");
+                let zk = config(GATE);
+                let mut proof = zk
+                    .prove(&circuit, &publics, &witness, &[])
+                    .expect("ZK prover");
                 proof.degree_bits = vec![log_h];
                 assert_eq!(
-                    zk.verify(&circuit, &publics, &proof),
+                    zk.verify(&circuit, &publics, &[], &proof),
                     Err(VerifyError::ZkMismatch { verifier_zk: true })
                 );
                 let plain = suite_config::<S>();
@@ -760,7 +783,7 @@ rng_tests!(rng_kb_rpo, KbRpo, Kb5);
 /// The LogUp multiplicity budget at the ZK-randomized height `2h`, the
 /// margin `log2(p) − log2(weight · 2h)` printed per statement and suite.
 fn logup_budget<S: AirSuite>() {
-    for (id, circuit, _, _) in statements::<S>().into_iter().take(3) {
+    for (id, circuit, _, _, _) in statements::<S>().into_iter().take(3) {
         let weight = circuit.logup_count_weight();
         let zk_height = 2 * circuit.height() as u128;
         let used = u128::from(weight) * zk_height;
@@ -769,7 +792,7 @@ fn logup_budget<S: AirSuite>() {
         println!(
             "{} {}: weight {weight} × 2h {zk_height} = 2^{:.2}, margin {margin:.2} bits",
             S::NAME,
-            String::from_utf8_lossy(id),
+            id.name(),
             (used as f64).log2()
         );
     }

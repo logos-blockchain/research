@@ -450,15 +450,17 @@ pub fn transfer_circuit_wires<S: AirSuite>() -> TransferCircuit<S> {
     }
 }
 
-/// Why [`prove_transfer`] produced no proof.
+/// Why [`prove_transfer`] produced no proof; `P` is the prover's error (prover
+/// A's zero-knowledge wrappers, `pq_prover::statements`, use
+/// `pq_prover::ZkProveError`).
 #[derive(Debug)]
-pub enum TransferProveError {
+pub enum TransferProveError<P = ProveError> {
     /// A public input has no encoding (`tx_cm_root` of another length).
     Malformed(PublicEncodingError),
     /// The instance violates the statement (`check_transfer`).
     Statement(TransferViolation),
-    /// The circuit's prover failed.
-    Prove(ProveError),
+    /// The prover failed.
+    Prove(P),
 }
 
 /// Why [`verify_transfer`] rejected a proof.
@@ -471,12 +473,15 @@ pub enum TransferVerifyError {
     Verify(VerifyError),
 }
 
+/// The public values of a ZKTransfer instance and its outputs.
+pub type TransferInstance<F> = super::Instance<F, TransferOutputs<F>>;
+
 /// The public values of a ZKTransfer instance and its outputs: the encoding
 /// checks and `check_transfer` before any proof.
-fn transfer_instance<S: AirSuite>(
+pub fn transfer_instance<S: AirSuite, P>(
     public: &TransferPublic<S::F>,
     witness: &TransferWitness<S::F>,
-) -> Result<super::Instance<S::F, TransferOutputs<S::F>>, TransferProveError> {
+) -> Result<TransferInstance<S::F>, TransferProveError<P>> {
     checked_digest::<S>("tx_cm_root", 0, &public.tx_cm_root.0)
         .map_err(TransferProveError::Malformed)?;
     let outputs = check_transfer::<S>(public, witness).map_err(TransferProveError::Statement)?;
@@ -507,7 +512,7 @@ impl<S: AirSuite, SC: CircuitConfig<S>> PreparedTransfer<S, SC> {
         public: &TransferPublic<S::F>,
         witness: &TransferWitness<S::F>,
     ) -> Result<(Proof<SC>, TransferOutputs<S::F>), TransferProveError> {
-        let (publics, outputs) = transfer_instance::<S>(public, witness)?;
+        let (publics, outputs) = transfer_instance::<S, _>(public, witness)?;
         let proof = self
             .0
             .prove(&publics, &transfer_witness::<S>(witness))
@@ -541,7 +546,7 @@ pub fn prove_transfer<S: AirSuite, SC: CircuitConfig<S>>(
     public: &TransferPublic<S::F>,
     witness: &TransferWitness<S::F>,
 ) -> Result<(Proof<SC>, TransferOutputs<S::F>), TransferProveError> {
-    let (publics, outputs) = transfer_instance::<S>(public, witness)?;
+    let (publics, outputs) = transfer_instance::<S, _>(public, witness)?;
     let proof = transfer_circuit::<S>()
         .prove(config, &publics, &transfer_witness::<S>(witness))
         .map_err(TransferProveError::Prove)?;

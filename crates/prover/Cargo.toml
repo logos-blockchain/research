@@ -22,6 +22,7 @@ p3-uni-stark.workspace = true
 pq-air.workspace = true
 pq-circuit.workspace = true
 pq-primitives.workspace = true
+pq-statements.workspace = true
 # Operating-system entropy for the RNG hedge (`SysRng`).
 rand = { workspace = true, features = ["sys_rng"] }
 
@@ -32,6 +33,5 @@ parallel = ["p3-maybe-rayon/parallel"]
 [dev-dependencies]
 p3-goldilocks.workspace = true
 p3-koala-bear.workspace = true
-pq-statements.workspace = true
 postcard.workspace = true
 rand = { workspace = true, features = ["std_rng"] }

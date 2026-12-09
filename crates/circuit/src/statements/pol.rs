@@ -566,15 +566,17 @@ pub fn pol_circuit_wires<S: AirSuite>() -> PolCircuit<S> {
     }
 }
 
-/// Why [`prove_pol`] produced no proof.
+/// Why [`prove_pol`] produced no proof; `P` is the prover's error (prover
+/// A's zero-knowledge wrappers, `pq_prover::statements`, use
+/// `pq_prover::ZkProveError`).
 #[derive(Debug)]
-pub enum PolProveError {
+pub enum PolProveError<P = ProveError> {
     /// A public input has no encoding (a digest of another length).
     Malformed(PublicEncodingError),
     /// The instance violates the statement (`check_pol`).
     Statement(PolViolation),
-    /// The circuit's prover failed.
-    Prove(ProveError),
+    /// The prover failed.
+    Prove(P),
 }
 
 /// Why [`verify_pol`] rejected a proof.
@@ -587,12 +589,15 @@ pub enum PolVerifyError {
     Verify(VerifyError),
 }
 
+/// The public values of a PoL instance and its outputs.
+pub type PolInstance<F> = super::Instance<F, PolOutputs<F>>;
+
 /// The public values of a PoL instance and its outputs: the encoding checks
 /// and `check_pol` before any proof.
-fn pol_instance<S: AirSuite>(
+pub fn pol_instance<S: AirSuite, P>(
     public: &PolPublic<S::F>,
     witness: &PolWitness<S::F>,
-) -> Result<super::Instance<S::F, PolOutputs<S::F>>, PolProveError> {
+) -> Result<PolInstance<S::F>, PolProveError<P>> {
     check_pol_public_digests::<S>(public).map_err(PolProveError::Malformed)?;
     let outputs = check_pol::<S>(public, witness).map_err(PolProveError::Statement)?;
     let publics = pol_public_values::<S>(public, &outputs).map_err(PolProveError::Malformed)?;
@@ -621,7 +626,7 @@ impl<S: AirSuite, SC: CircuitConfig<S>> PreparedPol<S, SC> {
         public: &PolPublic<S::F>,
         witness: &PolWitness<S::F>,
     ) -> Result<(Proof<SC>, PolOutputs<S::F>), PolProveError> {
-        let (publics, outputs) = pol_instance::<S>(public, witness)?;
+        let (publics, outputs) = pol_instance::<S, _>(public, witness)?;
         let proof = self
             .0
             .prove(&publics, &pol_witness::<S>(witness))
@@ -654,7 +659,7 @@ pub fn prove_pol<S: AirSuite, SC: CircuitConfig<S>>(
     public: &PolPublic<S::F>,
     witness: &PolWitness<S::F>,
 ) -> Result<(Proof<SC>, PolOutputs<S::F>), PolProveError> {
-    let (publics, outputs) = pol_instance::<S>(public, witness)?;
+    let (publics, outputs) = pol_instance::<S, _>(public, witness)?;
     let proof = pol_circuit::<S>()
         .prove(config, &publics, &pol_witness::<S>(witness))
         .map_err(PolProveError::Prove)?;

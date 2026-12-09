@@ -22,6 +22,18 @@
 //! Both use the baseline FRI parameters of `pq_air::config` (`ρ = 1/8`, 38
 //! queries, 16 bits of query grinding). Preliminary: no security level is
 //! claimed. The zero-knowledge configuration is prover A's (`pq-prover`).
+//!
+//! # Transcript binding
+//!
+//! These configurations are the **unbound** plan 2b baseline: their
+//! transcript starts from Plonky3's own seed, without the binding of spec
+//! §2.6 O6 (statement ID, suite, configuration, circuit digest, byte inputs
+//! at their fixed length). The binding is prover A's, the product path
+//! (`pq_prover::ZkConfig`, which builds every challenger with it); the
+//! baseline stays unbound so that its proofs, pinned byte for byte by
+//! `tests/proof_bytes.rs`, and its benchmark rows stay comparable across
+//! plans. In particular a byte input reaches these proofs only through its
+//! public-value elements, which do not encode its length.
 
 use core::fmt::Debug;
 
@@ -70,6 +82,15 @@ pub enum VerifyError {
     ZkMismatch {
         /// Whether the verifier's configuration is zero-knowledge.
         verifier_zk: bool,
+    },
+    /// The byte inputs (`msg`, `k_part_*`) are not of the statement's fixed
+    /// lengths, or not as many as it has: rejected before the transcript
+    /// absorbs anything (spec §2.6 O6 item 5; prover A's binding).
+    ByteInputs {
+        /// The statement's byte lengths, in order.
+        expected: Vec<usize>,
+        /// The lengths given.
+        got: Vec<usize>,
     },
     /// Plonky3's verifier rejected the proof.
     Rejected(String),

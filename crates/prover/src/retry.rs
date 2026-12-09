@@ -28,7 +28,7 @@ use p3_batch_stark::{
 use p3_challenger::{CanObserve, FieldChallenger, GrindingChallenger};
 use p3_commit::{CommitmentWithOpeningPoints, ExtensionMmcs, Mmcs, OpenedValues, Pcs};
 use p3_field::coset::TwoAdicMultiplicativeCoset;
-use p3_field::{ExtensionField, Field, PrimeField64, TwoAdicField};
+use p3_field::{BasedVectorSpace, ExtensionField, Field, PrimeField64, TwoAdicField};
 use p3_fri::verifier::verify_fri;
 use p3_fri::{
     BatchMultiOpening, FriParameters, FriProof, PcsShape, PcsVerifierTranscript, TwoAdicFriFolding,
@@ -40,6 +40,7 @@ use pq_circuit::{Circuit, CircuitConfig, Proof, ProveError};
 use rand::SeedableRng;
 
 use crate::ProofChallenger;
+use crate::binding::Binding;
 use crate::rng::ProofRng;
 use crate::zk::{ZkConfig, ZkFriMmcs, ZkKey, ZkMmcs, ZkProof, ZkProveError, ZkStarkConfig};
 
@@ -112,10 +113,13 @@ fn panic_message(payload: &(dyn Any + Send)) -> Option<&str> {
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
 }
 
-/// A zero-knowledge proof of `circuit` (`publics`, `witness`) and its
-/// attempt count: the trace checked once, then, for attempt
-/// `a = 0, 1, …`, a fresh configuration from the root of
-/// `binding ‖ [a] ‖ publics ‖ witness ‖ entropy()` proves it; the proof is
+/// A zero-knowledge proof of `circuit` (`publics`, `witness`, the byte
+/// inputs `byte_inputs`) and its attempt count: the binding built
+/// ([`ZkConfig::binding`]; byte inputs not the statement's are
+/// [`ZkProveError::ByteInputs`]) and the trace checked once, then, for
+/// attempt `a = 0, 1, …`, a fresh configuration from the root of
+/// `binding ‖ [a] ‖ publics ‖ witness ‖ entropy()`, its transcript bound by
+/// `binding`, proves it; the proof is
 /// replayed ([`replay`]) and returned if `accept` takes its challenges.
 /// Plonky3's prover panic [`LDE_COSET_PANIC`] (`ζ` in the LDE coset) is
 /// caught and counts as a rejected attempt; any other panic is returned at
@@ -124,17 +128,20 @@ fn panic_message(payload: &(dyn Any + Send)) -> Option<&str> {
 ///
 /// [`ZkConfig::prove_with`] passes operating-system entropy and
 /// [`Challenges::is_good`]; tests inject their own.
+#[allow(clippy::too_many_arguments)]
 pub fn prove_until_good<S, EF, const W: usize, const D: usize, const SALT: usize>(
     config: &ZkConfig<S, EF, W, D, SALT>,
     circuit: &Circuit<S>,
     key: &ZkKey<S, EF, W, D, SALT>,
     publics: &[S::F],
     witness: &[S::F],
+    byte_inputs: &[&[u8]],
     entropy: impl FnMut() -> Result<[u8; 32], String>,
     accept: impl FnMut(&Challenges<S::F, EF>) -> bool,
 ) -> Result<(ZkProof<S, EF, W, D, SALT>, usize), ZkProveError>
 where
     S: AirSuite,
+    EF: BasedVectorSpace<S::F>,
     ZkStarkConfig<S, EF, W, D, SALT>: CircuitConfig<S> + ReplayConfig<S, EF, W, D, SALT>,
 {
     prove_until_good_with_hook(
@@ -143,6 +150,7 @@ where
         key,
         publics,
         witness,
+        byte_inputs,
         entropy,
         accept,
         |_| {},
@@ -160,14 +168,19 @@ pub fn prove_until_good_with_hook<S, EF, const W: usize, const D: usize, const S
     key: &ZkKey<S, EF, W, D, SALT>,
     publics: &[S::F],
     witness: &[S::F],
+    byte_inputs: &[&[u8]],
     mut entropy: impl FnMut() -> Result<[u8; 32], String>,
     mut accept: impl FnMut(&Challenges<S::F, EF>) -> bool,
     mut before_prove: impl FnMut(usize),
 ) -> Result<(ZkProof<S, EF, W, D, SALT>, usize), ZkProveError>
 where
     S: AirSuite,
+    EF: BasedVectorSpace<S::F>,
     ZkStarkConfig<S, EF, W, D, SALT>: CircuitConfig<S> + ReplayConfig<S, EF, W, D, SALT>,
 {
+    let binding = config
+        .binding(circuit, byte_inputs)
+        .map_err(ZkProveError::ByteInputs)?;
     let trace = circuit
         .trace(publics, witness)
         .map_err(|e| ZkProveError::Prove(ProveError::Witness(e)))?;
@@ -177,9 +190,9 @@ where
     for attempt in 0..MAX_ATTEMPTS {
         let e = entropy().map_err(ZkProveError::Entropy)?;
         let mut root =
-            ProofRng::attempt_root(config.binding(), attempt as u64, publics, witness, &e);
+            ProofRng::attempt_root(binding.elems(), attempt as u64, publics, witness, &e);
         let attempt_config =
-            ZkStarkConfig::<S, EF, W, D, SALT>::attempt(Sealed(()), config, &mut root);
+            ZkStarkConfig::<S, EF, W, D, SALT>::attempt(Sealed(()), config, &mut root, &binding);
         // The root serves the two forks only.
         drop(root);
         let proven = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -200,6 +213,7 @@ where
             circuit,
             &key.common,
             publics,
+            &binding,
             &proof,
         )
         .map_err(ZkProveError::Replay)?;
@@ -214,21 +228,27 @@ where
 
 /// The challenges `α` and `ζ` of `proof`, as the verifier draws them with
 /// the verifier key `key`: the verifier's transcript replayed with the
-/// configuration's challenger ([`ZkConfig::challenger`]), the opening
-/// argument checked to the end. `Err` if the proof is malformed or its
-/// opening argument fails.
+/// configuration's challenger, bound to `circuit` and `byte_inputs`
+/// ([`ZkConfig::binding`]), the opening argument checked to the end. `Err`
+/// if the byte inputs are not the statement's, the proof is malformed or
+/// its opening argument fails.
 pub fn replay<S, EF, const W: usize, const D: usize, const SALT: usize>(
     config: &ZkConfig<S, EF, W, D, SALT>,
     circuit: &Circuit<S>,
     key: &CommonData<ZkStarkConfig<S, EF, W, D, SALT>>,
     publics: &[S::F],
+    byte_inputs: &[&[u8]],
     proof: &ZkProof<S, EF, W, D, SALT>,
 ) -> Result<Challenges<S::F, EF>, String>
 where
     S: AirSuite,
+    EF: BasedVectorSpace<S::F>,
     ZkStarkConfig<S, EF, W, D, SALT>: ReplayConfig<S, EF, W, D, SALT>,
 {
-    ZkStarkConfig::<S, EF, W, D, SALT>::replay_proof(config, circuit, key, publics, proof)
+    let binding = config
+        .binding(circuit, byte_inputs)
+        .map_err(|e| format!("byte inputs: {e:?}"))?;
+    ZkStarkConfig::<S, EF, W, D, SALT>::replay_proof(config, circuit, key, publics, &binding, proof)
 }
 
 /// The token of [`ReplayConfig::attempt`]; constructed in this crate only,
@@ -245,19 +265,25 @@ pub struct Sealed(());
 pub trait ReplayConfig<S: AirSuite, EF, const W: usize, const D: usize, const SALT: usize>:
     StarkGenericConfig + Sized
 {
-    /// The configuration of an attempt, its generators forked from `root`.
-    /// Sealed: only this crate builds a proving configuration.
+    /// The configuration of an attempt, its generators forked from `root`,
+    /// its transcript bound by `binding`. Sealed: only this crate builds a
+    /// proving configuration.
     #[doc(hidden)]
-    fn attempt(token: Sealed, config: &ZkConfig<S, EF, W, D, SALT>, root: &mut ProofRng<S>)
-    -> Self;
+    fn attempt(
+        token: Sealed,
+        config: &ZkConfig<S, EF, W, D, SALT>,
+        root: &mut ProofRng<S>,
+        binding: &Binding<S::F>,
+    ) -> Self;
 
-    /// [`replay`].
+    /// [`replay`], with the proof's binding.
     #[doc(hidden)]
     fn replay_proof(
         config: &ZkConfig<S, EF, W, D, SALT>,
         circuit: &Circuit<S>,
         key: &CommonData<Self>,
         publics: &[S::F],
+        binding: &Binding<S::F>,
         proof: &Proof<Self>,
     ) -> Result<Challenges<S::F, EF>, String>;
 }
@@ -290,8 +316,13 @@ where
     StatementAirOf<S>: p3_air::Air<p3_lookup::InteractionSymbolicBuilder<S::F, EF>>,
     p3_air::symbolic::SymbolicExpressionExt<S::F, EF>: p3_field::Algebra<EF>,
 {
-    fn attempt(_: Sealed, config: &ZkConfig<S, EF, W, D, SALT>, root: &mut ProofRng<S>) -> Self {
-        config.stark_config(root)
+    fn attempt(
+        _: Sealed,
+        config: &ZkConfig<S, EF, W, D, SALT>,
+        root: &mut ProofRng<S>,
+        binding: &Binding<S::F>,
+    ) -> Self {
+        config.stark_config(root, config.challenger(binding))
     }
 
     fn replay_proof(
@@ -299,6 +330,7 @@ where
         circuit: &Circuit<S>,
         key: &CommonData<Self>,
         publics: &[S::F],
+        binding: &Binding<S::F>,
         proof: &Proof<Self>,
     ) -> Result<Challenges<S::F, EF>, String> {
         let BatchProof {
@@ -331,7 +363,7 @@ where
             .unwrap_or(0);
 
         // The verifier's configuration (its generators are never drawn).
-        let sc = config.key_config();
+        let sc = config.key_config(config.challenger(binding));
         let params = config.params();
         let layout = AirLayout {
             preprocessed_width,
@@ -363,7 +395,7 @@ where
             has_randomization_commitment: true,
             ood_pow_bits: params.ood_pow_bits,
         };
-        let mut challenger = config.challenger();
+        let mut challenger = config.challenger(binding);
         let mut transcript = BatchVerifierTranscript::<
             _,
             S::F,

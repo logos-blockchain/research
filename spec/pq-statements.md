@@ -1055,6 +1055,12 @@ challenger before Plonky3 starts; Plonky3's own absorptions follow, as Plonky3 m
 them (next note). The public values of the proof are the public inputs and outputs of
 §2.5, so items 1–5 and Plonky3's absorptions together cover the list above.
 
+*Scope (project ruling R11 of plan 2c).* The binding is prover A's, the zero-knowledge
+product path. The non-ZK configurations of plan 2b (the suite's own proof hash, and the
+Keccak test configuration) stay unbound: they are the like-for-like benchmark baseline,
+pinned byte for byte, and are not a product path. A byte input reaches their proofs
+only as its public-value elements, which do not encode its length.
+
 *Note (non-normative): what Plonky3 absorbs next* (`p3-batch-stark` at the revision of
 §1.1). The prover (`batch-stark/src/prover.rs:269`) and the verifier
 (`batch-stark/src/verifier/mod.rs:744`) start from `config.initialise_challenger()`, a

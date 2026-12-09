@@ -648,15 +648,17 @@ pub fn poq_circuit_wires<S: AirSuite>() -> PoqCircuit<S> {
     }
 }
 
-/// Why [`prove_poq`] produced no proof.
+/// Why [`prove_poq`] produced no proof; `P` is the prover's error (prover
+/// A's zero-knowledge wrappers, `pq_prover::statements`, use
+/// `pq_prover::ZkProveError`).
 #[derive(Debug)]
-pub enum PoqProveError {
+pub enum PoqProveError<P = ProveError> {
     /// A public input has no encoding (a digest of another length).
     Malformed(PublicEncodingError),
     /// The instance violates the statement (`check_poq`).
     Statement(PoqViolation),
-    /// The circuit's prover failed.
-    Prove(ProveError),
+    /// The prover failed.
+    Prove(P),
 }
 
 /// Why [`verify_poq`] rejected a proof.
@@ -669,12 +671,15 @@ pub enum PoqVerifyError {
     Verify(VerifyError),
 }
 
+/// The public values of a PoQ instance and its output.
+pub type PoqInstance<F> = super::Instance<F, Digest<F>>;
+
 /// The public values of a PoQ instance and its output: the encoding checks
 /// and `check_poq` before any proof.
-fn poq_instance<S: AirSuite>(
+pub fn poq_instance<S: AirSuite, P>(
     public: &PoqPublic<S::F>,
     witness: &PoqWitness<S::F>,
-) -> Result<super::Instance<S::F, Digest<S::F>>, PoqProveError> {
+) -> Result<PoqInstance<S::F>, PoqProveError<P>> {
     check_poq_public_digests::<S>(public).map_err(PoqProveError::Malformed)?;
     let key_nullifier = check_poq::<S>(public, witness).map_err(PoqProveError::Statement)?;
     let publics =
@@ -705,7 +710,7 @@ impl<S: AirSuite, SC: CircuitConfig<S>> PreparedPoq<S, SC> {
         public: &PoqPublic<S::F>,
         witness: &PoqWitness<S::F>,
     ) -> Result<(Proof<SC>, Digest<S::F>), PoqProveError> {
-        let (publics, key_nullifier) = poq_instance::<S>(public, witness)?;
+        let (publics, key_nullifier) = poq_instance::<S, _>(public, witness)?;
         let proof = self
             .0
             .prove(&publics, &poq_witness::<S>(witness))
@@ -740,7 +745,7 @@ pub fn prove_poq<S: AirSuite, SC: CircuitConfig<S>>(
     public: &PoqPublic<S::F>,
     witness: &PoqWitness<S::F>,
 ) -> Result<(Proof<SC>, Digest<S::F>), PoqProveError> {
-    let (publics, key_nullifier) = poq_instance::<S>(public, witness)?;
+    let (publics, key_nullifier) = poq_instance::<S, _>(public, witness)?;
     let proof = poq_circuit::<S>()
         .prove(config, &publics, &poq_witness::<S>(witness))
         .map_err(PoqProveError::Prove)?;
