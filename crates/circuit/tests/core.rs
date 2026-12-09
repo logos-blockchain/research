@@ -16,6 +16,8 @@
 //!   vector, a public vector of another length, or another circuit.
 //! - The layout compiler refuses a bus whose ids have two sources or whose
 //!   counts do not sum to zero (Review Focus 1).
+//! - A wire of another builder (or of another builder's circuit) is
+//!   refused, at an index the builder also has.
 //!
 //! Proving tests run in release builds only (`cargo test --release`): the
 //! debug prover re-checks every constraint and is slow. The `check` tests run
@@ -315,6 +317,29 @@ fn public_unused<S: AirSuite>() {
     b.build();
 }
 
+/// A wire of another builder, at an index this builder also has: refused
+/// (each wire carries its builder's id).
+fn foreign_wire_in_builder<S: AirSuite>() {
+    let mut other = CircuitBuilder::<S>::new();
+    let foreign = other.witness();
+    let mut b = CircuitBuilder::<S>::new();
+    let a = b.witness();
+    assert_eq!(a.index(), foreign.index());
+    b.mul(a, foreign);
+}
+
+/// A wire of another circuit, at an index this circuit also has, as a
+/// trace override: refused (likewise in `wire_cells`).
+fn foreign_wire_in_circuit<S: AirSuite>() {
+    let m = mul_chain::<S>();
+    let other = mul_chain::<S>();
+    assert_eq!(m.c.index(), other.c.index());
+    let (publics, witness) = mul_chain_io::<S>();
+    let _ = m
+        .circuit
+        .trace_with_overrides(&publics, &witness, &[(other.c, S::F::ONE)]);
+}
+
 /// The largest `k` with `2^k < p`.
 fn max_range_bits<S: AirSuite>() -> usize {
     63 - S::F::ORDER_U64.leading_zeros() as usize
@@ -472,6 +497,18 @@ macro_rules! suite_tests {
             #[should_panic(expected = "public wire 1 has no use")]
             fn public_unused_panics() {
                 super::public_unused::<S>();
+            }
+
+            #[test]
+            #[should_panic(expected = "a wire of another builder")]
+            fn foreign_wire_in_builder_panics() {
+                super::foreign_wire_in_builder::<S>();
+            }
+
+            #[test]
+            #[should_panic(expected = "a wire of another builder")]
+            fn foreign_wire_in_circuit_panics() {
+                super::foreign_wire_in_circuit::<S>();
             }
 
             #[test]

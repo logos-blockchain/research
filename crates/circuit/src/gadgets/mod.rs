@@ -8,8 +8,9 @@
 //! relation holds over the integers because both of its sides are bounded
 //! below `p` by range checks.
 //!
-//! - limbs: [`range_limbs`], [`split`], [`range_signed`].
-//! - canonical decomposition (O1): [`canonical_limbs`], [`canonical_digest`].
+//! - limbs: [`range_limbs`] ([`RangedLimbs`]), [`split`], [`range_signed`].
+//! - canonical decomposition (O1): [`canonical_limbs`] ([`CanonicalLimbs`]),
+//!   [`canonical_digest`] ([`CanonicalDigest`]).
 //! - comparisons: [`borrow_chain`], [`lt_bit`], [`assert_lt`],
 //!   [`assert_le`]; [`eq_bit`], [`select`].
 //! - multi-limb integers (O3): [`BigLimbs`], [`from_encoding`],
@@ -20,6 +21,11 @@
 //!   [`digest_is_zero_bit`] (O5); the order of §2.3, per element
 //!   ([`digest_lt_bit`], [`digest_lt_bit_canonical`]) and one-hot
 //!   ([`assert_digest_lt`]); distinctness ([`assert_distinct_when`], O5).
+//!
+//! The comparisons' preconditions are types: a borrow chain takes
+//! [`RangedLimbs`] (every limb proven below `2^m`), and
+//! [`digest_lt_bit_canonical`] a [`CanonicalDigest`] (the elements with
+//! their own canonical limbs).
 //!
 //! Widths: the encoding limbs of §2.1 have `b` = 32 / 16 bits
 //! (`pq_primitives::limb_layout`), the multiplication and canonical limbs
@@ -36,7 +42,9 @@ pub use bigint::{
     BigLimbs, Columns, MulAddWires, NoWrap, assert_no_wrap, check_no_wrap, constant_big,
     from_encoding, mul_add, mul_add_wires,
 };
-pub use canonical::{CANONICAL_LIMBS, canonical_digest, canonical_limbs};
+pub use canonical::{
+    CANONICAL_LIMBS, CanonicalDigest, CanonicalLimbs, canonical_digest, canonical_limbs,
+};
 pub use compare::{
     ChainWires, assert_le, assert_lt, borrow_chain, borrow_chain_wires, eq_bit, eq_bit_wires,
     lt_bit, select,
@@ -46,7 +54,7 @@ pub use digest::{
     assert_distinct_when, digest_eq_bit, digest_eq_bit_wires, digest_is_zero_bit, digest_lt_bit,
     digest_lt_bit_canonical,
 };
-pub use limbs::{range_limbs, range_signed, split};
+pub use limbs::{RangedLimbs, range_limbs, range_signed, split};
 pub use lottery::{
     ThresholdWires, TicketWires, assert_below_vrf_order, assert_wins, threshold, threshold_wires,
     ticket_int, ticket_int_wires, wins_bit,
@@ -95,8 +103,14 @@ pub(crate) fn pow2<F: PrimeCharacteristicRing>(k: usize) -> F {
 /// and zero coefficients dropped: a constant costs no gate slot. The
 /// constant's value is then a coefficient of the gate (preprocessed), not a
 /// cell: no prover can set it (the PoQ Leader padding of O4 (f), through
-/// [`select`], relies on this).
-pub(crate) fn assert_lin<S: AirSuite>(b: &mut CircuitBuilder<S>, terms: &[(S::F, Wire)], c: S::F) {
+/// [`select`], relies on this). Unlike [`CircuitBuilder::assert_lin`],
+/// which keeps every term, it may record no gate at all (every term a
+/// constant and the sum 0).
+pub(crate) fn assert_lin_folded<S: AirSuite>(
+    b: &mut CircuitBuilder<S>,
+    terms: &[(S::F, Wire)],
+    c: S::F,
+) {
     let mut c = c;
     let mut kept = Vec::with_capacity(terms.len());
     for &(k, w) in terms {
@@ -113,15 +127,19 @@ pub(crate) fn assert_lin<S: AirSuite>(b: &mut CircuitBuilder<S>, terms: &[(S::F,
 }
 
 /// `Σ c_i·w_i + c`, a new wire bound by gates, constants folded as in
-/// [`assert_lin`].
-pub(crate) fn lin<S: AirSuite>(b: &mut CircuitBuilder<S>, terms: &[(S::F, Wire)], c: S::F) -> Wire {
+/// [`assert_lin_folded`] (unlike [`CircuitBuilder::lin`]).
+pub(crate) fn lin_folded<S: AirSuite>(
+    b: &mut CircuitBuilder<S>,
+    terms: &[(S::F, Wire)],
+    c: S::F,
+) -> Wire {
     let (coefs, ws): (Vec<S::F>, Vec<Wire>) = terms.iter().copied().unzip();
     let out = b.hint1(&ws, move |v| {
         v.iter().zip(&coefs).map(|(x, k)| *x * *k).sum::<S::F>() + c
     });
     let mut all = terms.to_vec();
     all.push((S::F::NEG_ONE, out));
-    assert_lin(b, &all, c);
+    assert_lin_folded(b, &all, c);
     out
 }
 
@@ -184,7 +202,7 @@ pub(crate) fn bytes_below<S: AirSuite>(
         b.range_byte(byte);
     }
     if r < 8 {
-        let shifted = lin(b, &[(pow2(8 - r), bytes[n - 1])], S::F::ZERO);
+        let shifted = lin_folded(b, &[(pow2(8 - r), bytes[n - 1])], S::F::ZERO);
         b.range_byte(shifted);
     }
     bytes

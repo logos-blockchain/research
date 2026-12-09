@@ -3,7 +3,7 @@
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use pq_air::AirSuite;
 
-use super::{assert_lin, byte_terms, fresh_bytes, gate, lin, pow2};
+use super::{RangedLimbs, assert_lin_folded, byte_terms, fresh_bytes, gate, lin_folded, pow2};
 use crate::{CircuitBuilder, Wire};
 
 /// The last borrow of a chain: a constrained bit (an output), or the
@@ -24,9 +24,9 @@ enum Last {
 /// with every difference limb `d_k < 2^m` (fresh bytes, range-checked; no
 /// separate wire) and every borrow `β_k` a bit (`β·β − β = 0`). Returns the
 /// last borrow `β`: `β = 0 ⇔ c − a − [strict] ≥ 0`, i.e. `1 − β` is the bit
-/// of `a < c` (resp. `a ≤ c`). Precondition: every limb of `a` and `c` is
-/// below `2^m` (range-checked by the caller, or a constant), `a` and `c` of
-/// the same non-zero length.
+/// of `a < c` (resp. `a ≤ c`). Precondition, in the operands' type: every
+/// limb of `a` and `c` is below `2^m` ([`RangedLimbs`] of `m` bits), `a`
+/// and `c` of the same non-zero length.
 ///
 /// Sound: in each column both sides are integers in `[−2^m, 2^m)` (the
 /// left: limbs `< 2^m`, a bit; the right: `d_k < 2^m`, a bit), so they
@@ -42,15 +42,15 @@ enum Last {
 ///
 /// # Panics
 ///
-/// If the lengths differ or are 0, or `2^{m+1} + 2 ≥ p`.
+/// If the lengths or the widths differ, a length is 0, or
+/// `2^{m+1} + 2 ≥ p`.
 pub fn borrow_chain<S: AirSuite>(
     b: &mut CircuitBuilder<S>,
-    a: &[Wire],
-    c: &[Wire],
-    m: usize,
+    a: &RangedLimbs,
+    c: &RangedLimbs,
     strict: bool,
 ) -> Wire {
-    let wires = borrow_chain_wires(b, a, c, m, strict);
+    let wires = borrow_chain_wires(b, a, c, strict);
     *wires.borrows.last().expect("one borrow per column")
 }
 
@@ -68,19 +68,18 @@ pub struct ChainWires {
 /// [`borrow_chain`], with every borrow and difference byte.
 pub fn borrow_chain_wires<S: AirSuite>(
     b: &mut CircuitBuilder<S>,
-    a: &[Wire],
-    c: &[Wire],
-    m: usize,
+    a: &RangedLimbs,
+    c: &RangedLimbs,
     strict: bool,
 ) -> ChainWires {
-    chain(b, a, c, m, strict, Last::Bit)
+    chain(b, a, c, strict, Last::Bit)
 }
 
 /// The bit `a < c` on `m`-bit limbs: `1 − β` of the strict
 /// [`borrow_chain`] (one more gate).
-pub fn lt_bit<S: AirSuite>(b: &mut CircuitBuilder<S>, a: &[Wire], c: &[Wire], m: usize) -> Wire {
-    let beta = borrow_chain(b, a, c, m, true);
-    lin(b, &[(S::F::NEG_ONE, beta)], S::F::ONE)
+pub fn lt_bit<S: AirSuite>(b: &mut CircuitBuilder<S>, a: &RangedLimbs, c: &RangedLimbs) -> Wire {
+    let beta = borrow_chain(b, a, c, true);
+    lin_folded(b, &[(S::F::NEG_ONE, beta)], S::F::ONE)
 }
 
 /// `a < c` on `m`-bit limbs, required: the strict [`borrow_chain`] with the
@@ -88,11 +87,10 @@ pub fn lt_bit<S: AirSuite>(b: &mut CircuitBuilder<S>, a: &[Wire], c: &[Wire], m:
 /// R1). Same precondition. Returns the chain's wires (negative tests).
 pub fn assert_lt<S: AirSuite>(
     b: &mut CircuitBuilder<S>,
-    a: &[Wire],
-    c: &[Wire],
-    m: usize,
+    a: &RangedLimbs,
+    c: &RangedLimbs,
 ) -> ChainWires {
-    chain(b, a, c, m, true, Last::Zero)
+    chain(b, a, c, true, Last::Zero)
 }
 
 /// `a ≤ c` on `m`-bit limbs, required: the non-strict [`borrow_chain`] with
@@ -100,18 +98,16 @@ pub fn assert_lt<S: AirSuite>(
 /// wires (negative tests).
 pub fn assert_le<S: AirSuite>(
     b: &mut CircuitBuilder<S>,
-    a: &[Wire],
-    c: &[Wire],
-    m: usize,
+    a: &RangedLimbs,
+    c: &RangedLimbs,
 ) -> ChainWires {
-    chain(b, a, c, m, false, Last::Zero)
+    chain(b, a, c, false, Last::Zero)
 }
 
 fn chain<S: AirSuite>(
     b: &mut CircuitBuilder<S>,
-    a: &[Wire],
-    c: &[Wire],
-    m: usize,
+    a: &RangedLimbs,
+    c: &RangedLimbs,
     strict: bool,
     last: Last,
 ) -> ChainWires {
@@ -121,6 +117,14 @@ fn chain<S: AirSuite>(
         a.len(),
         c.len()
     );
+    assert_eq!(
+        a.bits(),
+        c.bits(),
+        "borrow chain: limbs of {} and {} bits",
+        a.bits(),
+        c.bits()
+    );
+    let m = a.bits();
     assert!(
         m < 62 && (1u128 << (m + 1)) + 2 < u128::from(S::F::ORDER_U64),
         "borrow chain: 2^({m} + 1) + 2 must be below the field order"
@@ -176,7 +180,7 @@ fn chain<S: AirSuite>(
             terms.push((pow2(m), beta));
         }
         terms.extend(byte_terms(&bytes, -one));
-        assert_lin(b, &terms, constant);
+        assert_lin_folded(b, &terms, constant);
         wires.diffs.push(bytes);
         if let Some(beta) = beta {
             wires.borrows.push(beta);
@@ -205,7 +209,7 @@ pub fn eq_bit_wires<S: AirSuite>(b: &mut CircuitBuilder<S>, x: Wire, y: Wire) ->
     let (u, k) = match (b.constant_value(x), b.constant_value(y)) {
         (_, Some(k)) => (x, k),
         (Some(k), None) => (y, k),
-        (None, None) => (lin(b, &[(one, x), (-one, y)], zero), zero),
+        (None, None) => (lin_folded(b, &[(one, x), (-one, y)], zero), zero),
     };
     let inv = b.hint1(&[u], move |v| {
         (v[0] - k).try_inverse().unwrap_or(S::F::ZERO)
@@ -222,14 +226,14 @@ pub fn eq_bit_wires<S: AirSuite>(b: &mut CircuitBuilder<S>, x: Wire, y: Wire) ->
 /// (constrained by the caller).
 ///
 /// A constant `x` or `y` (a [`CircuitBuilder::constant`] wire) is folded into
-/// the coefficients of the difference gate (`assert_lin`): the constraints
+/// the coefficients of the difference gate (`assert_lin_folded`): the constraints
 /// are `δ = x − y` with the constant a preprocessed literal, and
 /// `bit·δ + y − out = 0`. For `x` the constant 0 (the PoQ Leader padding,
 /// O4 (f)) this is `out = y − bit·y`: no cell holds the 0, so a prover
 /// cannot set it.
 pub fn select<S: AirSuite>(b: &mut CircuitBuilder<S>, bit: Wire, x: Wire, y: Wire) -> Wire {
     let (one, zero) = (S::F::ONE, S::F::ZERO);
-    let delta = lin(b, &[(one, x), (-one, y)], zero);
+    let delta = lin_folded(b, &[(one, x), (-one, y)], zero);
     let out = b.hint1(&[bit, delta, y], |v| v[0] * v[1] + v[2]);
     // bit·δ + y − out = 0.
     gate(b, one, [zero, zero, one, -one], zero, [bit, delta, y, out]);

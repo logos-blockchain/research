@@ -20,7 +20,9 @@
 //! Negative tests override hinted wires with adversarial values
 //! (`trace_with_overrides`): every later hint follows them, as a cheating
 //! prover's would, so the failure is the gadget's constraints, not a stale
-//! hint. Proving tests run in release builds only.
+//! hint. They assert the exact `CheckError`: the byte bus, or the first
+//! failing gate row (the one-hot form's alias: the variant only).
+//! Proving tests run in release builds only.
 
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use pq_air::AirSuite;
@@ -83,6 +85,29 @@ fn bit<S: AirSuite>(b: bool) -> S::F {
     if b { S::F::ONE } else { S::F::ZERO }
 }
 
+/// What `check` reports for a gate constraint failing first on `row`.
+fn at(row: usize) -> Result<(), CheckError> {
+    Err(CheckError::Constraint { row })
+}
+
+/// The last gate row of `circuit` (the binding of its last public value,
+/// in most test circuits).
+fn last_row<S: AirSuite>(circuit: &Circuit<S>) -> usize {
+    circuit.shape().used_gate_rows - 1
+}
+
+/// How `[x] + p` decomposed in place of `x` is rejected, `last` the last
+/// gate row of the decomposition: by its `hi = 2^32 − 1 ⇒ lo = 0` (resp.
+/// `x_3 = 0x7f ⇒ lo24 = 0`) gate when the alias fits the limbs' bound, else
+/// (KoalaBear, alias `≥ 2^31`) by the top byte's range check.
+fn alias_rejection<S: AirSuite>(x: u64, last: usize) -> Result<(), CheckError> {
+    if is_goldilocks::<S>() || x + order::<S>() < 1 << 31 {
+        at(last)
+    } else {
+        Err(CheckError::Byte)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Canonical decomposition (O1)
 
@@ -91,12 +116,15 @@ fn bit<S: AirSuite>(b: bool) -> S::F {
 struct Canon<S: AirSuite> {
     circuit: Circuit<S>,
     limbs: Vec<Wire>,
+    /// The last gate row of the decomposition.
+    last: usize,
 }
 
 fn canon_circuit<S: AirSuite>() -> Canon<S> {
     let mut b = CircuitBuilder::<S>::new();
     let x = b.witness();
     let limbs = gadgets::canonical_limbs(&mut b, x);
+    let last = b.num_gate_rows() - 1;
     assert_eq!(limbs.len(), CANONICAL_LIMBS);
     let publics = b.public(limbs.len());
     for (&l, &p) in limbs.iter().zip(&publics) {
@@ -104,7 +132,8 @@ fn canon_circuit<S: AirSuite>() -> Canon<S> {
     }
     Canon {
         circuit: b.build(),
-        limbs,
+        limbs: limbs.to_vec(),
+        last,
     }
 }
 
@@ -157,7 +186,7 @@ fn canonical_rejects_x_plus_p<S: AirSuite>() {
         let limbs = limbs_of::<S>(alias, m, CANONICAL_LIMBS);
         let overrides: Vec<(Wire, S::F)> = c.limbs.iter().copied().zip(limbs.clone()).collect();
         let r = check_with(&c.circuit, &limbs, &[fe::<S>(x)], &overrides);
-        assert!(r.is_err(), "x = {x}: alias accepted");
+        assert_eq!(r, alias_rejection::<S>(x, c.last), "x = {x}");
     }
 }
 
@@ -173,10 +202,10 @@ fn chain_circuit<S: AirSuite>() -> Circuit<S> {
     let mut b = CircuitBuilder::<S>::new();
     let a: Vec<Wire> = (0..l).map(|_| b.witness()).collect();
     let c: Vec<Wire> = (0..l).map(|_| b.witness()).collect();
-    gadgets::range_limbs(&mut b, &a, bits);
-    gadgets::range_limbs(&mut b, &c, bits);
-    let lt = gadgets::lt_bit(&mut b, &a, &c, bits);
-    let beta_le = gadgets::borrow_chain(&mut b, &a, &c, bits, false);
+    let a = gadgets::range_limbs(&mut b, &a, bits);
+    let c = gadgets::range_limbs(&mut b, &c, bits);
+    let lt = gadgets::lt_bit(&mut b, &a, &c);
+    let beta_le = gadgets::borrow_chain(&mut b, &a, &c, false);
     let le = b.lin(&[(S::F::NEG_ONE, beta_le)], S::F::ONE);
     let publics = b.public(2);
     b.assert_eq(lt, publics[0]);
@@ -191,12 +220,12 @@ fn assert_chain_circuit<S: AirSuite>(strict: bool) -> Circuit<S> {
     let mut b = CircuitBuilder::<S>::new();
     let a: Vec<Wire> = (0..l).map(|_| b.witness()).collect();
     let c: Vec<Wire> = (0..l).map(|_| b.witness()).collect();
-    gadgets::range_limbs(&mut b, &a, bits);
-    gadgets::range_limbs(&mut b, &c, bits);
+    let a = gadgets::range_limbs(&mut b, &a, bits);
+    let c = gadgets::range_limbs(&mut b, &c, bits);
     if strict {
-        gadgets::assert_lt(&mut b, &a, &c, bits);
+        gadgets::assert_lt(&mut b, &a, &c);
     } else {
-        gadgets::assert_le(&mut b, &a, &c, bits);
+        gadgets::assert_le(&mut b, &a, &c);
     }
     b.build()
 }
@@ -243,10 +272,24 @@ fn borrow_chain_exact<S: AirSuite>() {
         for i in 0..2 {
             let mut wrong = publics;
             wrong[i] = S::F::ONE - wrong[i];
-            assert!(check_with(&bits, &wrong, &w, &[]).is_err(), "{a} {c} {i}");
+            assert_eq!(
+                check_with(&bits, &wrong, &w, &[]),
+                at(last_row(&bits) - 1 + i),
+                "{a} {c} {i}"
+            );
         }
-        assert_eq!(check_with(&lt, &[], &w, &[]).is_ok(), a < c, "{a} < {c}");
-        assert_eq!(check_with(&le, &[], &w, &[]).is_ok(), a <= c, "{a} <= {c}");
+        // A false comparison: the last column (borrow 0) fails.
+        let expect = |holds: bool, circuit| if holds { Ok(()) } else { at(last_row(circuit)) };
+        assert_eq!(
+            check_with(&lt, &[], &w, &[]),
+            expect(a < c, &lt),
+            "{a} < {c}"
+        );
+        assert_eq!(
+            check_with(&le, &[], &w, &[]),
+            expect(a <= c, &le),
+            "{a} <= {c}"
+        );
     }
 }
 
@@ -260,9 +303,9 @@ fn borrow_chain_field_borrow_rejected<S: AirSuite>() {
     let mut b = CircuitBuilder::<S>::new();
     let a: Vec<Wire> = (0..l).map(|_| b.witness()).collect();
     let c: Vec<Wire> = (0..l).map(|_| b.witness()).collect();
-    gadgets::range_limbs(&mut b, &a, bits);
-    gadgets::range_limbs(&mut b, &c, bits);
-    let beta = gadgets::borrow_chain(&mut b, &a, &c, bits, true);
+    let a = gadgets::range_limbs(&mut b, &a, bits);
+    let c = gadgets::range_limbs(&mut b, &c, bits);
+    let beta = gadgets::borrow_chain(&mut b, &a, &c, true);
     let circuit = b.build();
 
     let mut rng = SmallRng::seed_from_u64(4);
@@ -303,12 +346,12 @@ fn borrow_chain_diff_out_of_range_rejected<S: AirSuite>() {
         let mut b = CircuitBuilder::<S>::new();
         let a: Vec<Wire> = (0..l).map(|_| b.witness()).collect();
         let c: Vec<Wire> = (0..l).map(|_| b.witness()).collect();
-        gadgets::range_limbs(&mut b, &a, bits);
-        gadgets::range_limbs(&mut b, &c, bits);
+        let a = gadgets::range_limbs(&mut b, &a, bits);
+        let c = gadgets::range_limbs(&mut b, &c, bits);
         let wires = if asserted {
-            gadgets::assert_lt(&mut b, &a, &c, bits)
+            gadgets::assert_lt(&mut b, &a, &c)
         } else {
-            gadgets::borrow_chain_wires(&mut b, &a, &c, bits, true)
+            gadgets::borrow_chain_wires(&mut b, &a, &c, true)
         };
         (b.build(), wires)
     };
@@ -428,10 +471,19 @@ fn digest_lt_matches_native<S: AirSuite>() {
             Ok(()),
             "{a:?} < {c:?}"
         );
-        assert!(check_with(&order.bit, &[bit::<S>(!native)], &w, &[]).is_err());
         assert_eq!(
-            check_with(&order.assert, &[], &w, &[]).is_ok(),
-            native,
+            check_with(&order.bit, &[bit::<S>(!native)], &w, &[]),
+            at(last_row(&order.bit))
+        );
+        // A false comparison: the chain's last column (borrow 0) fails.
+        let expected = if native {
+            Ok(())
+        } else {
+            at(last_row(&order.assert))
+        };
+        assert_eq!(
+            check_with(&order.assert, &[], &w, &[]),
+            expected,
             "{a:?} < {c:?}"
         );
     }
@@ -451,9 +503,15 @@ fn digest_lt_later_index_rejected<S: AirSuite>() {
     assert!(!digest_lt(&Digest(a.clone()), &Digest(c.clone())));
     let w: Vec<S::F> = a.iter().chain(&c).copied().collect();
     assert_eq!(check_with(&order.bit, &[S::F::ZERO], &w, &[]), Ok(()));
-    assert!(check_with(&order.bit, &[S::F::ONE], &w, &[]).is_err());
+    assert_eq!(
+        check_with(&order.bit, &[S::F::ONE], &w, &[]),
+        at(last_row(&order.bit))
+    );
 
-    assert!(check_with(&order.assert, &[], &w, &[]).is_err());
+    assert_eq!(
+        check_with(&order.assert, &[], &w, &[]),
+        at(last_row(&order.assert))
+    );
     let one_hot: Vec<(Wire, S::F)> = (0..d)
         .map(|i| (order.wires.selector[i], bit::<S>(i == 1)))
         .collect();
@@ -525,8 +583,16 @@ fn next_nf_alias_rejected<S: AirSuite>() {
     let nf: Vec<Wire> = (0..d).map(|_| b.witness()).collect();
     let next: Vec<Wire> = (0..d).map(|_| b.witness()).collect();
     let nf_limbs = gadgets::canonical_digest(&mut b, &nf);
-    let next_limbs = gadgets::canonical_digest(&mut b, &next);
-    let lt = gadgets::digest_lt_bit_canonical(&mut b, &nf, &nf_limbs, &next, &next_limbs);
+    let mut next_last = Vec::with_capacity(d);
+    let next_limbs: gadgets::CanonicalDigest = next
+        .iter()
+        .map(|&x| {
+            let limbs = gadgets::canonical_limbs(&mut b, x);
+            next_last.push(b.num_gate_rows() - 1);
+            limbs
+        })
+        .collect();
+    let lt = gadgets::digest_lt_bit_canonical(&mut b, &nf_limbs, &next_limbs);
     let one = b.constant(S::F::ONE);
     b.assert_eq(lt, one);
     let per_element = b.build();
@@ -541,18 +607,30 @@ fn next_nf_alias_rejected<S: AirSuite>() {
             let w: Vec<S::F> = nf_v.iter().chain(&nf_v).copied().collect();
             let alias = limbs_of::<S>(u128::from(x) + u128::from(p), m, CANONICAL_LIMBS);
 
-            assert!(check_with(&per_element, &[], &w, &[]).is_err());
+            // Honest limbs: `nf < next_nf` is false, the bit 0.
+            assert_eq!(
+                check_with(&per_element, &[], &w, &[]),
+                at(last_row(&per_element))
+            );
             let overrides: Vec<(Wire, S::F)> =
                 next_limbs[e].iter().copied().zip(alias.clone()).collect();
             let r = check_with(&per_element, &[], &w, &overrides);
-            assert!(r.is_err(), "per element, e = {e}, x = {x}");
+            let expected = alias_rejection::<S>(x, next_last[e]);
+            assert_eq!(r, expected, "per element, e = {e}, x = {x}");
 
             let mut overrides: Vec<(Wire, S::F)> = (0..d)
                 .map(|i| (order.wires.selector[i], bit::<S>(i == e)))
                 .collect();
             overrides.extend(order.wires.c_limbs.iter().copied().zip(alias));
             let r = check_with(&order.assert, &[], &w, &overrides);
-            assert!(r.is_err(), "one-hot, e = {e}, x = {x}");
+            // The selected `C`'s decomposition (rows not recorded).
+            match alias_rejection::<S>(x, 0) {
+                Err(CheckError::Byte) => assert_eq!(r, Err(CheckError::Byte)),
+                _ => assert!(
+                    matches!(r, Err(CheckError::Constraint { .. })),
+                    "one-hot, e = {e}, x = {x}: {r:?}"
+                ),
+            }
         }
     }
 }
@@ -602,9 +680,17 @@ fn digest_eq_bit_full_width<S: AirSuite>() {
         for i in 0..2 {
             let mut wrong = publics;
             wrong[i] = S::F::ONE - wrong[i];
-            assert!(check_with(&bits, &wrong, &w, &[]).is_err());
+            assert_eq!(
+                check_with(&bits, &wrong, &w, &[]),
+                at(last_row(&bits) - 1 + i)
+            );
         }
-        assert_eq!(check_with(&asserted, &[], &w, &[]).is_ok(), eq);
+        // Unequal: the first differing element's equality fails.
+        let expected = match xv.iter().zip(&yv).position(|(u, v)| u != v) {
+            None => Ok(()),
+            Some(i) => at(i),
+        };
+        assert_eq!(check_with(&asserted, &[], &w, &[]), expected);
     }
 }
 
@@ -616,8 +702,12 @@ fn eq_bit_adversarial<S: AirSuite>() {
     let x = b.witness();
     let y = b.witness();
     let (eq, inv) = gadgets::eq_bit_wires(&mut b, x, y);
+    // The gadget's two constraints, `δ·inv = 1 − eq` and `δ·eq = 0`, are
+    // its last two rows.
+    let rows = [b.num_gate_rows() - 2, b.num_gate_rows() - 1];
     let k = b.constant(fe::<S>(42));
     let (eq_k, inv_k) = gadgets::eq_bit_wires(&mut b, x, k);
+    let rows_k = [b.num_gate_rows() - 2, b.num_gate_rows() - 1];
     let publics = b.public(2);
     b.assert_eq(eq, publics[0]);
     b.assert_eq(eq_k, publics[1]);
@@ -626,13 +716,25 @@ fn eq_bit_adversarial<S: AirSuite>() {
         let w = [fe::<S>(xv), fe::<S>(yv)];
         let publics = [bit::<S>(xv == yv), bit::<S>(xv == 42)];
         assert_eq!(check_with(&circuit, &publics, &w, &[]), Ok(()));
+        // Equal values claimed unequal: `δ·inv = 1 − eq` is `0 = 1`. Unequal
+        // values claimed equal: `δ·inv = 0` fails for `inv = 1`, else
+        // `δ·eq = 0` does.
+        let failing = |rows: [usize; 2], equal: bool, inv_value: S::F| {
+            at(rows[usize::from(!equal && inv_value == S::F::ZERO)])
+        };
         for inv_value in [S::F::ZERO, S::F::ONE] {
             let flipped = [S::F::ONE - publics[0], publics[1]];
             let overrides = [(eq, flipped[0]), (inv, inv_value)];
-            assert!(check_with(&circuit, &flipped, &w, &overrides).is_err());
+            assert_eq!(
+                check_with(&circuit, &flipped, &w, &overrides),
+                failing(rows, xv == yv, inv_value)
+            );
             let flipped = [publics[0], S::F::ONE - publics[1]];
             let overrides = [(eq_k, flipped[1]), (inv_k, inv_value)];
-            assert!(check_with(&circuit, &flipped, &w, &overrides).is_err());
+            assert_eq!(
+                check_with(&circuit, &flipped, &w, &overrides),
+                failing(rows_k, xv == 42, inv_value)
+            );
         }
     }
 }
@@ -647,6 +749,8 @@ fn distinct_when<S: AirSuite>() {
     let wires = gadgets::assert_distinct_when(&mut b, gate, &x, &y);
     assert_eq!(wires.selector.len(), d);
     let circuit = b.build();
+    // Its last gate, `z·inv = gate`, the circuit's last row.
+    let rejected = at(last_row(&circuit));
 
     let mut rng = SmallRng::seed_from_u64(9);
     let base = random_digest::<S>(&mut rng);
@@ -658,13 +762,19 @@ fn distinct_when<S: AirSuite>() {
     };
     // Equal, gate 1: rejected, whatever selector and inverse the prover
     // supplies.
-    assert!(check_with(&circuit, &[], &witness(true, &base), &[]).is_err());
+    assert_eq!(
+        check_with(&circuit, &[], &witness(true, &base), &[]),
+        rejected
+    );
     for e in 0..d {
         let mut overrides: Vec<(Wire, S::F)> = (0..d)
             .map(|i| (wires.selector[i], bit::<S>(i == e)))
             .collect();
         overrides.push((wires.inv, S::F::ONE));
-        assert!(check_with(&circuit, &[], &witness(true, &base), &overrides).is_err());
+        assert_eq!(
+            check_with(&circuit, &[], &witness(true, &base), &overrides),
+            rejected
+        );
     }
     let all_ones: Vec<(Wire, S::F)> = wires
         .selector
@@ -672,7 +782,10 @@ fn distinct_when<S: AirSuite>() {
         .map(|&s| (s, S::F::ONE))
         .chain([(wires.inv, fe::<S>(3))])
         .collect();
-    assert!(check_with(&circuit, &[], &witness(true, &base), &all_ones).is_err());
+    assert_eq!(
+        check_with(&circuit, &[], &witness(true, &base), &all_ones),
+        rejected
+    );
     // Differing in one element only (the first, the last): accepted.
     for i in [0, d - 1] {
         let mut other = base.clone();
@@ -714,15 +827,30 @@ fn split_exact<S: AirSuite>() {
         let ps = limbs_of::<S>(u128::from(v), m, widths.len());
         assert_eq!(check_with(&circuit, &ps, &[fe::<S>(v)], &[]), Ok(()), "{v}");
     }
-    // Out of the container: no split.
-    assert!(check_with(&circuit, &[S::F::ZERO; 2], &[fe::<S>(max + 1)], &[]).is_err());
+    // Out of the container: no split (the parts' sum, the row before the
+    // public bindings, fails).
+    let n = widths.len();
+    assert_eq!(
+        check_with(&circuit, &vec![S::F::ZERO; n], &[fe::<S>(max + 1)], &[]),
+        at(last_row(&circuit) - n)
+    );
     // An alternative split of `v = 2^m + 5`: `(2^m + 5, 0)`, its sum right,
     // its first part out of range.
     let v = (1 << m) + 5;
     let mut alt = vec![S::F::ZERO; widths.len()];
     alt[0] = fe::<S>(v);
     let overrides: Vec<(Wire, S::F)> = parts.iter().copied().zip(alt.clone()).collect();
-    assert!(check_with(&circuit, &alt, &[fe::<S>(v)], &overrides).is_err());
+    // Its range check: the bytes' sum (Goldilocks, row 0) or the byte bus
+    // (KoalaBear: the part is its own byte).
+    let expected = if is_goldilocks::<S>() {
+        at(0)
+    } else {
+        Err(CheckError::Byte)
+    };
+    assert_eq!(
+        check_with(&circuit, &alt, &[fe::<S>(v)], &overrides),
+        expected
+    );
 }
 
 fn range_signed_bounds<S: AirSuite>() {
@@ -741,7 +869,11 @@ fn range_signed_bounds<S: AirSuite>() {
         assert_eq!(check_with(&circuit, &[], &[signed(v)], &[]), Ok(()), "{v}");
     }
     for v in [8, -9, 100, -100, i64::from(i32::MAX)] {
-        assert!(check_with(&circuit, &[], &[signed(v)], &[]).is_err(), "{v}");
+        assert_eq!(
+            check_with(&circuit, &[], &[signed(v)], &[]),
+            Err(CheckError::Byte),
+            "{v}"
+        );
     }
 }
 
@@ -759,12 +891,24 @@ fn select_and_range_limbs<S: AirSuite>() {
     let (x, y) = (fe::<S>(4000), fe::<S>(17));
     assert_eq!(check_with(&circuit, &[x], &[S::F::ONE, x, y], &[]), Ok(()));
     assert_eq!(check_with(&circuit, &[y], &[S::F::ZERO, x, y], &[]), Ok(()));
-    assert!(check_with(&circuit, &[y], &[S::F::ONE, x, y], &[]).is_err());
-    assert!(check_with(&circuit, &[x], &[S::F::ONE, x, fe::<S>(1 << 12)], &[]).is_err());
+    assert_eq!(
+        check_with(&circuit, &[y], &[S::F::ONE, x, y], &[]),
+        at(last_row(&circuit))
+    );
+    assert_eq!(
+        check_with(&circuit, &[x], &[S::F::ONE, x, fe::<S>(1 << 12)], &[]),
+        Err(CheckError::Byte)
+    );
 }
 
 // ---------------------------------------------------------------------------
 // Costs
+
+/// Limbs taken as ranged, unchecked: the gate counts of the comparisons
+/// alone.
+fn ranged(limbs: &[Wire], bits: usize) -> gadgets::RangedLimbs {
+    gadgets::RangedLimbs::assume_ranged(limbs, bits)
+}
 
 /// The gate rows of `f` alone, in a builder with `n` witnesses.
 fn rows<S: AirSuite>(n: usize, f: impl FnOnce(&mut CircuitBuilder<S>, &[Wire])) -> usize {
@@ -784,7 +928,9 @@ fn gate_counts<S: AirSuite>() {
     let counts = [
         (
             "range_limbs(L, b)",
-            rows::<S>(l, |b, w| gadgets::range_limbs(b, w, bits)),
+            rows::<S>(l, |b, w| {
+                gadgets::range_limbs(b, w, bits);
+            }),
         ),
         (
             "split(b -> m)",
@@ -805,19 +951,21 @@ fn gate_counts<S: AirSuite>() {
         (
             "borrow_chain(4 x m)",
             rows::<S>(2 * k, |b, w| {
-                gadgets::borrow_chain(b, &w[..k], &w[k..], m, true);
+                let (x, y) = (ranged(&w[..k], m), ranged(&w[k..], m));
+                gadgets::borrow_chain(b, &x, &y, true);
             }),
         ),
         (
             "assert_lt(4 x m)",
             rows::<S>(2 * k, |b, w| {
-                gadgets::assert_lt(b, &w[..k], &w[k..], m);
+                gadgets::assert_lt(b, &ranged(&w[..k], m), &ranged(&w[k..], m));
             }),
         ),
         (
             "borrow_chain(L x b)",
             rows::<S>(2 * l, |b, w| {
-                gadgets::borrow_chain(b, &w[..l], &w[l..], bits, true);
+                let (x, y) = (ranged(&w[..l], bits), ranged(&w[l..], bits));
+                gadgets::borrow_chain(b, &x, &y, true);
             }),
         ),
         (
@@ -871,7 +1019,7 @@ fn gate_counts<S: AirSuite>() {
             let all = rows::<S>(2 * d, |b, w| {
                 let la = gadgets::canonical_digest(b, &w[..d]);
                 let lc = gadgets::canonical_digest(b, &w[d..]);
-                gadgets::digest_lt_bit_canonical(b, &w[..d], &la, &w[d..], &lc);
+                gadgets::digest_lt_bit_canonical(b, &la, &lc);
             });
             all - 2 * rows::<S>(d, |b, w| {
                 gadgets::canonical_digest(b, w);
@@ -914,9 +1062,9 @@ fn gadgets_circuit<S: AirSuite>() -> (Circuit<S>, Vec<S::F>, Vec<S::F>) {
     let eq = gadgets::digest_eq_bit(&mut b, &a, &c);
     let x: Vec<Wire> = (0..l).map(|_| b.witness()).collect();
     let y: Vec<Wire> = (0..l).map(|_| b.witness()).collect();
-    gadgets::range_limbs(&mut b, &x, bits);
-    gadgets::range_limbs(&mut b, &y, bits);
-    gadgets::assert_le(&mut b, &x, &y, bits);
+    let x = gadgets::range_limbs(&mut b, &x, bits);
+    let y = gadgets::range_limbs(&mut b, &y, bits);
+    gadgets::assert_le(&mut b, &x, &y);
     let s = gadgets::select(&mut b, lt, x[0], y[0]);
     let publics = b.public(3);
     b.assert_eq(lt, publics[0]);

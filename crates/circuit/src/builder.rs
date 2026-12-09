@@ -41,6 +41,7 @@
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use pq_air::AirSuite;
@@ -51,16 +52,33 @@ use crate::labels::Labels;
 use crate::layout;
 
 /// One field element of a circuit; see the module documentation for the ways
-/// a wire is defined.
+/// a wire is defined. A wire carries the id of the builder that declared it:
+/// a wire of another builder (or of the circuit another builder built) is
+/// refused, a panic, wherever a builder or a circuit takes one.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct Wire(pub(crate) u32);
+pub struct Wire {
+    index: u32,
+    builder: u32,
+}
 
 impl Wire {
+    pub(crate) fn new(index: u32, builder: u32) -> Self {
+        Self { index, builder }
+    }
+
     /// The wire's position in declaration order.
     pub fn index(self) -> usize {
-        self.0 as usize
+        self.index as usize
+    }
+
+    /// The id of the builder that declared it.
+    pub(crate) fn builder(self) -> u32 {
+        self.builder
     }
 }
+
+/// The id of the next [`CircuitBuilder`]: one per builder in the process.
+static NEXT_BUILDER: AtomicU32 = AtomicU32::new(0);
 
 /// An arithmetic gate on four wires:
 /// `q_m·w0·w1 + Σ_k q_k·w_k + q_c = 0`.
@@ -125,6 +143,9 @@ pub(crate) struct GateRow<F> {
 /// The program a circuit was built from: everything the trace generator
 /// needs. Wires, hints and rows are in declaration order.
 pub(crate) struct Program<F> {
+    /// The id of the builder that recorded it: every wire of the program
+    /// carries it.
+    pub(crate) builder: u32,
     pub(crate) wires: Vec<WireDef<F>>,
     pub(crate) hints: Vec<Hint<F>>,
     pub(crate) rows: Vec<GateRow<F>>,
@@ -136,6 +157,28 @@ pub(crate) struct Program<F> {
     /// nothing that builds the AIR, the trace or the digest; `labels`
     /// module).
     pub(crate) labels: Labels,
+}
+
+impl<F> Program<F> {
+    /// Panics unless `w` is a wire of this program: declared by its builder
+    /// (the id every wire carries), at an index it has.
+    pub(crate) fn assert_wire(&self, w: Wire) {
+        assert!(
+            w.builder() == self.builder,
+            "{w:?} is a wire of another builder (this one is {})",
+            self.builder
+        );
+        assert!(
+            w.index() < self.wires.len(),
+            "{w:?} is not a wire of this circuit"
+        );
+    }
+
+    /// The wire at `index` of this program.
+    #[cfg(feature = "test-config")]
+    pub(crate) fn wire(&self, index: u32) -> Wire {
+        Wire::new(index, self.builder)
+    }
 }
 
 /// A deliberate fault in the compiled wire bus, for the tests of the layout
@@ -172,6 +215,7 @@ impl<S: AirSuite> CircuitBuilder<S> {
     pub fn new() -> Self {
         Self {
             program: Program {
+                builder: NEXT_BUILDER.fetch_add(1, Ordering::Relaxed),
                 wires: Vec::new(),
                 hints: Vec::new(),
                 rows: Vec::new(),
@@ -192,14 +236,11 @@ impl<S: AirSuite> CircuitBuilder<S> {
         // Bus ids are `index + 1` (layout); they must stay below `u32::MAX`.
         assert!(index < u32::MAX - 1, "too many wires");
         self.program.wires.push(def);
-        Wire(index)
+        Wire::new(index, self.program.builder)
     }
 
     pub(crate) fn assert_wire(&self, w: Wire) {
-        assert!(
-            w.index() < self.program.wires.len(),
-            "{w:?} is not a wire of this circuit"
-        );
+        self.program.assert_wire(w);
     }
 
     /// The next `n` public values, in order: the proof's public values are

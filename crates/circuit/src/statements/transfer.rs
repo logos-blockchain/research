@@ -36,14 +36,17 @@
 //! - C5 (O2): for `k < K`, `Σ_i value_{i,k} + c_{k−1} = Σ_j value'_{j,k} +
 //!   e_k + 2^b · c_k` (value limbs 0 for `k ≥ L`), `c_{−1} = c_{K−1} = 0`
 //!   (constants: no wire), every other `c_k ∈ [−O, −O + 2^w)` with
-//!   `w = ⌈log2(I + O)⌉` (`range_signed`; the honest carries lie in
-//!   `[−O, I − 1]`; `[−8, 7]` at the spec's `(I, O) = (4, 8)`). A column
-//!   holds at most `I` input limbs and a carry on one side, `O` output limbs,
-//!   an excess limb and a carry on the other: at the enforced bounds its
-//!   sides differ by less than `(3(I + O) + 3)·2^b < p` (asserted when the
-//!   circuit is built; `2^{b+6}` at `(4, 8)`), so each column holds over the
-//!   integers and `Σ_i value_i = Σ_j value'_j + excess_value` exactly. No
-//!   value or sum is one field element.
+//!   `w = ⌈log2(I + O)⌉` (`range_signed`). The honest carries lie in
+//!   `[−O, I − 1]`; the range check proves its power-of-two superset
+//!   `[−O, −O + 2^w)`, the same range when `I + O` is a power of two
+//!   (`[−8, 7]` at the spec's `(I, O) = (4, 8)`, against the honest
+//!   `[−8, 3]`). A column holds at most `I` input limbs and a carry on one
+//!   side, `O` output limbs, an excess limb and a carry on the other: at the
+//!   enforced bounds (the superset's) its sides differ by
+//!   `|LHS − RHS| < (3(I + O) + 3)·2^b < p` (asserted when the circuit is
+//!   built; `2^{b+6}` at `(4, 8)`), so each column holds over the integers
+//!   and `Σ_i value_i = Σ_j value'_j + excess_value` exactly. No value or
+//!   sum is one field element.
 //!
 //! # Slot counts
 //!
@@ -69,7 +72,8 @@ use super::encoding::{
     transfer_public_layout_for, transfer_public_values, transfer_witness,
 };
 use crate::gadgets::{
-    DistinctWires, assert_distinct_when, assert_lin, from_i64, gate, range_limbs, range_signed,
+    DistinctWires, assert_distinct_when, assert_lin_folded, from_i64, gate, range_limbs,
+    range_signed,
 };
 use crate::{
     Circuit, CircuitBuilder, CircuitConfig, HashOut, Prepared, Proof, ProveError, VerifyError, Wire,
@@ -263,7 +267,10 @@ fn balance<S: AirSuite>(
 ) -> C5Wires {
     let (one, zero) = (S::F::ONE, S::F::ZERO);
     let k = excess.len();
-    let (n_in, n_out) = (ins.len() as i64, outs.len() as i64);
+    // The honest carries lie in [−O, I − 1]; the range check proves their
+    // power-of-two superset [−O, −O + 2^w), w = ⌈log2(I + O)⌉.
+    let span = (ins.len() + outs.len()).next_power_of_two() as i64;
+    let (carry_lo, carry_hi) = (-(outs.len() as i64), span - 1 - outs.len() as i64);
     let bound = (3 * (ins.len() + outs.len()) as u128 + 3) << bits;
     assert!(
         bound < u128::from(S::F::ORDER_U64),
@@ -307,10 +314,10 @@ fn balance<S: AirSuite>(
             terms.push((-S::F::from_u64(1 << bits), c));
         }
         b.scoped(&format!("column {col}"), |b| {
-            assert_lin(b, &terms, zero);
+            assert_lin_folded(b, &terms, zero);
             c5.rows.push(b.num_gate_rows() - 1);
             if let Some(c) = carry {
-                b.scoped("carry range", |b| range_signed(b, c, -n_out, n_in - 1));
+                b.scoped("carry range", |b| range_signed(b, c, carry_lo, carry_hi));
                 c5.carries.push(c);
             }
         });
@@ -538,7 +545,11 @@ pub fn transfer_circuit_wires_for<S: AirSuite>(shape: TransferShape) -> Transfer
 /// `pq_prover::ZkProveError`).
 #[derive(Debug)]
 pub enum TransferProveError<P = ProveError> {
-    /// A public input has no encoding (`tx_cm_root` of another length).
+    /// A public input has no encoding or does not fit the circuit:
+    /// `tx_cm_root` of another length
+    /// ([`PublicEncodingError::DigestLength`]), or flag vectors of other
+    /// slot counts than the circuit's ([`PublicEncodingError::SlotCount`]).
+    /// The outputs are `check_transfer`'s, so they always encode.
     Malformed(PublicEncodingError),
     /// The instance violates the statement (`check_transfer`).
     Statement(TransferViolation),
@@ -549,8 +560,9 @@ pub enum TransferProveError<P = ProveError> {
 /// Why [`verify_transfer`] rejected a proof.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransferVerifyError {
-    /// A public input or output has no encoding (Review Focus 5: an `Err`,
-    /// never a panic).
+    /// A public input or output has no encoding, an `excess_value` exceeds
+    /// any sum of the input values, or the slot counts are not the
+    /// circuit's (Review Focus 5: an `Err`, never a panic).
     Malformed(PublicEncodingError),
     /// The circuit's verifier rejected the proof.
     Verify(VerifyError),
@@ -714,7 +726,8 @@ pub fn prove_transfer_for<S: AirSuite, SC: CircuitConfig<S>>(
 /// against the spec's `(4, 8)` circuit ([`verify_transfer_for`] for another
 /// shape): the verifier key comes from the statement, the suite and the
 /// configuration alone. Malformed input — a digest of another length, an
-/// `excess_value` with no encoding, slot vectors of other lengths than the
+/// `excess_value` with no encoding or `≥ 2^66` (above any sum of 4 input
+/// values), slot vectors of other lengths than the
 /// circuit's (a nullifier presented as a commitment among them) — is an
 /// `Err`, never a panic. One-shot, as [`prove_transfer`]:
 /// [`PreparedTransfer::verify`] reuses the key.

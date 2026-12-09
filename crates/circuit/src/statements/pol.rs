@@ -23,10 +23,10 @@
 //!   leaf `hash(ELIGIBLE_SET_LEAF_V1, cm_root_aged ‖ nf_root_aged)` and its
 //!   40-level path under `set_selectors` to `aged`.
 //! - `ticket = hash(LEAD_V1, epoch_nonce ‖ slot ‖ cm ‖ staking_sk)`.
-//! - P0 ([`pol_lottery`]): `t0`, `t1` split into multiplication limbs
+//! - P0 (`pol_lottery`): `t0`, `t1` split into multiplication limbs
 //!   ([`from_encoding`]: each limb `< 2^b`), each `< VRF_order`
 //!   ([`assert_below_vrf_order`], last borrow 0).
-//! - P2 ([`pol_lottery`], [`assert_wins`]): `r = threshold(v, t0, t1)`
+//! - P2 (`pol_lottery`, [`assert_wins`]): `r = threshold(v, t0, t1)`
 //!   (O3: `v·(t0 + t1·v) = q·V + r`, `r < V`, `q < 2^128`), the ticket
 //!   integer of the first `k` elements of `ticket` (canonical digits, O1),
 //!   and `ticket_int < r` by a borrow chain whose last borrow is the
@@ -57,9 +57,10 @@
 //!
 //! # Shared with PoQ
 //!
-//! `aged_note` (crate-private) and [`pol_lottery`] are the aged branch and the lottery of
-//! `would_win_leadership` without the final checks: PoQ's Leader branch
-//! (Q4) takes them with its own aged nullifier root and comparison bits.
+//! `aged_note` and `pol_lottery` (both crate-private) are the aged branch
+//! and the lottery of `would_win_leadership` without the final checks:
+//! PoQ's Leader branch (Q4) takes them with its own aged nullifier root and
+//! comparison bits.
 
 use std::ops::Range;
 
@@ -74,9 +75,10 @@ use super::encoding::{
     pol_public_values, pol_witness, vrf_limb_count,
 };
 use crate::gadgets::{
-    BigLimbs, ChainWires, OneHotLt, ThresholdWires, TicketWires, assert_below_vrf_order,
-    assert_digest_eq, assert_digest_lt, assert_wins, canonical_limbs, digest_is_zero_bit,
-    digest_lt_bit_canonical, from_encoding, gate, range_limbs, threshold_wires, ticket_int_wires,
+    BigLimbs, CanonicalDigest, ChainWires, OneHotLt, ThresholdWires, TicketWires,
+    assert_below_vrf_order, assert_digest_eq, assert_digest_lt, assert_wins, canonical_limbs,
+    digest_is_zero_bit, digest_lt_bit_canonical, from_encoding, gate, range_limbs, threshold_wires,
+    ticket_int_wires,
 };
 use crate::{
     Circuit, CircuitBuilder, CircuitConfig, HashOut, Prepared, Proof, ProveError, VerifyError, Wire,
@@ -238,9 +240,9 @@ pub struct UnspentWires {
     /// P4's gate rows.
     pub p4_rows: Range<usize>,
     /// The canonical limbs of every element of `nf` (P5).
-    pub nf_limbs: Vec<Vec<Wire>>,
+    pub nf_limbs: CanonicalDigest,
     /// The canonical limbs of every element of `next_nf` (P5).
-    pub next_limbs: Vec<Vec<Wire>>,
+    pub next_limbs: CanonicalDigest,
     /// The gate rows of each element's canonical decomposition of `next_nf`.
     pub next_canonical_rows: Vec<Range<usize>>,
     /// The bit `next_nf = 0^D`.
@@ -279,7 +281,7 @@ pub fn assert_unspent<S: AirSuite>(
     let p4_rows = p4_start..b.num_gate_rows();
 
     let p5_start = b.num_gate_rows();
-    let nf_limbs: Vec<Vec<Wire>> = b.scoped("P5 / nf canonical limbs", |b| {
+    let nf_limbs: CanonicalDigest = b.scoped("P5 / nf canonical limbs", |b| {
         nf.iter().map(|&x| canonical_limbs(b, x)).collect()
     });
     let mut next_limbs = Vec::with_capacity(next_nf.len());
@@ -291,8 +293,9 @@ pub fn assert_unspent<S: AirSuite>(
             next_canonical_rows.push(start..b.num_gate_rows());
         }
     });
+    let next_limbs: CanonicalDigest = next_limbs.into_iter().collect();
     let lt = b.scoped("P5 / nf < next_nf", |b| {
-        digest_lt_bit_canonical(b, nf, &nf_limbs, next_nf, &next_limbs)
+        digest_lt_bit_canonical(b, &nf_limbs, &next_limbs)
     });
     let is_zero = b.scoped("P5 / next_nf = 0", |b| digest_is_zero_bit(b, next_nf));
     // −z·lt + z + lt − 1 = 0.

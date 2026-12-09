@@ -100,9 +100,9 @@ use super::encoding::{
 };
 use super::pol::{AgedNoteInputs, AgedNoteWires, LotteryWires, aged_note, pol_lottery};
 use crate::gadgets::{
-    BigLimbs, ChainWires, DigestEqWires, TicketWires, assert_below_vrf_order, assert_le,
-    canonical_limbs, digest_eq_bit_wires, digest_is_zero_bit, digest_lt_bit_canonical,
-    from_encoding, gate, select, ticket_int_wires, wins_bit,
+    BigLimbs, CanonicalDigest, ChainWires, DigestEqWires, RangedLimbs, TicketWires,
+    assert_below_vrf_order, assert_le, canonical_limbs, digest_eq_bit_wires, digest_is_zero_bit,
+    digest_lt_bit_canonical, from_encoding, gate, range_limbs, select, ticket_int_wires, wins_bit,
 };
 use crate::{
     Circuit, CircuitBuilder, CircuitConfig, HashOut, Prepared, Proof, ProveError, VerifyError, Wire,
@@ -126,32 +126,34 @@ fn mux3<S: AirSuite>(b: &mut CircuitBuilder<S>, r: [Wire; 3], v: [Wire; 3]) -> W
     out
 }
 
-/// Each limb `< 2^bits` (`range_bits`), with the gate rows of each.
+/// Each limb `< 2^bits` ([`range_limbs`], one limb at a time), with the
+/// gate rows of each.
 fn range_rows<S: AirSuite>(
     b: &mut CircuitBuilder<S>,
     limbs: &[Wire],
     bits: usize,
-) -> Vec<Range<usize>> {
-    limbs
+) -> (RangedLimbs, Vec<Range<usize>>) {
+    let rows = limbs
         .iter()
         .map(|&x| {
             let start = b.num_gate_rows();
-            b.range_bits(x, bits);
+            range_limbs(b, &[x], bits);
             start..b.num_gate_rows()
         })
-        .collect()
+        .collect();
+    (RangedLimbs::proven(limbs.to_vec(), bits), rows)
 }
 
 /// The wires of Q4's unspent part ([`unspent_bit`]).
 #[derive(Clone, Debug)]
 pub struct UnspentBitWires {
     /// The canonical limbs of every element of `low_nf`.
-    pub low_limbs: Vec<Vec<Wire>>,
+    pub low_limbs: CanonicalDigest,
     /// The canonical limbs of every element of `nf` (decomposed once, read by
     /// both comparisons).
-    pub nf_limbs: Vec<Vec<Wire>>,
+    pub nf_limbs: CanonicalDigest,
     /// The canonical limbs of every element of `next_nf`.
-    pub next_limbs: Vec<Vec<Wire>>,
+    pub next_limbs: CanonicalDigest,
     /// The gate rows of each element's canonical decomposition of `next_nf`.
     pub next_canonical_rows: Vec<Range<usize>>,
     /// The bit `low_nf < nf` (per-element form).
@@ -189,8 +191,8 @@ pub fn unspent_bit<S: AirSuite>(
 ) -> UnspentBitWires {
     let (one, zero) = (S::F::ONE, S::F::ZERO);
     let start = b.num_gate_rows();
-    let low_limbs: Vec<Vec<Wire>> = low_nf.iter().map(|&x| canonical_limbs(b, x)).collect();
-    let nf_limbs: Vec<Vec<Wire>> = nf.iter().map(|&x| canonical_limbs(b, x)).collect();
+    let low_limbs: CanonicalDigest = low_nf.iter().map(|&x| canonical_limbs(b, x)).collect();
+    let nf_limbs: CanonicalDigest = nf.iter().map(|&x| canonical_limbs(b, x)).collect();
     let mut next_limbs = Vec::with_capacity(next_nf.len());
     let mut next_canonical_rows = Vec::with_capacity(next_nf.len());
     for &x in next_nf {
@@ -198,8 +200,9 @@ pub fn unspent_bit<S: AirSuite>(
         next_limbs.push(canonical_limbs(b, x));
         next_canonical_rows.push(s..b.num_gate_rows());
     }
-    let low_lt = digest_lt_bit_canonical(b, low_nf, &low_limbs, nf, &nf_limbs);
-    let next_lt = digest_lt_bit_canonical(b, nf, &nf_limbs, next_nf, &next_limbs);
+    let next_limbs: CanonicalDigest = next_limbs.into_iter().collect();
+    let low_lt = digest_lt_bit_canonical(b, &low_limbs, &nf_limbs);
+    let next_lt = digest_lt_bit_canonical(b, &nf_limbs, &next_limbs);
     let is_zero = digest_is_zero_bit(b, next_nf);
     let above = b.hint1(&[is_zero, next_lt], |v| v[0] + v[1] - v[0] * v[1]);
     // −z·lt + z + lt − above = 0.
@@ -462,20 +465,20 @@ pub fn poq_circuit_wires<S: AirSuite>() -> PoqCircuit<S> {
 
     // Q1: the slots' limbs below 2^b (L5, O1), first ≤ pol_sl ≤ last.
     let q1 = format!("{RANGES} / Q1");
-    let slot_range_rows = b.scoped(&format!("{q1} / pol_sl range"), |b| {
+    let (slot_ranged, slot_range_rows) = b.scoped(&format!("{q1} / pol_sl range"), |b| {
         range_rows(b, &pol_sl, bits)
     });
-    let first_range_rows = b.scoped(&format!("{q1} / first slot range"), |b| {
+    let (first_ranged, first_range_rows) = b.scoped(&format!("{q1} / first slot range"), |b| {
         range_rows(b, &window_first, bits)
     });
-    let last_range_rows = b.scoped(&format!("{q1} / last slot range"), |b| {
+    let (last_ranged, last_range_rows) = b.scoped(&format!("{q1} / last slot range"), |b| {
         range_rows(b, &window_last, bits)
     });
     let first_le = b.scoped(&format!("{q1} / first ≤ pol_sl"), |b| {
-        assert_le(b, &window_first, &pol_sl, bits)
+        assert_le(b, &first_ranged, &slot_ranged)
     });
     let last_le = b.scoped(&format!("{q1} / pol_sl ≤ last"), |b| {
-        assert_le(b, &pol_sl, &window_last, bits)
+        assert_le(b, &slot_ranged, &last_ranged)
     });
 
     // Q2: index, quota < 2^20, index < quota.

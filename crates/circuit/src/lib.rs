@@ -211,7 +211,12 @@ impl<S: AirSuite> Circuit<S> {
     /// tests): gate cells, input-port lanes and output-port digest cells.
     /// Empty for a wire in no cell (a public or constant wire's source is its
     /// row-0 tuple, not a cell).
+    ///
+    /// # Panics
+    ///
+    /// For a wire of another builder's circuit.
     pub fn wire_cells(&self, wire: Wire) -> Vec<WireCell> {
+        self.program.assert_wire(wire);
         self.cells[wire.index()].clone()
     }
 

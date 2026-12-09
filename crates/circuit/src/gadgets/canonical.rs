@@ -1,11 +1,14 @@
 //! The canonical decomposition of an element (spec §2.6 O1).
 
+use std::ops::Deref;
+
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use pq_air::AirSuite;
 
+use super::RangedLimbs;
 use super::{
-    GOLDILOCKS_ORDER, KOALABEAR_ORDER, assert_lin, byte_terms, bytes_below, gate, lin,
-    mul_limb_bits, pow2,
+    GOLDILOCKS_ORDER, KOALABEAR_ORDER, assert_lin_folded, byte_terms, bytes_below, gate,
+    lin_folded, mul_limb_bits, pow2,
 };
 use crate::{CircuitBuilder, Wire};
 
@@ -14,6 +17,66 @@ use crate::{CircuitBuilder, Wire};
 ///
 /// [`mul_limb_bits`]: super::mul_limb_bits
 pub const CANONICAL_LIMBS: usize = 4;
+
+/// An element with its canonical limbs ([`canonical_limbs`]): the only
+/// constructor, so the limbs are those of this element. Dereferences to the
+/// limbs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanonicalLimbs {
+    elem: Wire,
+    limbs: RangedLimbs,
+}
+
+impl CanonicalLimbs {
+    /// The element.
+    pub fn elem(&self) -> Wire {
+        self.elem
+    }
+
+    /// Its [`CANONICAL_LIMBS`] limbs, each below `2^m`.
+    pub fn ranged(&self) -> &RangedLimbs {
+        &self.limbs
+    }
+}
+
+impl Deref for CanonicalLimbs {
+    type Target = [Wire];
+
+    fn deref(&self) -> &[Wire] {
+        &self.limbs
+    }
+}
+
+/// The elements of a digest with their canonical limbs: the precondition
+/// of [`digest_lt_bit_canonical`] (limbs that are the `canonical_limbs` of
+/// the same elements) as a type. Built by [`canonical_digest`], or
+/// collected from [`CanonicalLimbs`]. Dereferences to the elements'
+/// [`CanonicalLimbs`].
+///
+/// [`digest_lt_bit_canonical`]: super::digest_lt_bit_canonical
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanonicalDigest(Vec<CanonicalLimbs>);
+
+impl CanonicalDigest {
+    /// The elements, in order.
+    pub fn elems(&self) -> Vec<Wire> {
+        self.0.iter().map(CanonicalLimbs::elem).collect()
+    }
+}
+
+impl FromIterator<CanonicalLimbs> for CanonicalDigest {
+    fn from_iter<I: IntoIterator<Item = CanonicalLimbs>>(iter: I) -> Self {
+        Self(iter.into_iter().collect())
+    }
+}
+
+impl Deref for CanonicalDigest {
+    type Target = [CanonicalLimbs];
+
+    fn deref(&self) -> &[CanonicalLimbs] {
+        &self.0
+    }
+}
 
 /// The `m`-bit limbs of the canonical integer `[x] ∈ [0, p)` of `x`, little-
 /// endian ([`CANONICAL_LIMBS`] of [`mul_limb_bits`] bits), proven canonical
@@ -48,16 +111,20 @@ pub const CANONICAL_LIMBS: usize = 4;
 /// is built, in every build profile; free at proving time).
 ///
 /// [`mul_limb_bits`]: super::mul_limb_bits
-pub fn canonical_limbs<S: AirSuite>(b: &mut CircuitBuilder<S>, x: Wire) -> Vec<Wire> {
-    match S::F::ORDER_U64 {
+pub fn canonical_limbs<S: AirSuite>(b: &mut CircuitBuilder<S>, x: Wire) -> CanonicalLimbs {
+    let limbs = match S::F::ORDER_U64 {
         GOLDILOCKS_ORDER => canonical_goldilocks(b, x),
         KOALABEAR_ORDER => canonical_koalabear(b, x),
         p => panic!("canonical_limbs: no canonical decomposition for p = {p:#x}"),
+    };
+    CanonicalLimbs {
+        elem: x,
+        limbs: RangedLimbs::proven(limbs, mul_limb_bits::<S::F>()),
     }
 }
 
 /// The canonical limbs of every element of `a` ([`canonical_limbs`]).
-pub fn canonical_digest<S: AirSuite>(b: &mut CircuitBuilder<S>, a: &[Wire]) -> Vec<Vec<Wire>> {
+pub fn canonical_digest<S: AirSuite>(b: &mut CircuitBuilder<S>, a: &[Wire]) -> CanonicalDigest {
     a.iter().map(|&x| canonical_limbs(b, x)).collect()
 }
 
@@ -93,9 +160,9 @@ fn canonical_goldilocks<S: AirSuite>(b: &mut CircuitBuilder<S>, x: Wire) -> Vec<
     for &limb in &limbs {
         b.range_bits(limb, m);
     }
-    let lo = lin(b, &[(S::F::ONE, limbs[0]), (pow2(m), limbs[1])], S::F::ZERO);
-    let hi = lin(b, &[(S::F::ONE, limbs[2]), (pow2(m), limbs[3])], S::F::ZERO);
-    assert_lin(
+    let lo = lin_folded(b, &[(S::F::ONE, limbs[0]), (pow2(m), limbs[1])], S::F::ZERO);
+    let hi = lin_folded(b, &[(S::F::ONE, limbs[2]), (pow2(m), limbs[3])], S::F::ZERO);
+    assert_lin_folded(
         b,
         &[(S::F::ONE, lo), (pow2(32), hi), (S::F::NEG_ONE, x)],
         S::F::ZERO,
@@ -113,8 +180,8 @@ fn canonical_koalabear<S: AirSuite>(b: &mut CircuitBuilder<S>, x: Wire) -> Vec<W
     assert_eq!(bytes.len(), CANONICAL_LIMBS);
     let mut terms = byte_terms(&bytes, S::F::ONE);
     terms.push((S::F::NEG_ONE, x));
-    assert_lin(b, &terms, S::F::ZERO);
-    let lo24 = lin(
+    assert_lin_folded(b, &terms, S::F::ZERO);
+    let lo24 = lin_folded(
         b,
         &[(S::F::ONE, x), (-pow2::<S::F>(24), bytes[3])],
         S::F::ZERO,

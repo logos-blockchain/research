@@ -848,6 +848,18 @@ fn no_wrap_bound_panics_goldilocks() {
     gadgets::assert_no_wrap::<GlF>(1, 32, 32);
 }
 
+/// `assert_no_wrap` asserts the two bounds only: one product of 32-bit
+/// limbs with no carry (Goldilocks) has a left side of `p − 1` and passes,
+/// though its honest carry does not fit (`NoWrap::Carry`, completeness).
+#[test]
+fn no_wrap_carry_only_passes() {
+    assert_eq!(
+        gadgets::check_no_wrap::<GlF>(1, 32, 0),
+        Err(gadgets::NoWrap::Carry)
+    );
+    gadgets::assert_no_wrap::<GlF>(1, 32, 0);
+}
+
 /// One product of 16-bit limbs exceeds `p` (KoalaBear).
 #[test]
 #[should_panic(expected = "no wrap")]

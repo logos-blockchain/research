@@ -137,8 +137,13 @@ impl<S: AirSuite> Circuit<S> {
         edit: impl FnOnce(&mut PermWitness<S::F>),
     ) -> Result<Trace<S::F>, WitnessError> {
         let program = &self.program;
-        let overrides: HashMap<usize, S::F> =
-            overrides.iter().map(|&(w, v)| (w.index(), v)).collect();
+        let overrides: HashMap<usize, S::F> = overrides
+            .iter()
+            .map(|&(w, v)| {
+                self.program.assert_wire(w);
+                (w.index(), v)
+            })
+            .collect();
         if publics.len() != program.n_public {
             return Err(WitnessError::PublicLength {
                 expected: program.n_public,
@@ -363,7 +368,7 @@ impl<S: AirSuite> Circuit<S> {
             .filter(|(_, m)| !m.is_zero())
             .map(|(tuple, _)| {
                 let id = u32::try_from(tuple[0].as_canonical_u64()).expect("a bus id");
-                Wire(id - 1)
+                self.program.wire(id - 1)
             })
             .collect();
         wires.sort_unstable_by_key(|w| w.index());

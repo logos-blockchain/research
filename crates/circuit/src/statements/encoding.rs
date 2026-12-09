@@ -12,13 +12,16 @@
 //! inputs bound by the transcript only.
 //!
 //! Range policy: an encoder returns a [`PublicEncodingError`] (the
-//! statements' `Malformed`) if and only if a value has no encoding — a
-//! digest of another length than `DIGEST_LEN`, an `excess_value ≥ 2^{bK}`,
-//! a lottery constant `≥ 2^{b·k}` (`k` its [`vrf_limb_count`]), a quota
-//! `≥ p`. A value that has an encoding but lies outside the statement's
-//! range is encoded, and the circuit rejects it: an `excess_value` in
-//! `[2^66, 2^{bK})` (C5), a lottery constant in `[VRF_order, 2^{b·k})`
-//! (P0). The three statements follow this policy.
+//! statements' `Malformed`) if a value has no encoding — a digest of
+//! another length than `DIGEST_LEN`, an `excess_value ≥ 2^{bK}`, a lottery
+//! constant `≥ 2^{b·k}` (`k` its [`vrf_limb_count`]), a quota `≥ p` — and
+//! for one value that has an encoding but no statement can output: an
+//! `excess_value ≥ 2^66` (with the spec's 4 input slots; C5 forces
+//! `excess_value ≤ Σ_i value_i ≤ 4·(2^64 − 1)`), refused with
+//! [`PublicEncodingError::ExcessAboveInputs`] ([`excess_bound_bits`]).
+//! Any other value that has an encoding but lies outside the statement's
+//! range is encoded, and the circuit rejects it: a lottery constant in
+//! `[VRF_order, 2^{b·k})` (P0). The three statements follow this policy.
 //!
 //! The byte lengths of `msg` and `k_part_*` are fixed by their array types
 //! only (`[u8; 32]`, `[u8; 16]`): `bytes_to_elems` is not injective across
@@ -51,8 +54,17 @@ pub fn excess_limb_count<F: PrimeField64>() -> usize {
     66usize.div_ceil(bits as usize)
 }
 
-/// A public value with no encoding (malformed verifier input, Review
-/// Focus 5): the encoders return it instead of panicking.
+/// The bound `2^bits` of the `excess_value` of a ZKTransfer with `inputs`
+/// input slots: the least power of two above `inputs·(2^64 − 1)`, the
+/// largest input sum (C5 forces `excess_value ≤ Σ_i value_i`). `66` at the
+/// spec's 4 inputs (spec §2.5: `excess_value ≤ 4·(2^64 − 1) < 2^66`).
+pub fn excess_bound_bits(inputs: usize) -> usize {
+    64 + inputs.next_power_of_two().trailing_zeros() as usize
+}
+
+/// A public value with no encoding, or an `excess_value` no statement can
+/// output (malformed verifier input, Review Focus 5): the encoders return it
+/// instead of panicking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PublicEncodingError {
     /// A digest of another length than `DIGEST_LEN`: `field` (and its slot
@@ -66,6 +78,15 @@ pub enum PublicEncodingError {
     /// `excess_value ≥ 2^{bK}`: it does not fit its `K` limbs (a ZKTransfer
     /// excess is at most `4·(2^64 − 1) < 2^66`).
     ExcessOutOfRange(u128),
+    /// `excess_value ≥ 2^bits` ([`excess_bound_bits`] of the instance's
+    /// `inputs` slots: `2^66` at 4) that fits its `K` limbs but exceeds any
+    /// sum of `inputs` 64-bit values: no ZKTransfer outputs it (C5 would
+    /// reject it; refused before any proof).
+    ExcessAboveInputs {
+        excess: u128,
+        inputs: usize,
+        bits: usize,
+    },
     /// A lottery constant (`field`: `t0`, `t1`) `≥ 2^bits`, `bits` the
     /// capacity of its limbs (192 / 160): it has no encoding. A constant in
     /// `[VRF_order, 2^bits)` has one; the circuit rejects it (P0).
@@ -96,6 +117,14 @@ impl std::fmt::Display for PublicEncodingError {
                 got,
             } => write!(f, "{field} {index}: {got} elements, expected {expected}"),
             Self::ExcessOutOfRange(e) => write!(f, "excess_value {e} has no encoding"),
+            Self::ExcessAboveInputs {
+                excess,
+                inputs,
+                bits,
+            } => write!(
+                f,
+                "excess_value {excess} ≥ 2^{bits} exceeds any sum of {inputs} input values"
+            ),
             Self::ConstantOutOfRange { field, bits } => {
                 write!(f, "{field} ≥ 2^{bits} has no encoding")
             }
@@ -260,7 +289,10 @@ pub fn check_transfer_shape<F>(
 /// Malformed input (verifier side: the outputs come with a transaction) is
 /// an `Err`, never a panic: a digest of other than `DIGEST_LEN` elements
 /// ([`PublicEncodingError::DigestLength`]), an `excess_value` with no
-/// encoding ([`PublicEncodingError::ExcessOutOfRange`]), or slot vectors
+/// encoding ([`PublicEncodingError::ExcessOutOfRange`]) or above any sum of
+/// the instance's input values
+/// ([`PublicEncodingError::ExcessAboveInputs`]: `≥ 2^66` with 4 inputs), or
+/// slot vectors
 /// that disagree — no input or output slot, or other than one nullifier per
 /// input flag and one commitment per output flag
 /// ([`PublicEncodingError::SlotCount`]; the circuit's own shape is the
@@ -295,6 +327,14 @@ pub fn transfer_public_values<S: Suite>(
         v.extend(checked_digest::<S>("commitment", j, &c.0)?);
     }
     v.extend(excess_limbs::<S::F>(o.excess_value)?);
+    let bits = excess_bound_bits(shape.inputs);
+    if bits < 128 && o.excess_value >> bits != 0 {
+        return Err(PublicEncodingError::ExcessAboveInputs {
+            excess: o.excess_value,
+            inputs: shape.inputs,
+            bits,
+        });
+    }
     Ok(v)
 }
 

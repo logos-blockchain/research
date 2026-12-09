@@ -7,9 +7,10 @@ use p3_field::{Field, PrimeCharacteristicRing};
 use pq_air::AirSuite;
 
 use super::{
-    CANONICAL_LIMBS, assert_lin, assert_lt, borrow_chain, canonical_digest, canonical_limbs, eq_bit,
+    CanonicalDigest, assert_lin_folded, assert_lt, borrow_chain, canonical_digest, canonical_limbs,
+    eq_bit,
 };
-use super::{gate, lin, mul_limb_bits};
+use super::{gate, lin_folded};
 use crate::{CircuitBuilder, Wire};
 
 fn check_lengths(x: &[Wire], y: &[Wire]) {
@@ -71,7 +72,7 @@ pub fn digest_eq_bit_wires<S: AirSuite>(
 pub fn assert_digest_eq<S: AirSuite>(b: &mut CircuitBuilder<S>, x: &[Wire], y: &[Wire]) {
     check_lengths(x, y);
     for (&u, &v) in x.iter().zip(y) {
-        assert_lin(b, &[(S::F::ONE, u), (S::F::NEG_ONE, v)], S::F::ZERO);
+        assert_lin_folded(b, &[(S::F::ONE, u), (S::F::NEG_ONE, v)], S::F::ZERO);
     }
 }
 
@@ -91,14 +92,15 @@ pub fn digest_is_zero_bit<S: AirSuite>(b: &mut CircuitBuilder<S>, x: &[Wire]) ->
 /// Q4's comparisons).
 pub fn digest_lt_bit<S: AirSuite>(b: &mut CircuitBuilder<S>, a: &[Wire], c: &[Wire]) -> Wire {
     check_lengths(a, c);
-    let a_limbs = canonical_digest(b, a);
-    let c_limbs = canonical_digest(b, c);
-    digest_lt_bit_canonical(b, a, &a_limbs, c, &c_limbs)
+    let a = canonical_digest(b, a);
+    let c = canonical_digest(b, c);
+    digest_lt_bit_canonical(b, &a, &c)
 }
 
-/// [`digest_lt_bit`] on canonical limbs the caller already holds
-/// (`a_limbs[i]` = [`canonical_limbs`] of `a[i]`, likewise `c`; a digest
-/// compared twice, like Q4's `nf`, is decomposed once).
+/// [`digest_lt_bit`] on canonical limbs the caller already holds: each
+/// operand a [`CanonicalDigest`], its elements with their own
+/// [`canonical_limbs`] (a digest compared twice, like Q4's `nf`, is
+/// decomposed once).
 ///
 /// For each element: `lt_i = 1 − β_i` with `β_i` the last borrow of the
 /// strict [`borrow_chain`] `[a_i] < [c_i]` on the canonical limbs, and
@@ -115,34 +117,25 @@ pub fn digest_lt_bit<S: AirSuite>(b: &mut CircuitBuilder<S>, a: &[Wire], c: &[Wi
 ///
 /// # Panics
 ///
-/// If the lengths differ or a limb vector is not [`CANONICAL_LIMBS`] long.
+/// If the lengths differ or are 0.
 pub fn digest_lt_bit_canonical<S: AirSuite>(
     b: &mut CircuitBuilder<S>,
-    a: &[Wire],
-    a_limbs: &[Vec<Wire>],
-    c: &[Wire],
-    c_limbs: &[Vec<Wire>],
+    a: &CanonicalDigest,
+    c: &CanonicalDigest,
 ) -> Wire {
-    check_lengths(a, c);
-    assert!(
-        a_limbs.len() == a.len()
-            && c_limbs.len() == c.len()
-            && a_limbs
-                .iter()
-                .chain(c_limbs)
-                .all(|l| l.len() == CANONICAL_LIMBS),
-        "digest_lt_bit_canonical: one canonical limb vector per element"
-    );
+    let (a_elems, c_elems) = (a.elems(), c.elems());
+    check_lengths(&a_elems, &c_elems);
     let d = a.len();
-    let m = mul_limb_bits::<S::F>();
     let (one, zero) = (S::F::ONE, S::F::ZERO);
     let betas: Vec<Wire> = (0..d)
-        .map(|i| borrow_chain(b, &a_limbs[i], &c_limbs[i], m, true))
+        .map(|i| borrow_chain(b, a[i].ranged(), c[i].ranged(), true))
         .collect();
     if d == 1 {
-        return lin(b, &[(-one, betas[0])], one);
+        return lin_folded(b, &[(-one, betas[0])], one);
     }
-    let eqs: Vec<Wire> = (0..d - 1).map(|i| eq_bit(b, a[i], c[i])).collect();
+    let eqs: Vec<Wire> = (0..d - 1)
+        .map(|i| eq_bit(b, a_elems[i], c_elems[i]))
+        .collect();
     // P_1 = eq_0; acc_1 = (1 − β_0) + P_1 − β_1·P_1.
     let mut p = eqs[0];
     let mut acc = b.hint1(&[betas[0], p, betas[1]], |v| {
@@ -221,12 +214,12 @@ pub fn assert_digest_lt<S: AirSuite>(
         b.assert_bool(s);
     }
     let sum: Vec<(S::F, Wire)> = selector.iter().map(|&s| (one, s)).collect();
-    assert_lin(b, &sum, -one);
+    assert_lin_folded(b, &sum, -one);
     // pre_i = Σ_{t>i} s_t for i < D − 1: pre_{D−2} = s_{D−1},
     // pre_i = pre_{i+1} + s_{i+1}.
     let mut pre = selector[1..].to_vec();
     for i in (0..d.saturating_sub(2)).rev() {
-        pre[i] = lin(b, &[(one, pre[i + 1]), (one, selector[i + 1])], zero);
+        pre[i] = lin_folded(b, &[(one, pre[i + 1]), (one, selector[i + 1])], zero);
     }
     for i in 0..d - 1 {
         // pre_i·(a_i − c_i) = 0.
@@ -239,7 +232,7 @@ pub fn assert_digest_lt<S: AirSuite>(
                 [pre[i], a[i], a[i], a[i]],
             ),
             None => {
-                let delta = lin(b, &[(one, a[i]), (-one, c[i])], zero);
+                let delta = lin_folded(b, &[(one, a[i]), (-one, c[i])], zero);
                 gate(b, one, [zero; 4], zero, [pre[i], delta, delta, delta]);
             }
         }
@@ -248,11 +241,11 @@ pub fn assert_digest_lt<S: AirSuite>(
     let sel_c = selected(b, &selector, c);
     let a_limbs = canonical_limbs(b, sel_a);
     let c_limbs = canonical_limbs(b, sel_c);
-    assert_lt(b, &a_limbs, &c_limbs, mul_limb_bits::<S::F>());
+    assert_lt(b, a_limbs.ranged(), c_limbs.ranged());
     OneHotLt {
         selector,
-        a_limbs,
-        c_limbs,
+        a_limbs: a_limbs.to_vec(),
+        c_limbs: c_limbs.to_vec(),
     }
 }
 

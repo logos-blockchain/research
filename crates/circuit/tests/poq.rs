@@ -55,7 +55,7 @@ use num_bigint::BigUint;
 use p3_air::BaseAir;
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use pq_air::{AirSuite, PermutationAir, PermutationWitness};
-use pq_circuit::gadgets::{CANONICAL_LIMBS, ChainWires, assert_le, mul_limb_bits};
+use pq_circuit::gadgets::{CANONICAL_LIMBS, ChainWires, RangedLimbs, assert_le, mul_limb_bits};
 use pq_circuit::statements::encoding::{
     K_PART_BYTES, PublicEncodingError, k_part_elem_count, k_part_elems, poq_public_layout,
     poq_public_values, poq_witness, vrf_limb_count,
@@ -537,13 +537,16 @@ fn non_canonical_slot_limbs_rejected<S: AirSuite>() {
     alias[0] += S::F::from_u64(1 << bits);
     alias[1] -= S::F::ONE;
     assert_eq!(alias.len(), l);
-    // The two chains alone accept the alias.
+    // The two chains alone (their operands taken as ranged, unchecked)
+    // accept the alias.
     let mut b = CircuitBuilder::<S>::new();
-    let first: Vec<Wire> = (0..l).map(|_| b.witness()).collect();
-    let sl: Vec<Wire> = (0..l).map(|_| b.witness()).collect();
-    let last: Vec<Wire> = (0..l).map(|_| b.witness()).collect();
-    assert_le(&mut b, &first, &sl, bits);
-    assert_le(&mut b, &sl, &last, bits);
+    let mut limbs = || {
+        let w: Vec<Wire> = (0..l).map(|_| b.witness()).collect();
+        RangedLimbs::assume_ranged(&w, bits)
+    };
+    let (first, sl, last) = (limbs(), limbs(), limbs());
+    assert_le(&mut b, &first, &sl);
+    assert_le(&mut b, &sl, &last);
     let chains = b.build();
     let chain_witness = [
         Limbs::<S::F>::from_u64(p.pol_window_first_slot).0,
@@ -675,7 +678,7 @@ fn role_flag_mix_rejected<S: AirSuite>() {
     let flags = t.wires.witness.role;
     let (one, minus) = (S::F::ONE, S::F::NEG_ONE);
     let a = S::F::from_u64(5);
-    for (role, quotas, v, i, what) in [
+    let cases = [
         (
             QuotaRole::Core,
             (4000, 2000, 1000),
@@ -704,8 +707,10 @@ fn role_flag_mix_rejected<S: AirSuite>() {
             1,
             "(1, 5, −5), Core",
         ),
-    ] {
-        let (mut p, mut w) = instance::<S>(310 + i as u64, role);
+    ];
+    // One instance per case: seeds 310, 311, 312, 313.
+    for (seed, (role, quotas, v, i, what)) in (310..).zip(cases) {
+        let (mut p, mut w) = instance::<S>(seed, role);
         (p.core_quota, p.leader_quota, p.pow_quota) = quotas;
         w.index = 500;
         let honest_kn = check_poq::<S>(&p, &w).expect("honest");

@@ -34,7 +34,7 @@ use num_bigint::BigUint;
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use pq_air::AirSuite;
 
-use super::{gate, lin, mul_limb_bits, split};
+use super::{RangedLimbs, gate, lin_folded, mul_limb_bits, split};
 use crate::{CircuitBuilder, Wire};
 
 /// A non-negative integer in little-endian `m`-bit limbs.
@@ -60,6 +60,12 @@ impl BigLimbs {
     /// No limb (the integer 0).
     pub fn is_empty(&self) -> bool {
         self.limbs.is_empty()
+    }
+
+    /// The limbs as [`RangedLimbs`] of `m` bits, for the borrow chains:
+    /// this rests on the type's invariant.
+    pub fn ranged(&self) -> RangedLimbs {
+        RangedLimbs::proven(self.limbs.clone(), self.m)
     }
 }
 
@@ -217,6 +223,14 @@ pub fn check_no_wrap<F: PrimeField64>(n_products: usize, m: usize, w: usize) -> 
 /// [`NoWrap::Right`] of [`check_no_wrap`]). Whether `w` holds the honest
 /// carries ([`NoWrap::Carry`]) is completeness, not soundness: the gadgets
 /// size each carry from the exact honest bound of its column.
+///
+/// So it accepts some columns that [`check_no_wrap`] refuses: on
+/// Goldilocks `(1, 32, 0)`, one product of 32-bit limbs with no carry, has
+/// a left side of `(2^32 − 1)^2 + (2^32 − 1) = p − 1 < p` and passes,
+/// although its honest carry `2^32 − 1` does not fit 0 bits
+/// ([`NoWrap::Carry`]). Such a column is sound (both sides below `p`) but
+/// cannot be completed; "none at `m = 32`" in [`check_no_wrap`]'s table
+/// counts that carry condition too.
 pub fn assert_no_wrap<F: PrimeField64>(n_products: usize, m: usize, w: usize) {
     match check_no_wrap::<F>(n_products, m, w) {
         Err(e @ (NoWrap::Left | NoWrap::Right)) => panic!(
@@ -658,7 +672,7 @@ pub(crate) fn assert_sum<S: AirSuite>(
 ) {
     let (zero, one) = (S::F::ZERO, S::F::ONE);
     if prods.is_empty() {
-        super::assert_lin(b, lins, c);
+        super::assert_lin_folded(b, lins, c);
         return;
     }
     let mut lins = lins.to_vec();
@@ -666,7 +680,7 @@ pub(crate) fn assert_sum<S: AirSuite>(
     let mut acc: Option<(S::F, Wire)> = match lins.len() {
         0 => None,
         1 => Some(lins[0]),
-        _ => Some((one, lin(b, &lins, zero))),
+        _ => Some((one, lin_folded(b, &lins, zero))),
     };
     let mut c = c;
     for (t, &(k, x, y)) in prods.iter().enumerate() {

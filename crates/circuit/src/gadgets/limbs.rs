@@ -1,19 +1,78 @@
 //! Range checks of limbs, exact splits and signed ranges.
 
+use std::ops::Deref;
+
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use pq_air::AirSuite;
 
-use super::{assert_lin, from_i64, lin, pow2};
+use super::{assert_lin_folded, from_i64, lin_folded, pow2};
 use crate::{CircuitBuilder, Wire};
 
+/// Little-endian limbs each proven below `2^bits`: the precondition of the
+/// borrow chains ([`borrow_chain`] and the comparisons built on it), as a
+/// type. Built only by gadgets that prove it: [`range_limbs`] (a range
+/// check per limb), [`canonical_limbs`] (the canonical limbs of an element)
+/// and [`BigLimbs::ranged`] (the [`BigLimbs`] invariant: range-checked
+/// wires or constants below `2^m`).
+///
+/// [`borrow_chain`]: super::borrow_chain
+/// [`canonical_limbs`]: super::canonical_limbs
+/// [`BigLimbs`]: super::BigLimbs
+/// [`BigLimbs::ranged`]: super::BigLimbs::ranged
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RangedLimbs {
+    limbs: Vec<Wire>,
+    bits: usize,
+}
+
+impl RangedLimbs {
+    /// `limbs`, each of which the caller has proven below `2^bits` (a range
+    /// check, or a constant below `2^bits`).
+    pub(crate) fn proven(limbs: Vec<Wire>, bits: usize) -> Self {
+        Self { limbs, bits }
+    }
+
+    /// `limbs` taken as ranged without any check (tests of the comparison
+    /// gadgets on unchecked operands, and of their gate counts).
+    #[cfg(any(test, feature = "test-config"))]
+    #[doc(hidden)]
+    pub fn assume_ranged(limbs: &[Wire], bits: usize) -> Self {
+        Self::proven(limbs.to_vec(), bits)
+    }
+
+    /// The bound: every limb is below `2^bits`.
+    pub fn bits(&self) -> usize {
+        self.bits
+    }
+
+    /// The limbs, least significant first.
+    pub fn wires(&self) -> &[Wire] {
+        &self.limbs
+    }
+}
+
+impl Deref for RangedLimbs {
+    type Target = [Wire];
+
+    fn deref(&self) -> &[Wire] {
+        &self.limbs
+    }
+}
+
 /// Every limb `< 2^bits` (`2^bits < p`): one `range_bits` per limb.
+/// Returns the limbs as [`RangedLimbs`].
 ///
 /// Sound: `range_bits` binds the limb to bytes that the byte bus bounds,
 /// whose weighted sum is below `2^bits < p` and so does not wrap.
-pub fn range_limbs<S: AirSuite>(b: &mut CircuitBuilder<S>, limbs: &[Wire], bits: usize) {
+pub fn range_limbs<S: AirSuite>(
+    b: &mut CircuitBuilder<S>,
+    limbs: &[Wire],
+    bits: usize,
+) -> RangedLimbs {
     for &limb in limbs {
         b.range_bits(limb, bits);
     }
+    RangedLimbs::proven(limbs.to_vec(), bits)
 }
 
 /// The exact little-endian split of `w` into parts of `widths` bits:
@@ -61,24 +120,30 @@ pub fn split<S: AirSuite>(b: &mut CircuitBuilder<S>, w: Wire, widths: &[usize]) 
         offset += k;
     }
     terms.push((S::F::NEG_ONE, w));
-    assert_lin(b, &terms, S::F::ZERO);
+    assert_lin_folded(b, &terms, S::F::ZERO);
     parts
 }
 
-/// `c − lo ∈ [0, 2^w)` with `w = ⌈log2(hi − lo + 1)⌉`: exactly
-/// `c ∈ [lo, hi]` when `hi − lo + 1` is a power of two (the C5 carries,
-/// `[−8, 7]`, O2), else `c ∈ [lo, lo + 2^w)`.
+/// `c ∈ [lo, hi]` exactly, for a span `hi − lo + 1 = 2^w` (the C5
+/// carries, `[−8, 7]` at the spec's slots, O2): `c − lo ∈ [0, 2^w)`. A
+/// caller whose honest range is not a power of two passes its power-of-two
+/// superset (C5: `[−O, −O + 2^w)` around the honest `[−O, I − 1]`).
 ///
 /// Sound: `range_bits` proves the field element `c − lo` is an integer
 /// below `2^w < p`; `c` is that integer plus `lo`.
 ///
 /// # Panics
 ///
-/// If `hi < lo` or `2^w ≥ p`.
+/// If `hi < lo`, the span is not a power of two (the check would prove
+/// `[lo, lo + 2^⌈log2 span⌉)`, not `[lo, hi]`), or `2^w ≥ p`.
 pub fn range_signed<S: AirSuite>(b: &mut CircuitBuilder<S>, c: Wire, lo: i64, hi: i64) {
     assert!(lo <= hi, "range_signed: empty range [{lo}, {hi}]");
     let span = (i128::from(hi) - i128::from(lo) + 1) as u128;
-    let w = (128 - (span - 1).leading_zeros()) as usize;
-    let shifted = lin(b, &[(S::F::ONE, c)], -from_i64::<S::F>(lo));
+    assert!(
+        span.is_power_of_two(),
+        "range_signed: the span of [{lo}, {hi}] is not a power of two"
+    );
+    let w = span.trailing_zeros() as usize;
+    let shifted = lin_folded(b, &[(S::F::ONE, c)], -from_i64::<S::F>(lo));
     b.range_bits(shifted, w);
 }

@@ -52,7 +52,7 @@ fn common<S: AirSuite>(
 pub fn assert_below_vrf_order<S: AirSuite>(b: &mut CircuitBuilder<S>, x: &BigLimbs) -> ChainWires {
     let order = vrf_order_limbs(b);
     let (x, order) = common(b, x, &order);
-    assert_lt(b, &x.limbs, &order.limbs, x.m)
+    assert_lt(b, &x.ranged(), &order.ranged())
 }
 
 /// The bit `ticket < r`: `1 − β` of the strict borrow chain (§2.6 "borrow
@@ -60,7 +60,7 @@ pub fn assert_below_vrf_order<S: AirSuite>(b: &mut CircuitBuilder<S>, x: &BigLim
 /// check). Sound under the [`BigLimbs`] invariant on both operands.
 pub fn wins_bit<S: AirSuite>(b: &mut CircuitBuilder<S>, ticket: &BigLimbs, r: &BigLimbs) -> Wire {
     let (ticket, r) = common(b, ticket, r);
-    lt_bit(b, &ticket.limbs, &r.limbs, ticket.m)
+    lt_bit(b, &ticket.ranged(), &r.ranged())
 }
 
 /// `ticket < r`, required (P2): [`assert_lt`], the strict borrow chain with
@@ -74,7 +74,7 @@ pub fn assert_wins<S: AirSuite>(
     r: &BigLimbs,
 ) -> ChainWires {
     let (ticket, r) = common(b, ticket, r);
-    assert_lt(b, &ticket.limbs, &r.limbs, ticket.m)
+    assert_lt(b, &ticket.ranged(), &r.ranged())
 }
 
 /// The internal wires of [`threshold`] (negative tests).
@@ -190,7 +190,7 @@ pub fn threshold_wires<S: AirSuite>(
     let plan = plan::<S>(b, m, cols);
     let (_, identity) = emit(b, plan);
     // 4. r < V.
-    let below = assert_lt(b, &r.limbs, &order_limbs.limbs, m);
+    let below = assert_lt(b, &r.ranged(), &order_limbs.ranged());
     ThresholdWires {
         s,
         q,
@@ -246,7 +246,10 @@ pub fn ticket_int_wires<S: AirSuite>(b: &mut CircuitBuilder<S>, digest: &[Wire])
     let m = mul_limb_bits::<S::F>();
     let p = BigUint::from(S::F::ORDER_U64);
     let n_out = vrf_order_limbs(b).len();
-    let digits: Vec<Vec<Wire>> = digest[..k].iter().map(|&d| canonical_limbs(b, d)).collect();
+    let digits: Vec<Vec<Wire>> = digest[..k]
+        .iter()
+        .map(|&d| canonical_limbs(b, d).to_vec())
+        .collect();
     let mut cols: Vec<Column> = (0..n_out).map(|_| Column::output()).collect();
     let mut n_products = vec![0usize; n_out];
     for (i, limbs) in digits.iter().enumerate() {

@@ -43,8 +43,8 @@ use p3_air::BaseAir;
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use pq_air::{AirSuite, PermutationAir};
 use pq_circuit::statements::encoding::{
-    MSG_BYTES, PublicEncodingError, excess_limb_count, excess_limbs, msg_elem_count, msg_elems,
-    transfer_public_layout, transfer_public_values, transfer_witness,
+    MSG_BYTES, PublicEncodingError, excess_bound_bits, excess_limb_count, excess_limbs,
+    msg_elem_count, msg_elems, transfer_public_layout, transfer_public_values, transfer_witness,
 };
 use pq_circuit::statements::transfer::{
     PreparedTransfer, TransferCircuit, TransferProveError, TransferVerifyError,
@@ -422,7 +422,9 @@ fn set_outputs<S: AirSuite>(
 
 /// An instance of two active inputs whose active outputs carry `surplus`
 /// more, with `excess_value = excess` (no statement: `Unbalanced`), and its
-/// public values and witness.
+/// public values and witness. The excess limbs are encoded as is
+/// (`excess_limbs`), even at or above `2^66`, which `transfer_public_values`
+/// refuses: these tests are of the circuit's own checks.
 fn unbalanced<S: AirSuite>(
     seed: u64,
     surplus: u128,
@@ -435,8 +437,10 @@ fn unbalanced<S: AirSuite>(
         check_transfer::<S>(&p, &w),
         Err(TransferViolation::Unbalanced)
     );
-    let outputs = outputs_unchecked::<S>(&p, &w, excess);
-    let publics = transfer_public_values::<S>(&p, &outputs).expect("encodable");
+    let outputs = outputs_unchecked::<S>(&p, &w, 0);
+    let mut publics = transfer_public_values::<S>(&p, &outputs).expect("encodable");
+    let layout = transfer_public_layout::<S>();
+    publics[layout.excess].copy_from_slice(&excess_limbs::<S::F>(excess).expect("encodable"));
     let witness = transfer_witness::<S>(&w);
     ((p, w), [publics, witness])
 }
@@ -511,6 +515,11 @@ fn malformed_public_values_rejected<S: AirSuite, SC: CircuitConfig<S>>(config: &
     for (p, o, expected) in malformed::<S>(&p, &outputs) {
         assert_eq!(transfer_public_values::<S>(&p, &o), Err(expected));
     }
+    // The largest excess below the bound encodes (`2^66 − 4`, four inputs
+    // of `2^64 − 1`, is the largest a statement outputs).
+    let mut o = outputs.clone();
+    o.excess_value = (1 << 66) - 1;
+    assert!(transfer_public_values::<S>(&p, &o).is_ok());
     let mut short = p.clone();
     short.tx_cm_root.0.pop();
     assert!(matches!(
@@ -524,10 +533,30 @@ fn malformed_public_values_rejected<S: AirSuite, SC: CircuitConfig<S>>(config: &
     ));
 }
 
+/// The excess bound is the least power of two above `I·(2^64 − 1)`: `2^66`
+/// at the spec's 4 inputs.
+#[test]
+fn excess_bound_of_shapes() {
+    for (inputs, bits) in [
+        (1, 64),
+        (2, 65),
+        (3, 66),
+        (4, 66),
+        (5, 67),
+        (8, 67),
+        (9, 68),
+    ] {
+        assert_eq!(excess_bound_bits(inputs), bits, "{inputs} inputs");
+        let max_sum = inputs as u128 * u128::from(u64::MAX);
+        assert!(max_sum < 1 << bits && max_sum >= 1 << (bits - 1));
+    }
+}
+
 /// Malformed variants of `(p, o)`, each with its encoding error: a
 /// `tx_cm_root` one element short, a nullifier one element long, a
 /// commitment empty, `excess_value = 2^100`, and `2^{bK}` (the least with
-/// no encoding).
+/// no encoding), and `2^66`, `2^66 + 1`, `2^{bK} − 1` (an encoding, but
+/// above any sum of 4 input values).
 fn malformed<S: AirSuite>(
     p: &TransferPublic<S::F>,
     o: &TransferOutputs<S::F>,
@@ -555,6 +584,16 @@ fn malformed<S: AirSuite>(
         let mut q = o.clone();
         q.excess_value = excess;
         cases.push((p.clone(), q, PublicEncodingError::ExcessOutOfRange(excess)));
+    }
+    for excess in [1u128 << 66, (1 << 66) + 1, (1 << (bits * k)) - 1] {
+        let mut q = o.clone();
+        q.excess_value = excess;
+        let error = PublicEncodingError::ExcessAboveInputs {
+            excess,
+            inputs: 4,
+            bits: 66,
+        };
+        cases.push((p.clone(), q, error));
     }
     cases
 }
