@@ -1060,7 +1060,7 @@ That is 210 shapes per cell, re-tuned and ranked by expected bytes with the same
   - gl-rpo GL³ at ρ = 1/128 takes 32–37 s on the pool (3.2–4.0×) and 154–177 s on one thread, with 2.2 GiB peak memory.
   - kb-rpo's prover parallelizes worst ([main matrix](#main-matrix)), so at large blowups GL³ is the faster of two near-equal proofs.
 - **Where the curves turn** (the calculator's scan below, nothing proven, cap 0, the better of arity 8 and 16):
-  - the final polynomial stops paying past 128 in conjectured and in proven-JB at ρ = 1/32 and beyond (256 is up to 2.0 % larger there); in proven-UDR, 256 still saves 0.6–1.0 %;
+  - the final polynomial stops paying past 128 in conjectured and in proven-JB at ρ = 1/32 and beyond (256 is up to 2.25 % larger there, conjectured at ρ = 1/256: gl-rpo GL³ +2.25 %, kb-rpo KB⁵ +2.03 %; the scan's "Final 256 against 128" lines); in proven-UDR, 256 still saves 0.6–1.0 %;
   - proven-UDR's blowup turns at ρ = 1/16;
   - proven-JB on GL³ and conjectured have not turned by ρ = 1/256 (165 796 B and 93 511 B for PoL), but each further doubling saves only 6–7 % for twice the prove time and memory.
 
@@ -1116,6 +1116,8 @@ The calculator's scan (PoL; ZKTransfer has the same layout per suite, so the sam
 | 128 | 545 986 (114, 16) | 532 406 (114, 16) | 523 607 (114, 8) | 521 130 (114, 8) |
 | 256 | 570 026 (113, 16) | 556 612 (113, 16) | 547 926 (113, 8) | 545 503 (113, 8) |
 
+Final 256 against 128, per blowup: 8: -0.81 %, 16: -0.65 %, 32: -0.57 %, 64: -0.51 %, 128: -0.47 %, 256: -0.44 %; 256 smaller at every blowup.
+
 **PoL, proven-UDR** (gl-rpo GL³), expected bytes (queries, arity):
 
 | blowup \ final | 32 | 64 | 128 | 256 |
@@ -1126,6 +1128,8 @@ The calculator's scan (PoL; ZKTransfer has the same layout per suite, so the sam
 | 64 | 545 630 (115, 8) | 537 434 (115, 16) | 524 165 (115, 8) | 519 839 (115, 8) |
 | 128 | 570 311 (114, 8) | 558 606 (114, 16) | 545 509 (114, 8) | 541 266 (114, 8) |
 | 256 | 594 578 (113, 8) | 579 374 (113, 16) | 566 426 (113, 8) | 562 257 (113, 8) |
+
+Final 256 against 128, per blowup: 8: -1.16 %, 16: -0.99 %, 32: -0.89 %, 64: -0.83 %, 128: -0.78 %, 256: -0.74 %; 256 smaller at every blowup.
 
 **PoL, proven-JB** (kb-rpo KB⁵), expected bytes (queries, arity):
 
@@ -1138,6 +1142,8 @@ The calculator's scan (PoL; ZKTransfer has the same layout per suite, so the sam
 | 128 | — (batch-combination needs 41 bits of grinding; above 16) | — (batch-combination needs 41 bits of grinding; above 16) | — (batch-combination needs 41 bits of grinding; above 16) | — (batch-combination needs 41 bits of grinding; above 16) |
 | 256 | — (batch-combination needs 43 bits of grinding; above 16) | — (batch-combination needs 43 bits of grinding; above 16) | — (batch-combination needs 43 bits of grinding; above 16) | — (batch-combination needs 43 bits of grinding; above 16) |
 
+Final 256 against 128, per blowup: 8: -0.34 %, 16: -0.01 %, 32: +0.22 %, 64: +0.41 %; largest increase +0.41 %.
+
 **PoL, proven-JB** (gl-rpo GL³), expected bytes (queries, arity):
 
 | blowup \ final | 32 | 64 | 128 | 256 |
@@ -1148,6 +1154,8 @@ The calculator's scan (PoL; ZKTransfer has the same layout per suite, so the sam
 | 64 | 201 175 (38, 8) | 197 041 (38, 16) | 193 705 (38, 8) | 194 341 (38, 8) |
 | 128 | 185 678 (33, 16) | 181 160 (33, 16) | 178 470 (33, 8) | 179 428 (33, 8) |
 | 256 | 171 846 (29, 16) | 167 972 (29, 16) | 165 796 (29, 8) | 167 011 (29, 8) |
+
+Final 256 against 128, per blowup: 8: -0.61 %, 16: -0.24 %, 32: +0.08 %, 64: +0.33 %, 128: +0.54 %, 256: +0.73 %; largest increase +0.73 %.
 
 **PoL, conjectured** (kb-rpo KB⁵), expected bytes (queries, arity):
 
@@ -1160,6 +1168,8 @@ The calculator's scan (PoL; ZKTransfer has the same layout per suite, so the sam
 | 128 | 101 105 (17, 16) | 99 636 (17, 16) | 99 420 (17, 8) | 101 232 (17, 8) |
 | 256 | 94 770 (15, 16) | 93 550 (15, 16) | 93 511 (15, 8) | 95 411 (15, 8) |
 
+Final 256 against 128, per blowup: 8: +0.54 %, 16: +0.95 %, 32: +1.33 %, 64: +1.65 %, 128: +1.82 %, 256: +2.03 %; largest increase +2.03 %.
+
 **PoL, conjectured** (gl-rpo GL³), expected bytes (queries, arity):
 
 | blowup \ final | 32 | 64 | 128 | 256 |
@@ -1170,6 +1180,8 @@ The calculator's scan (PoL; ZKTransfer has the same layout per suite, so the sam
 | 64 | 109 449 (19, 16) | 107 174 (19, 16) | 106 277 (19, 8) | 108 132 (19, 8) |
 | 128 | 103 189 (17, 16) | 101 237 (17, 16) | 100 597 (17, 8) | 102 580 (17, 8) |
 | 256 | 95 960 (15, 16) | 94 328 (15, 16) | 93 945 (15, 8) | 96 057 (15, 8) |
+
+Final 256 against 128, per blowup: 8: +0.36 %, 16: +0.86 %, 32: +1.33 %, 64: +1.75 %, 128: +1.97 %, 256: +2.25 %; largest increase +2.25 %.
 
 ## Comparison with the earlier Winterfell exploration
 

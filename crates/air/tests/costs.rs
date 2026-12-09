@@ -60,9 +60,16 @@ fn generator_runs_on_all_suites() {
         );
         let degree = if shape.suite.ends_with("rpo") { 4 } else { 3 };
         assert_eq!(shape.hash_max_degree, degree, "{}", shape.suite);
+        // The hash AIR holds the permutation's columns, not the standalone
+        // AIR's input block.
+        let standalone_input = if shape.suite == "kb-rpo" {
+            shape.width
+        } else {
+            0
+        };
         assert_eq!(
             main,
-            shape.main_columns + shape.width + shape.digest,
+            shape.main_columns - standalone_input + shape.width + shape.digest,
             "{}",
             shape.suite
         );
@@ -75,6 +82,9 @@ fn generator_runs_on_all_suites() {
         (52, 11),
         "gl-p2"
     );
+    // kb-rpo's standalone AIR: the 24-element state and its input block,
+    // as measured (the hash-cost table's main columns).
+    assert_eq!(shapes[3].main_columns, 48, "kb-rpo");
     assert_eq!(
         (
             shapes[2].hash_main_columns,

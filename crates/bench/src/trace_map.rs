@@ -34,8 +34,8 @@ use pq_circuit::statements::poq::poq_circuit;
 use pq_circuit::statements::transfer::{transfer_circuit, transfer_circuit_for};
 use pq_circuit::{Circuit, Part, Segment, TraceMap};
 use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo};
-use pq_security::Regime;
 use pq_security::size::ProofSize;
+use pq_security::{Instance, Regime};
 use pq_statements::transfer::TransferShape;
 
 use crate::report::{ext_label, group};
@@ -135,16 +135,17 @@ pub fn byte_parts(s: &ProofSize) -> [f64; 6] {
 
 /// The smallest feasible proof of `statement` on `suite` in `regime` at
 /// `log_blowup` (arity 8, final 128), over the suite's extensions and
-/// [`CAPS`].
+/// [`CAPS`]; `instance` is the statement's circuit on `suite`
+/// ([`suite_instance`], built once for every regime and extension).
 pub fn smallest_bytes(
     statement: Statement,
     suite: &str,
+    instance: &Instance,
     regime: Regime,
     log_blowup: usize,
 ) -> Option<RegimeBytes> {
     let mut best: Option<RegimeBytes> = None;
     for suite_ext in SuiteExt::ALL.into_iter().filter(|s| s.suite() == suite) {
-        let instance = instance_of(suite_ext, statement);
         for cap in CAPS {
             let spec = Spec {
                 section: Section::FriExtended,
@@ -158,7 +159,7 @@ pub fn smallest_bytes(
                 query_pow: QUERY_POW,
                 max_grinding: MAX_GRINDING,
             };
-            let row = evaluate(&spec, &instance);
+            let row = evaluate(&spec, instance);
             let (Status::Feasible, Some(model), Some(fri)) = (&row.status, row.model, row.fri)
             else {
                 continue;
@@ -220,14 +221,33 @@ fn circuit_parts<S: AirSuite>(kind: CircuitKind) -> (TraceMap, usize, usize) {
     }
 }
 
+/// The zero-knowledge instance of `statement`'s circuit on `suite` (one
+/// build: both extensions of the suite share it).
+///
+/// # Panics
+///
+/// For a suite that is not one of [`SUITES`].
+pub fn suite_instance(statement: Statement, suite: &str) -> Instance {
+    let suite_ext = SuiteExt::ALL
+        .into_iter()
+        .find(|s| s.suite() == suite)
+        .unwrap_or_else(|| panic!("unknown suite {suite}"));
+    instance_of(suite_ext, statement)
+}
+
 /// The map of `statement` on `suite`, without the byte strip.
+///
+/// # Panics
+///
+/// For a suite that is not one of [`SUITES`].
 pub fn trace_only(statement: Statement, suite: &'static str) -> Map {
     let kind = statement.circuit();
     let (trace, prep_columns, aux_ext_columns) = match suite {
         "gl-p2" => circuit_parts::<GlP2>(kind),
         "gl-rpo" => circuit_parts::<GlRpo>(kind),
         "kb-p2" => circuit_parts::<KbP2>(kind),
-        _ => circuit_parts::<KbRpo>(kind),
+        "kb-rpo" => circuit_parts::<KbRpo>(kind),
+        _ => panic!("unknown suite {suite}"),
     };
     let ext_degree = if suite.starts_with("gl") { 3 } else { 5 };
     Map {
@@ -244,9 +264,13 @@ pub fn trace_only(statement: Statement, suite: &'static str) -> Map {
 /// The map of `statement` on `suite`, with the byte strip.
 pub fn map(statement: Statement, suite: &'static str) -> Map {
     let mut m = trace_only(statement, suite);
+    let instance = suite_instance(statement, suite);
     m.bytes = REGIME_SHAPES
         .iter()
-        .map(|&(regime, lb)| (regime, smallest_bytes(statement, suite, regime, lb)))
+        .map(|&(regime, lb)| {
+            let best = smallest_bytes(statement, suite, &instance, regime, lb);
+            (regime, best)
+        })
         .collect();
     m
 }
@@ -1124,28 +1148,63 @@ pub struct Capacity {
     /// `(inputs, the most outputs, its permutations)`, `None` when even 8
     /// outputs change the height.
     pub shapes: Vec<(usize, Option<(usize, usize)>)>,
+    /// The search stopped at one of its limits ([`CAPACITY_MAX_INPUTS`]
+    /// inputs, [`CAPACITY_MAX_OUTPUTS`] outputs) with shapes still fitting:
+    /// more may fit than `shapes` says (the document says so).
+    pub limited: bool,
 }
+
+/// The most inputs the capacity search tries.
+pub const CAPACITY_MAX_INPUTS: usize = 6;
+/// The most outputs the capacity search tries.
+pub const CAPACITY_MAX_OUTPUTS: usize = 64;
 
 fn capacity_of<S: AirSuite>(suite: &'static str) -> Capacity {
     let h = transfer_circuit::<S>().height();
     let perms = |c: &Circuit<S>| c.shape().used_hash_rows / c.trace_map().rows_per_permutation;
     let mut shapes = Vec::new();
-    for inputs in 4..=6 {
+    let mut limited = false;
+    for inputs in 4..=CAPACITY_MAX_INPUTS {
         let mut best = None;
-        for outputs in 8..=64 {
+        for outputs in 8..=CAPACITY_MAX_OUTPUTS {
             let c = transfer_circuit_for::<S>(TransferShape { inputs, outputs });
             if c.height() != h {
                 break;
             }
             best = Some((outputs, perms(&c)));
         }
+        limited |= best.is_some_and(|(o, _)| o == CAPACITY_MAX_OUTPUTS);
         shapes.push((inputs, best));
         if best.is_none() {
             break;
         }
+        limited |= inputs == CAPACITY_MAX_INPUTS;
     }
-    Capacity { suite, shapes }
+    Capacity {
+        suite,
+        shapes,
+        limited,
+    }
 }
+
+/// The generated files, as `(path under the output directory, content)`:
+/// one SVG per statement and suite under `trace-maps/`, then the document
+/// [`DOC_FILE`]. The binary writes them; the staleness check compares them
+/// with the committed ones.
+pub fn files(maps: &[Map], capacity: &[Capacity]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = maps
+        .iter()
+        .map(|m| {
+            let path = format!("trace-maps/{}.svg", file_stem(m.statement, m.suite));
+            (path, svg(m))
+        })
+        .collect();
+    out.push((DOC_FILE.to_string(), markdown(maps, capacity)));
+    out
+}
+
+/// The document's file name under the output directory.
+pub const DOC_FILE: &str = "2026-12-09-trace-maps.md";
 
 /// [`Capacity`] on every suite.
 pub fn capacity() -> Vec<Capacity> {
@@ -1361,6 +1420,19 @@ pub fn markdown(maps: &[Map], capacity: &[Capacity]) -> String {
                     cell(4),
                     cell(5),
                     cell(6)
+                );
+            }
+            let limited: Vec<&str> = capacity
+                .iter()
+                .filter(|c| c.limited)
+                .map(|c| c.suite)
+                .collect();
+            if !limited.is_empty() {
+                let _ = writeln!(
+                    md,
+                    "\n{}: the search stopped at its limit ({CAPACITY_MAX_INPUTS} inputs, \
+                     {CAPACITY_MAX_OUTPUTS} outputs) with shapes still fitting; more may fit.",
+                    limited.join(", ")
                 );
             }
             md.push('\n');

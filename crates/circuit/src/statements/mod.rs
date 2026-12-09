@@ -49,17 +49,18 @@ pub type Instance<F, O> = (Vec<F>, O);
 /// - `balance`: ZKTransfer's C5 column equations and carries.
 /// - `PoW`: PoQ's Q5 (the PoW ticket, the difficulty and the comparison).
 pub const COMPONENTS: [&str; 8] = [
-    "Merkle paths",
-    "note commitments",
-    "keys and nullifiers",
-    "bits, flags and ranges",
-    "lottery and ticket",
-    "nonces",
-    "balance",
-    "PoW",
+    component::MERKLE,
+    component::COMMITMENTS,
+    component::KEYS,
+    component::RANGES,
+    component::LOTTERY,
+    component::NONCES,
+    component::BALANCE,
+    component::POW,
 ];
 
-/// Component labels of the statement circuits (`COMPONENTS`).
+/// Component labels of the statement circuits: the one spelling of each,
+/// [`COMPONENTS`] lists them.
 pub(crate) mod component {
     pub(crate) const MERKLE: &str = "Merkle paths";
     pub(crate) const COMMITMENTS: &str = "note commitments";

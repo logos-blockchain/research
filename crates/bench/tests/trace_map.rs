@@ -8,11 +8,14 @@
 //!   model.
 //! - ZKTransfer on kb-rpo has a feasible smallest proof in every regime at
 //!   the regimes' winning FRI shapes.
+//! - Staleness: the committed document and images in `docs/benchmarks` are
+//!   the generator's output, byte for byte (`trace_map --check` does the
+//!   same from the command line).
 
 use pq_bench::Statement;
 use pq_bench::trace_map::{
-    BYTE_PARTS, REGIME_SHAPES, STATEMENTS, SUITES, byte_parts, components, map, smallest_bytes,
-    svg, trace_only,
+    BYTE_PARTS, REGIME_SHAPES, STATEMENTS, SUITES, all_maps, byte_parts, capacity, components,
+    files, map, smallest_bytes, svg, trace_only,
 };
 use pq_circuit::Part;
 
@@ -79,9 +82,11 @@ fn byte_strip_is_the_model() {
 
 #[test]
 fn byte_parts_sum_to_the_total() {
+    let instance = pq_bench::trace_map::suite_instance(Statement::Pol, "gl-rpo");
     let b = smallest_bytes(
         Statement::Pol,
         "gl-rpo",
+        &instance,
         REGIME_SHAPES[1].0,
         REGIME_SHAPES[1].1,
     )
@@ -110,4 +115,21 @@ fn byte_parts_sum_to_the_total() {
     let parts: f64 = byte_parts(&s).iter().sum();
     assert!((parts - s.total()).abs() < 1e-6);
     assert!((b.total() - s.total()).abs() < 1e-6);
+}
+
+/// The committed trace maps are current: every file the generator writes
+/// equals the committed one (a circuit, label or calculator change that
+/// moves a figure fails here until the maps are regenerated).
+#[test]
+fn committed_maps_are_current() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/benchmarks");
+    let generated = files(&all_maps(), &capacity());
+    assert_eq!(generated.len(), STATEMENTS.len() * SUITES.len() + 1);
+    for (path, content) in generated {
+        let committed = std::fs::read_to_string(dir.join(&path)).unwrap_or_default();
+        assert!(
+            committed == content,
+            "{path} is stale: regenerate with `cargo run --release -p pq-bench --bin trace_map`"
+        );
+    }
 }

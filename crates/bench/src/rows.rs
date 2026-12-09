@@ -66,13 +66,18 @@ fn circuit_instance<S: AirSuite>(kind: CircuitKind) -> Instance {
 
 /// The zero-knowledge instance of `statement`'s circuit in `suite_ext`'s
 /// suite (the circuit built once for it).
+///
+/// # Panics
+///
+/// For a suite other than the four (a new `SuiteExt` must be added here).
 pub fn instance_of(suite_ext: SuiteExt, statement: Statement) -> Instance {
     let kind = statement.circuit();
     match suite_ext.suite() {
         "gl-p2" => circuit_instance::<GlP2>(kind),
         "gl-rpo" => circuit_instance::<GlRpo>(kind),
         "kb-p2" => circuit_instance::<KbP2>(kind),
-        _ => circuit_instance::<KbRpo>(kind),
+        "kb-rpo" => circuit_instance::<KbRpo>(kind),
+        suite => panic!("unknown suite {suite}"),
     }
 }
 

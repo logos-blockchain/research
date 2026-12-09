@@ -488,6 +488,18 @@ pub const PROVE_TIME_FLAG: f64 = 4.0;
 /// The extended sweep's rows, with their pool prove time against the main
 /// matrix's smallest row of the same statement and regime (flagged beyond
 /// [`PROVE_TIME_FLAG`]×).
+/// The cell "pool vs main winner": the ratio, flagged above
+/// [`PROVE_TIME_FLAG`]; with no main-matrix winner for the row's statement
+/// and regime (no ratio), a flagged dash, never `NaN×`.
+fn prove_ratio(ratio: Option<f64>) -> String {
+    match ratio {
+        None => "**— (no main winner)**".into(),
+        Some(r) if !r.is_finite() => "**— (no prove time)**".into(),
+        Some(r) if r > PROVE_TIME_FLAG => format!("**{r:.1}× (over {PROVE_TIME_FLAG:.0}×)**"),
+        Some(r) => format!("{r:.1}×"),
+    }
+}
+
 fn extended_table(rows: &[&Record], main: &[&Record]) -> String {
     let mut sorted: Vec<&Record> = rows.to_vec();
     sorted.sort_by(|a, b| {
@@ -511,9 +523,7 @@ fn extended_table(rows: &[&Record], main: &[&Record]) -> String {
             let winner = smallest(main.iter().copied().filter(|m| {
                 m.get("regime") == r.get("regime") && m.get("statement") == r.get("statement")
             }));
-            let ratio = winner.map_or(f64::NAN, |w| {
-                num(r, "prove_ms_pool") / num(w, "prove_ms_pool")
-            });
+            let ratio = winner.map(|w| num(r, "prove_ms_pool") / num(w, "prove_ms_pool"));
             vec![
                 r.get("statement"),
                 r.get("suite"),
@@ -530,11 +540,7 @@ fn extended_table(rows: &[&Record], main: &[&Record]) -> String {
                 err(r),
                 bytes(r, "prove_ms_1t"),
                 bytes(r, "prove_ms_pool"),
-                if ratio > PROVE_TIME_FLAG {
-                    format!("**{ratio:.1}× (over {PROVE_TIME_FLAG:.0}×)**")
-                } else {
-                    format!("{ratio:.1}×")
-                },
+                prove_ratio(ratio),
                 cell(r, "verify_ms_pool"),
                 format!("{} / {}", cell(r, "rss_1t_mib"), cell(r, "rss_pool_mib")),
                 match r.get("status").as_str() {
@@ -591,9 +597,12 @@ pub fn extended_scan(instances: &crate::Instances, cells: &[crate::rows::FriCell
         );
         let instance = instances.get(cell.base.suite_ext, Statement::Pol);
         let mut lines = Vec::new();
+        // Per blowup, the change of the best bytes from final 128 to 256.
+        let mut last_step: Vec<(usize, f64)> = Vec::new();
         for log_blowup in 3..=8 {
             let mut l = vec![(1usize << log_blowup).to_string()];
-            for log_final in finals {
+            let mut by_final = [None; 4];
+            for (slot, log_final) in finals.into_iter().enumerate() {
                 let evaluated: Vec<crate::Row> = EXTENDED_LOG_ARITIES
                     .iter()
                     .map(|&log_arity| {
@@ -613,6 +622,7 @@ pub fn extended_scan(instances: &crate::Instances, cells: &[crate::rows::FriCell
                     .iter()
                     .filter(|r| r.status == Status::Feasible)
                     .min_by(|a, b| a.model_bytes().total_cmp(&b.model_bytes()));
+                by_final[slot] = best.map(|r| r.model_bytes());
                 let why = evaluated[0].status.reason().replace(',', ";");
                 l.push(best.map_or(format!("— ({why})"), |r| {
                     format!(
@@ -624,10 +634,37 @@ pub fn extended_scan(instances: &crate::Instances, cells: &[crate::rows::FriCell
                 }));
             }
             lines.push(l);
+            if let [.., Some(b128), Some(b256)] = by_final {
+                last_step.push((1 << log_blowup, 100.0 * (b256 - b128) / b128));
+            }
         }
         s += &table(&["blowup \\ final", "32", "64", "128", "256"], &lines);
+        s += &final_256_line(&last_step);
     }
     s
+}
+
+/// The generated summary under an extended-scan table: the change of the
+/// expected bytes from final polynomial 128 to 256 at each blowup where
+/// both are feasible, and its largest increase.
+fn final_256_line(steps: &[(usize, f64)]) -> String {
+    if steps.is_empty() {
+        return String::new();
+    }
+    let cells: Vec<String> = steps
+        .iter()
+        .map(|(blowup, pct)| format!("{blowup}: {pct:+.2} %"))
+        .collect();
+    let worst = steps.iter().map(|s| s.1).fold(f64::NEG_INFINITY, f64::max);
+    let verdict = if worst > 0.0 {
+        format!("largest increase {worst:+.2} %")
+    } else {
+        "256 smaller at every blowup".to_string()
+    };
+    format!(
+        "\nFinal 256 against 128, per blowup: {}; {verdict}.\n",
+        cells.join(", ")
+    )
 }
 
 /// The model's error over the measured rows of `records` (each
@@ -1075,4 +1112,28 @@ pub fn air_optimization(before: &[Record], after: &[Record]) -> String {
         ],
         &rows,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No main winner: a flagged dash, never `NaN×`.
+    #[test]
+    fn prove_ratio_without_winner_is_flagged() {
+        assert_eq!(prove_ratio(None), "**— (no main winner)**");
+        assert_eq!(prove_ratio(Some(f64::NAN)), "**— (no prove time)**");
+        assert_eq!(prove_ratio(Some(1.5)), "1.5×");
+        assert_eq!(prove_ratio(Some(6.04)), "**6.0× (over 4×)**");
+        assert!(!prove_ratio(Some(f64::NAN)).contains("NaN"));
+    }
+
+    #[test]
+    fn final_256_line_names_the_largest_increase() {
+        let line = final_256_line(&[(8, 0.54), (256, 2.03)]);
+        assert!(line.contains("8: +0.54 %, 256: +2.03 %; largest increase +2.03 %"));
+        let line = final_256_line(&[(8, -0.8), (16, -0.6)]);
+        assert!(line.contains("256 smaller at every blowup"));
+        assert_eq!(final_256_line(&[]), "");
+    }
 }

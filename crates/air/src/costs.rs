@@ -14,6 +14,7 @@
 
 use std::time::Instant;
 
+use p3_air::BaseAir;
 use p3_air::symbolic::{AirLayout, get_max_constraint_degree};
 use p3_field::{Field, PackedValue, PrimeCharacteristicRing, PrimeField64};
 use p3_goldilocks::Goldilocks;
@@ -111,7 +112,8 @@ pub struct Shape {
     pub width: usize,
     /// The digest length `D` (also the proof hash's capacity).
     pub digest: usize,
-    /// Main trace columns.
+    /// Main trace columns of the standalone AIR measured here (on kb-rpo
+    /// the state and the input block, `PermutationAir::standalone_input_width`).
     pub main_columns: usize,
     /// Preprocessed columns (none: the round constants and selectors are
     /// periodic).
@@ -201,7 +203,9 @@ fn shape<S: AirSuite>(field: &'static str) -> Shape {
         field,
         width: S::WIDTH,
         digest: S::DIGEST_LEN,
-        main_columns: PermutationAir::<S>::main_width(),
+        // The measured standalone AIR's width: the permutation's columns
+        // and, folded (kb-rpo), its input block.
+        main_columns: BaseAir::<S::F>::width(&air),
         preprocessed_columns: PermutationAir::<S>::prep_width(),
         periodic_columns: PermutationAir::<S>::periodic_width(),
         rows_per_permutation: PermutationAir::<S>::rows_per_permutation(),
