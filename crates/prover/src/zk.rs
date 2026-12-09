@@ -39,7 +39,7 @@ use p3_fri::{FriParameters, HidingFriPcs};
 use p3_merkle_tree::MerkleTreeHidingMmcs;
 use p3_uni_stark::StarkConfig;
 use pq_air::AirSuite;
-use pq_air::config::{LOG_BLOWUP, NUM_QUERIES, QUERY_POW_BITS};
+use pq_air::config::{LOG_BLOWUP, NUM_QUERIES, QUERY_POW_BITS, permitted_extension};
 use pq_circuit::{Circuit, CircuitConfig, Proof, ProveError, VerifyError};
 use pq_primitives::{Digest, Suite};
 use rand::SeedableRng;
@@ -224,16 +224,68 @@ where
     ///
     /// # Panics
     ///
-    /// If `W`, `D` are not the suite's width and digest length or `SALT`
-    /// not its salt length (at compile time), if `params` has fewer random
-    /// codewords than the extension degree, or a parameter not below `p`
-    /// (the binding encodes each as one element).
+    /// At compile time, if `W`, `D` are not the suite's width and digest
+    /// length, `SALT` not its salt length, or `EF` not a permitted extension
+    /// ([`pq_air::config::permitted_extension`]: GL³ or GL⁵ on Goldilocks,
+    /// KB⁵ or KB⁸ on KoalaBear; never GL² or KB⁴). When called, if `params`
+    /// has fewer random codewords than the extension degree, or a parameter
+    /// not below `p` (the binding encodes each as one element).
+    ///
+    /// GL³, GL⁵, KB⁵ and KB⁸ build:
+    ///
+    /// ```
+    /// use p3_field::extension::{
+    ///     BinomialExtensionField, CubicTrinomialExtensionField, QuinticTrinomialExtensionField,
+    /// };
+    /// use p3_goldilocks::Goldilocks;
+    /// use p3_koala_bear::KoalaBear;
+    /// use pq_primitives::{GlP2, KbP2};
+    /// use pq_prover::{GlZkConfig, KbZkConfig, StatementId, ZkParams};
+    ///
+    /// let id = StatementId::POL;
+    /// GlZkConfig::<GlP2, CubicTrinomialExtensionField<Goldilocks>>::new(id, ZkParams::baseline(3));
+    /// GlZkConfig::<GlP2, BinomialExtensionField<Goldilocks, 5>>::new(id, ZkParams::baseline(5));
+    /// KbZkConfig::<KbP2, QuinticTrinomialExtensionField<KoalaBear>>::new(id, ZkParams::baseline(5));
+    /// KbZkConfig::<KbP2, BinomialExtensionField<KoalaBear, 8>>::new(id, ZkParams::baseline(8));
+    /// ```
+    ///
+    /// GL² does not compile:
+    ///
+    /// ```compile_fail
+    /// use p3_field::extension::BinomialExtensionField;
+    /// use p3_goldilocks::Goldilocks;
+    /// use pq_primitives::GlP2;
+    /// use pq_prover::{GlZkConfig, StatementId, ZkParams};
+    ///
+    /// GlZkConfig::<GlP2, BinomialExtensionField<Goldilocks, 2>>::new(
+    ///     StatementId::POL,
+    ///     ZkParams::baseline(2),
+    /// );
+    /// ```
+    ///
+    /// Nor does KB⁴:
+    ///
+    /// ```compile_fail
+    /// use p3_field::extension::BinomialExtensionField;
+    /// use p3_koala_bear::KoalaBear;
+    /// use pq_primitives::KbP2;
+    /// use pq_prover::{KbZkConfig, StatementId, ZkParams};
+    ///
+    /// KbZkConfig::<KbP2, BinomialExtensionField<KoalaBear, 4>>::new(
+    ///     StatementId::POL,
+    ///     ZkParams::baseline(4),
+    /// );
+    /// ```
     pub fn new(statement: StatementId, params: ZkParams) -> Self {
         const {
             check_shape::<S, W, D>();
             assert!(
                 SALT == salt_elems::<S>(),
                 "SALT must be the suite's salt length"
+            );
+            assert!(
+                permitted_extension(S::F::ORDER_U64, EF::DIMENSION),
+                "the challenge extension must be GL³, GL⁵, KB⁵ or KB⁸ (never GL² or KB⁴)"
             );
         };
         assert!(
@@ -596,4 +648,27 @@ mod tests {
         9,
         5
     );
+
+    /// GL³, GL⁵, KB⁵ and KB⁸ only: GL², KB⁴, any other degree and any other
+    /// field are refused (`ZkConfig::new` asserts it at compile time; its
+    /// documentation has the `compile_fail` cases).
+    #[test]
+    fn permitted_extensions_only() {
+        let gl = <Goldilocks as PrimeField64>::ORDER_U64;
+        let kb = <KoalaBear as PrimeField64>::ORDER_U64;
+        for degree in 1..=10 {
+            assert_eq!(
+                permitted_extension(gl, degree),
+                matches!(degree, 3 | 5),
+                "GL {degree}"
+            );
+            assert_eq!(
+                permitted_extension(kb, degree),
+                matches!(degree, 5 | 8),
+                "KB {degree}"
+            );
+            // BabyBear, 2^31 − 2^27 + 1.
+            assert!(!permitted_extension(0x7800_0001, degree));
+        }
+    }
 }

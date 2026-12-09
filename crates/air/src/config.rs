@@ -16,11 +16,15 @@
 //!   (`PaddingFreeSponge`: rate lanes first, digest `state[0..D]`), truncated
 //!   compression (`TruncatedPermutation`: `P(l ‖ r ‖ 0)[0..D]`) and duplex
 //!   challenger; the spec §1.5 separation (reserved tags, lane `W − 1 = 1`,
-//!   lane `2D = 1`) is not applied yet (plan 2c).
+//!   lane `2D = 1`) is not applied: this is the non-ZK baseline, and prover
+//!   A (`pq-prover`) applies it.
+//! - [`permitted_extension`]: the challenge extensions any configuration of
+//!   this repository may take (GL³, GL⁵, KB⁵, KB⁸), checked at compile time
+//!   where a configuration is built.
 //!
 //! **Preliminary, for tests and measurements only.** The proofs are not
 //! zero-knowledge (`TwoAdicFriPcs`, no hiding), and no security level is
-//! claimed: the parameters are sized in plan 2c.
+//! claimed here: prover A's parameters are sized by `pq-security`.
 
 use std::any::Any;
 use std::marker::PhantomData;
@@ -29,7 +33,7 @@ use p3_challenger::DuplexChallenger;
 use p3_commit::{ExtensionMmcs, Mmcs};
 use p3_dft::Radix2DitParallel;
 use p3_field::extension::{CubicTrinomialExtensionField, QuinticTrinomialExtensionField};
-use p3_field::{Field, PackedValue};
+use p3_field::{BasedVectorSpace, Field, PackedValue, PrimeField64};
 use p3_fri::{FriParameters, TwoAdicFriPcs};
 use p3_goldilocks::Goldilocks;
 use p3_koala_bear::KoalaBear;
@@ -51,6 +55,21 @@ pub const LOG_BLOWUP: usize = 3;
 pub const NUM_QUERIES: usize = 38;
 /// Grinding bits before the FRI queries are sampled.
 pub const QUERY_POW_BITS: usize = 16;
+
+/// Whether an extension of degree `degree` over the prime field of order
+/// `order` is a permitted challenge field (review S1 and §4.7): GL³ or GL⁵
+/// over Goldilocks, KB⁵ or KB⁸ over KoalaBear. Never GL² or KB⁴, which
+/// cannot reach 128 bits, nor any other degree or field. `const`: the
+/// configurations assert it at compile time.
+pub const fn permitted_extension(order: u64, degree: usize) -> bool {
+    if order == <Goldilocks as PrimeField64>::ORDER_U64 {
+        degree == 3 || degree == 5
+    } else if order == <KoalaBear as PrimeField64>::ORDER_U64 {
+        degree == 5 || degree == 8
+    } else {
+        false
+    }
+}
 
 /// Goldilocks challenge field: the cubic extension.
 pub type GlChallenge = CubicTrinomialExtensionField<Goldilocks>;
@@ -166,8 +185,14 @@ fn suite_hash_config<S: Suite, EF, const W: usize, const RATE: usize, const D: u
 where
     Radix2DitParallel<S::F>: Default,
     SuiteMmcs<S, W, RATE, D>: Mmcs<S::F> + Clone,
-    EF: Clone,
+    EF: BasedVectorSpace<S::F> + Clone,
 {
+    const {
+        assert!(
+            permitted_extension(S::F::ORDER_U64, EF::DIMENSION),
+            "the challenge extension must be GL³, GL⁵, KB⁵ or KB⁸"
+        );
+    };
     assert_eq!(W, S::WIDTH, "{}: proof hash width", S::NAME);
     assert_eq!(D, S::DIGEST_LEN, "{}: proof hash digest", S::NAME);
     assert_eq!(W - RATE, D, "{}: proof hash capacity", S::NAME);
