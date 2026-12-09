@@ -39,7 +39,11 @@
 //!    `(pout_id_q, Σ_e pout_sel_{q,e} · h_e)` with count `pout_cnt_q` (one,
 //!    two on kb-rpo). The selectors
 //!    are periodic, the ids and counts preprocessed. Their values have
-//!    degree 2: each sits alone in its fraction column (`1 + 2`).
+//!    degree 2: each sits alone in its fraction column (`1 + 2`). On kb-rpo
+//!    (more than three ports: `layout::degree_one_ports`) each port reads a
+//!    main column `v` of its own instead, `sel_l·(v − cell_l) = 0` for every
+//!    cell it may read and `(1 − Σ_l sel_l)·v = 0` (degree 2): the tuples
+//!    have degree 1, three per fraction column in zero knowledge.
 //! 4. bus `"byte"`: `(w0)` with count `q_rng`; `(table)` with count `−mult`,
 //!    `table` the last periodic column.
 //!
@@ -480,33 +484,51 @@ impl<S: AirSuite> StatementAir<S> {
             builder.assert_zero(right * (a_next[d + e].into() - h[e].into()));
         }
 
-        // The input ports: lane l of a, or the bit (periodic selectors).
-        for (pin, &weight) in cols.pins.iter().zip(&hash.pin_weight) {
-            let value = a
-                .iter()
-                .chain([&local[cols.bit]])
-                .zip(pin.sel.clone())
-                .fold(AB::Expr::ZERO, |acc, (&cell, sel)| {
-                    acc + per(sel) * cell.into()
-                });
-            builder.push_interaction(
-                WIRE_BUS,
-                [pre(pin.id), value],
-                Count::bounded(pre(pin.cnt), weight),
+        // The ports, each a tuple `(id, value)`: input port `p` reads lane l
+        // of a or the bit, output port `q` a digest element, by periodic
+        // selectors. Where the ports have value columns, `v` holds the
+        // selected cell (degree 2) and the tuple reads `v` (degree 1).
+        let cells: Vec<AB::Expr> = a
+            .iter()
+            .chain([&local[cols.bit]])
+            .map(|&c| c.into())
+            .collect();
+        let digest: Vec<AB::Expr> = h.iter().map(|&c| c.into()).collect();
+        let ports = cols
+            .pins
+            .iter()
+            .zip(&hash.pin_weight)
+            .map(|(port, &weight)| (port, weight, &cells))
+            .chain(
+                cols.pouts
+                    .iter()
+                    .zip(&hash.pout_weight)
+                    .map(|(port, &weight)| (port, weight, &digest)),
             );
-        }
-        // The output ports: a digest element each (periodic selectors).
-        for (pout, &weight) in cols.pouts.iter().zip(&hash.pout_weight) {
-            let value = h
-                .iter()
-                .zip(pout.sel.clone())
-                .fold(AB::Expr::ZERO, |acc, (&cell, sel)| {
-                    acc + per(sel) * cell.into()
-                });
+        let mut values = cols.port_values.clone();
+        for (port, weight, read) in ports {
+            let sels: Vec<AB::Expr> = port.sel.clone().map(per).collect();
+            let value = match values.next() {
+                None => read
+                    .iter()
+                    .zip(&sels)
+                    .fold(AB::Expr::ZERO, |acc, (cell, sel)| {
+                        acc + sel.clone() * cell.clone()
+                    }),
+                Some(v) => {
+                    let v: AB::Expr = local[v].into();
+                    for (cell, sel) in read.iter().zip(&sels) {
+                        builder.when(sel.clone()).assert_eq(v.clone(), cell.clone());
+                    }
+                    let none = AB::Expr::ONE - sels.iter().cloned().sum::<AB::Expr>();
+                    builder.when(none).assert_zero(v.clone());
+                    v
+                }
+            };
             builder.push_interaction(
                 WIRE_BUS,
-                [pre(pout.id), value],
-                Count::bounded(pre(pout.cnt), weight),
+                [pre(port.id), value],
+                Count::bounded(pre(port.cnt), weight),
             );
         }
     }

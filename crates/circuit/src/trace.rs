@@ -224,8 +224,53 @@ impl<S: AirSuite> Circuit<S> {
             }
         }
         let mut trace = Trace { main };
+        self.fill_port_values(&mut trace);
         self.fill_byte_multiplicities(&mut trace);
         Ok(trace)
+    }
+
+    /// The port value columns of `trace`, where the hash part has them
+    /// (`layout::degree_one_ports`): each port's selected cell on its row,
+    /// zero where it reads none, read from the trace's own cells.
+    fn fill_port_values(&self, trace: &mut Trace<S::F>) {
+        let Some(cols) = self.air.hash_cols() else {
+            return;
+        };
+        if cols.port_values.is_empty() {
+            return;
+        }
+        let periodic = BaseAir::<S::F>::periodic_columns(&self.air);
+        let width = trace.main.width;
+        let a = cols.main.start + HashAir::<S>::absorbed_columns().start;
+        let h = cols.main.start + HashAir::<S>::digest_columns().start;
+        let cell_of_pin = |l: usize| if l < S::WIDTH { a + l } else { cols.bit };
+        for r in 0..trace.main.height() {
+            let row = &mut trace.main.values[r * width..(r + 1) * width];
+            let ports = cols
+                .pins
+                .iter()
+                .map(|p| (p, true))
+                .chain(cols.pouts.iter().map(|p| (p, false)));
+            for ((port, input), v) in ports.zip(cols.port_values.clone()) {
+                let mut value = S::F::ZERO;
+                for (k, sel) in port.sel.clone().enumerate() {
+                    let column = &periodic[sel];
+                    if !column[r % column.len()].is_zero() {
+                        let cell = if input { cell_of_pin(k) } else { h + k };
+                        value = row[cell];
+                    }
+                }
+                row[v] = value;
+            }
+        }
+    }
+
+    /// Recomputes the port value columns of a tampered `trace` from its
+    /// cells, as a cheating prover would (negative tests only).
+    #[cfg(feature = "test-config")]
+    #[doc(hidden)]
+    pub fn recompute_port_values(&self, trace: &mut Trace<S::F>) {
+        self.fill_port_values(trace);
     }
 
     /// The byte multiplicities of `trace`: the count of each table entry

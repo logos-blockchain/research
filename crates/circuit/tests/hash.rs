@@ -431,6 +431,8 @@ fn bit_hold_attack_rejected<S: AirSuite>() {
         // row 0 of port 3), Link and the port read one cell and the flip
         // unbalances the bus.
         trace.set(start, bit, S::F::from_bool(!b));
+        // As a cheating prover: the ports' value columns (kb-rpo) follow.
+        p.circuit.recompute_port_values(&mut trace);
         let port_on_row_0 = S::WIDTH.is_multiple_of(PermutationAir::<S>::rows_per_permutation());
         let expected = if port_on_row_0 {
             Err(CheckError::Bus)
@@ -801,27 +803,32 @@ fn degree_and_aux<S: AirSuite>() {
     assert_eq!(t.circuit.max_constraint_degree(), degree);
     let shape = t.circuit.shape();
     let ports = input_ports::<S>() + HashAir::<S>::digest_ports();
+    // kb-rpo's ports read value columns of their own (degree 1).
+    let degree_one = shape.main > 5 + HashAir::<S>::main_width() + 1;
     // Without zero knowledge (packing budget 3, RPO 5): the accumulator,
     // two gate columns, one per port, the byte column; RPO packs the four
-    // gate tuples with the row-0 tuples and its ports two by two.
-    let plain = if rpo {
-        3 + ports.div_ceil(2)
-    } else {
-        4 + ports
+    // gate tuples with the row-0 tuples and its ports two by two (degree 1:
+    // four by four).
+    let plain = match (rpo, degree_one) {
+        (_, true) => 3 + ports.div_ceil(4),
+        (true, false) => 3 + ports.div_ceil(2),
+        (false, false) => 4 + ports,
     };
     assert_eq!(shape.aux_ext_cols, plain, "{shape:?}");
     // In zero knowledge (budget 4): three gate tuples with the row-0 tuples,
-    // the fourth with the first input port, every other port alone, the byte
-    // column.
-    assert_eq!(
-        t.circuit.constraint_shape(true).lookups,
-        2 + ports,
-        "{shape:?}"
-    );
+    // the fourth with the first input port, every other port alone (degree
+    // 1: three tuples per column), the byte column.
+    let zk = if degree_one {
+        2 + (1 + ports).div_ceil(3)
+    } else {
+        2 + ports
+    };
+    assert_eq!(t.circuit.constraint_shape(true).lookups, zk, "{shape:?}");
+    let values = if degree_one { ports } else { 0 };
     assert_eq!(
         shape.main,
-        5 + HashAir::<S>::main_width() + 1,
-        "gate, byte, hash, bit"
+        5 + HashAir::<S>::main_width() + 1 + values,
+        "gate, byte, hash, bit, port values"
     );
 }
 

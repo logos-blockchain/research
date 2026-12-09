@@ -886,6 +886,8 @@ fn latest_path_trace<S: AirSuite>(
             trace.set(row, bit_col, S::F::from_bool(bit));
         }
     }
+    // The ports' value columns (kb-rpo) read the new bits.
+    t.circuit.recompute_port_values(&mut trace);
     (trace, acc)
 }
 

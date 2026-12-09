@@ -19,7 +19,7 @@
 //! | gate | `w0..w3` | `q_m, q_0..q_3, q_c`, `id_0..id_3`, `cnt_0..cnt_3` | |
 //! | byte | `mult` | `q_rng` | `table` (`0..256`, period 256) |
 //! | (all) | | `first` | |
-//! | hash | `HashAir` main (state, S-box cells, absorbed `a`, digest `h`), `bit` | `HashAir` preprocessed (Jive and block selectors, IV, mode selectors), per input port `pin_id`, `pin_cnt`, per output port `pout_id`, `pout_cnt`, then `link` | `HashAir` periodic (round constants and selectors, `Hold`, output row), per input port `pin_sel_0..pin_sel_W`, per output port `pout_sel_0..pout_sel_{D−1}` |
+//! | hash | `HashAir` main (state, S-box cells, absorbed `a`, digest `h`), `bit`, kb-rpo's port values (one per port) | `HashAir` preprocessed (Jive and block selectors, IV, mode selectors), per input port `pin_id`, `pin_cnt`, per output port `pout_id`, `pout_cnt`, then `link` | `HashAir` periodic (round constants and selectors, `Hold`, output row), per input port `pin_sel_0..pin_sel_W`, per output port `pout_sel_0..pout_sel_{D−1}` |
 //!
 //! The hash part's periodic columns have one period per permutation
 //! (`PermutationAir::rows_per_permutation()`, a power of two dividing the
@@ -178,6 +178,10 @@ pub(crate) struct HashCols {
     pub(crate) main: Range<usize>,
     /// Main: the Merkle path bit, held across a Jive permutation.
     pub(crate) bit: usize,
+    /// Main: the value each port reads, input ports then output ports,
+    /// where the ports' values have degree 1 ([`degree_one_ports`]); empty
+    /// otherwise.
+    pub(crate) port_values: Range<usize>,
     /// Preprocessed: the `HashAir` columns.
     pub(crate) prep: Range<usize>,
     /// Periodic: the `HashAir` columns.
@@ -247,6 +251,12 @@ impl HashCols {
         let after = after + 2 * outs;
         let link = after;
         let jive = prep.start + HashAir::<S>::jive_column();
+        let n_ports = if degree_one_ports::<S>() {
+            ports + outs
+        } else {
+            0
+        };
+        let port_values = bit + 1..bit + 1 + n_ports;
         Self {
             main,
             bit,
@@ -257,7 +267,8 @@ impl HashCols {
             link,
             jive,
             blocks: blocks.to_vec(),
-            main_width: bit + 1,
+            port_values: port_values.clone(),
+            main_width: port_values.end,
             prep_width: link + 1,
             periodic_width: pin_end + outs * d,
         }
@@ -287,6 +298,16 @@ impl HashCols {
         debug_assert_eq!(columns.len(), self.periodic_width);
         columns
     }
+}
+
+/// Whether each port reads its value from a main column of its own (degree
+/// 1, three tuples per LogUp fraction column) instead of the selector sum
+/// (degree 2, a column each): where a row has more than three ports
+/// (kb-rpo: four input, two output). The column `v` of a port is fixed by
+/// `sel_l·(v − cell_l) = 0` for every cell `l` it may read and
+/// `(1 − Σ_l sel_l)·v = 0` (degree 2).
+pub(crate) fn degree_one_ports<S: AirSuite>() -> bool {
+    pin_ports::<S>() + HashAir::<S>::digest_ports() > 3
 }
 
 /// The input ports per row: the `W` lanes and the bit take `W + 1` slots,
