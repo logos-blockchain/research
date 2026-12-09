@@ -332,13 +332,16 @@ pub fn transfer_circuit_wires<S: AirSuite>() -> TransferCircuit<S> {
     transfer_circuit_wires_for::<S>(TransferShape::DEFAULT)
 }
 
-/// The ZKTransfer circuit of `S` with `shape`'s slot counts.
+/// The ZKTransfer circuit of `S` with `shape`'s slot counts. Panics as
+/// [`transfer_circuit_wires_for`].
 pub fn transfer_circuit_for<S: AirSuite>(shape: TransferShape) -> Circuit<S> {
     transfer_circuit_wires_for::<S>(shape).circuit
 }
 
 /// The ZKTransfer circuit of `S` with `shape`'s slot counts, with its wires.
-/// Panics for no input or output slot.
+/// Panics for no input or output slot, or for so many slots that a C5
+/// column could wrap (`(3(I + O) + 3)·2^b ≥ p`: more than 10 836 slots on
+/// KoalaBear).
 pub fn transfer_circuit_wires_for<S: AirSuite>(shape: TransferShape) -> TransferCircuit<S> {
     assert!(
         shape.inputs > 0 && shape.outputs > 0,
@@ -644,7 +647,9 @@ impl<S: AirSuite, SC: CircuitConfig<S>> PreparedTransfer<S, SC> {
     }
 
     /// The circuit with `shape`'s slot counts ([`transfer_circuit_for`])
-    /// under `config`. Panics for a shape without input or output slots.
+    /// under `config`. Panics for a shape without input or output slots, or
+    /// with so many slots whose C5 column could wrap (`(3(I + O) + 3)·2^b ≥ p`: more than
+    /// 10 836 slots on KoalaBear).
     pub fn new_for(shape: TransferShape, config: SC) -> Result<Self, ProveError> {
         let prepared = Prepared::new(transfer_circuit_for::<S>(shape), config)?;
         Ok(Self { prepared, shape })
@@ -708,7 +713,8 @@ pub fn prove_transfer<S: AirSuite, SC: CircuitConfig<S>>(
 
 /// [`prove_transfer`] with the circuit of `shape` (the caller's parameter,
 /// never read from the instance). Panics for a shape without input or
-/// output slots.
+/// output slots, or with so many slots whose C5 column could wrap (`(3(I + O) + 3)·2^b ≥ p`: more than
+/// 10 836 slots on KoalaBear).
 pub fn prove_transfer_for<S: AirSuite, SC: CircuitConfig<S>>(
     shape: TransferShape,
     config: &SC,
@@ -743,7 +749,8 @@ pub fn verify_transfer<S: AirSuite, SC: CircuitConfig<S>>(
 /// [`verify_transfer`] against the circuit of `shape` (the verifier's
 /// parameter, never read from the instance): `public` and `outputs` of
 /// other slot counts are an `Err`. Panics for a shape without input or
-/// output slots.
+/// output slots, or with so many slots whose C5 column could wrap (`(3(I + O) + 3)·2^b ≥ p`: more than
+/// 10 836 slots on KoalaBear).
 pub fn verify_transfer_for<S: AirSuite, SC: CircuitConfig<S>>(
     shape: TransferShape,
     config: &SC,

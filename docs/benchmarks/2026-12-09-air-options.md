@@ -128,7 +128,7 @@ These save 9 preprocessed columns on gl-rpo and 20 on kb-rpo for PoL; ZKTransfer
 (ZKTransfer / PoL.)
 
 - **Prover time.** Negligible. The verifier key's commitment is narrower and a few preprocessed values are no longer opened.
-- **Soundness and zero knowledge.** No change. The selectors stay preprocessed, fixed by the verifier key as the mask is today, and spec §2.6 O4 (a)–(d) holds through the same constraint 3, `(1 − m_i)·a_i = 0`. The pattern lengths become constraint constants and go into the circuit digest (spec §2.6 O6 item 5). By the calculator, every figure is unchanged but the bytes. Preprocessed salts are public and carry no zero-knowledge term.
+- **Soundness and zero knowledge.** No change. The selectors stay preprocessed, fixed by the verifier key as the mask is today, and spec §2.6 O4 (a)–(d) holds through the same constraint 3, `(1 − m_i)·a_i = 0`. The pattern lengths become constraint constants and go into the circuit digest (spec §2.6 O6, item 6 of the circuit digest serialization). By the calculator, every figure is unchanged but the bytes. Preprocessed salts are public and carry no zero-knowledge term.
 - **Implementation.** `pq-air` `hash.rs`: the mask, `Hold`, `JiveDigest` and the accessors the negative tests use. `pq-circuit` `layout.rs` and `air.rs`: the periodic byte table and the digest's item 5. It applies to all four suites, so the `circuit_digest` goldens of every statement and suite and the non-zero-knowledge `proof_bytes.rs` pins are bumped. The O4 negative tests stay.
 - **Dependencies.** Independent, and it adds to A unchanged. A adds 6 preprocessed port columns on kb-rpo, and D removes more than that.
 

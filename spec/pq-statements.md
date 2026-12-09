@@ -325,8 +325,8 @@ the instance has lookups. At `g = 0` Plonky3's verifiers already reject a nonzer
 witness themselves: the FRI verifier the batch, commit and query witnesses, before any
 transcript operation, and then skips those steps (`fri/src/verifier.rs:418-448`;
 `fri/src/pcs_transcript.rs:463`, `fri/src/transcript.rs:528, 560`); the batch verifier
-the out-of-domain and lookup witnesses (`batch-stark/src/transcript.rs:873-879,
-952-958`), which it then passes to `check_witness` at `g = 0`
+the out-of-domain and lookup witnesses (`batch-stark/src/transcript.rs:952-958` and
+`873-879` respectively), which it then passes to `check_witness` at `g = 0`
 (`challenger/src/fs/state/verifier.rs:355-382`). Those two sites are the only ones
 where `check_witness` runs at `g = 0`; the override keeps the rule for any other
 caller. Plonky3's own `DuplexChallenger` differs (rate first, absorbed count added to
@@ -394,7 +394,13 @@ is the next stream element (no rejection), an extension element `k` successive o
   KoalaBear) in little-endian order, truncating the last.
 - A generator seeded with 32 bytes `s` (`SeedableRng::from_seed`; `from_rng(g)` seeds
   it with 32 bytes of `g`'s `fill_bytes`) is the hedge stream of the input
-  `bytes_to_elems(s)` alone (a `len` of 5 or 11, which no root input has).
+  `bytes_to_elems(s)` alone (a `len` of 5 or 11, which no attempt root's input has: an
+  attempt root absorbs the binding, the attempt, the public values, the witness and
+  the entropy). The verifier key's public root (below) can have that length, 5 on
+  Goldilocks for an 8- to 14-byte statement ID and 11 on KoalaBear for a 19- to 21-byte
+  one (not the statement IDs of §2.6 O6, 15 and 22 bytes); it is public, and a child
+  stream equals it only if the child's 32-byte seed is one fixed value
+  (probability `≈ 2^{-247}`).
 
 *Generators of an attempt (normative).* Each attempt builds a fresh proving
 configuration and its generators, in this order:
@@ -554,9 +560,7 @@ Fiat–Shamir transcript does both (its byte length, then the elements, §2.6 O6
 
 ### 2.3 Digest order
 
-The order is a user decision, 2026-12-07, recorded in the design doc
-the internal design document of 2026-12-07
-(logos-blockchain-circuits repo). `a < b` (`digest_lt`) for `a, b ∈ F_p^D` compares
+The order is a user decision, 2026-12-07, recorded in the project's design notes. `a < b` (`digest_lt`) for `a, b ∈ F_p^D` compares
 element by element from index 0, each element as its canonical integer in `[0, p)`: the
 first index `i` with `[a_i] ≠ [b_i]` decides, `a < b ⇔ [a_i] < [b_i]`. Equal digests are
 not less than each other. Every element takes part. It is the lexicographic order on
@@ -639,8 +643,8 @@ The reference implementation checks the statements over integers and typed value
 makes several conditions implicit: a value is a `u64`, a sum a `u128`, a hash input has
 the length and the zero lanes of its definition. A circuit computes in `F_p` and must
 enforce each of them. The obligations O1–O6 bind the AIR and the proof system (plan 2).
-Each states the attack it prevents, with the finding IDs of the security review
-(the internal security review of 2026-12-07), and the negative tests plan 2
+Each states the attack it prevents, with the finding IDs of the internal security
+review of the statement layer, and the negative tests plan 2
 implements: witnesses, traces or proofs that a careless AIR or verifier accepts and that
 must be rejected. The native checkers cannot express most of them, since their types
 exclude them; they are tests of the AIR and of the verifier.
@@ -2258,7 +2262,7 @@ security). *One target*: the cost of linking one given output. *T targets*: the 
 linking some output of `T`, where one guess can be tested against all `T` (§5.2: `pk`,
 `stake_pk` and `zk_id` are one pool), `SE · log2 p − log2 T`: 172 / 165.9 at
 `T = 2^20`, at least 128 for `log2 T < 63.999999999` (Goldilocks) and `< 57.9`
-(KoalaBear). Review rows: the internal security review of 2026-12-07 §3.
+(KoalaBear). Review rows: the internal security review of the statement layer, §3.
 
 | Claim | Rests on | One target | T targets | Conditions | Review |
 |---|---|---|---|---|---|
