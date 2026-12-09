@@ -1242,8 +1242,9 @@ pub fn markdown(maps: &[Map], capacity: &[Capacity]) -> String {
          (`CircuitBuilder::scoped`): its component, then the statement's section (the module \
          documentation of `statements::{transfer, pol, poq}`, after the spec), down to one hash \
          call or gadget. The labels are metadata only: the AIR, the trace, the preprocessed \
-         columns, the circuit digests and the proof bytes are unchanged (pinned by the circuit \
-         digest and proof-byte tests).\n\
+         columns, the circuit digests and the proof bytes are unchanged (pinned for every \
+         statement and suite by the circuit-digest and preprocessed-trace tests, and for PoL by \
+         the proof-byte test).\n\
          - **ZKTransfer** is drawn at the spec's shape `(4, 8)`. **PoQ** has one circuit for \
          its three roles (Core, Leader, Pow): every branch is computed in every proof, so one \
          map serves the three.\n\

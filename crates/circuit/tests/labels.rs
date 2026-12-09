@@ -9,13 +9,18 @@
 //!   columns, shape and trace. The statement circuits' digests
 //!   (`transcript.rs`, `circuit_digest_golden`) and proof bytes
 //!   (`proof_bytes.rs`) are pinned as before: those pins are unchanged.
+//!   The preprocessed trace of every statement circuit is pinned too
+//!   (`PREPROCESSED`: its shape and a fingerprint of its values), so the
+//!   preprocessed columns, which the digest leaves out (their commitment is
+//!   the verifier key's), are covered for all twelve circuits.
 //! - The trace map of a circuit covers its gate rows and hash permutations
 //!   exactly, in order.
 //! - Every gate row and hash call of every statement circuit carries a label
 //!   whose component is one of `statements::COMPONENTS` (no unlabelled area).
 
 use p3_air::BaseAir;
-use p3_field::PrimeCharacteristicRing;
+use p3_field::{PrimeCharacteristicRing, PrimeField64};
+use p3_matrix::Matrix;
 use pq_air::{AirSuite, PermutationAir};
 use pq_circuit::statements::COMPONENTS;
 use pq_circuit::statements::pol::pol_circuit;
@@ -245,4 +250,66 @@ fn every_statement_row_labelled() {
     statements_labelled::<GlRpo>();
     statements_labelled::<KbP2>();
     statements_labelled::<KbRpo>();
+}
+
+// ---------------------------------------------------------------------------
+// The statement circuits' preprocessed traces
+
+/// FNV-1a, 64 bits, over the canonical values (little-endian bytes).
+fn fnv1a(values: impl Iterator<Item = u64>) -> u64 {
+    values
+        .flat_map(u64::to_le_bytes)
+        .fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        })
+}
+
+/// The preprocessed trace of every statement circuit and suite: `(statement,
+/// suite, width, height, FNV-1a of the row-major values)`. Labels, and any
+/// refactor that keeps the AIR, leave it unchanged; a deliberate change of
+/// the preprocessed columns re-pins it (the circuit digest's version rule,
+/// `transcript.rs`, applies: the verifier key changes).
+#[rustfmt::skip]
+const PREPROCESSED: &[(&str, &str, usize, usize, u64)] = &[
+    ("ZKTransfer", "gl-p2", 34, 8192, 0x6a46_2db8_6616_6232),
+    ("PoL", "gl-p2", 36, 8192, 0x998e_01c6_15ec_fec8),
+    ("PoQ", "gl-p2", 36, 8192, 0x59bd_a3b4_b8a2_5b47),
+    ("ZKTransfer", "gl-rpo", 36, 2048, 0x0f1c_56c6_8a03_04ba),
+    ("PoL", "gl-rpo", 38, 2048, 0x86b4_effd_e8c6_750f),
+    ("PoQ", "gl-rpo", 38, 2048, 0x40da_1444_4822_1278),
+    ("ZKTransfer", "kb-p2", 39, 8192, 0xc9d5_4173_3e38_faf5),
+    ("PoL", "kb-p2", 42, 8192, 0x7bb3_f3c0_52b1_1f92),
+    ("PoQ", "kb-p2", 41, 8192, 0x59ac_8917_ef83_9885),
+    ("ZKTransfer", "kb-rpo", 47, 2048, 0x07d5_bd93_ceba_9d93),
+    ("PoL", "kb-rpo", 50, 2048, 0xc6fe_d752_f25c_f6a6),
+    ("PoQ", "kb-rpo", 49, 4096, 0x568e_2432_4f75_62e7),
+];
+
+fn preprocessed_rows<S: AirSuite>() -> Vec<(&'static str, &'static str, usize, usize, u64)> {
+    let row = |name: &'static str, c: &Circuit<S>| {
+        let prep = BaseAir::<S::F>::preprocessed_trace(c.air()).expect("preprocessed columns");
+        let fp = fnv1a(prep.values.iter().map(PrimeField64::as_canonical_u64));
+        (name, S::NAME, prep.width(), prep.height(), fp)
+    };
+    vec![
+        row("ZKTransfer", &transfer_circuit::<S>()),
+        row("PoL", &pol_circuit::<S>()),
+        row("PoQ", &poq_circuit::<S>()),
+    ]
+}
+
+#[test]
+fn statement_preprocessed_pinned() {
+    let mut got = preprocessed_rows::<GlP2>();
+    got.extend(preprocessed_rows::<GlRpo>());
+    got.extend(preprocessed_rows::<KbP2>());
+    got.extend(preprocessed_rows::<KbRpo>());
+    let rows: String = got
+        .iter()
+        .map(|(st, su, w, h, fp)| format!("    ({st:?}, {su:?}, {w}, {h}, {fp:#018x}),\n"))
+        .collect();
+    assert_eq!(
+        got, PREPROCESSED,
+        "preprocessed traces changed; now:\n{rows}"
+    );
 }

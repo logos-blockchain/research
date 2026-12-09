@@ -454,8 +454,9 @@ fn fill_middle<S: AirSuite>(
 /// middle permutation's row 0 (round 0's output) from it, every later row
 /// honest from there. The entry check on row 0 fails, and nothing else; lanes
 /// 0 and `W − 1` of each half. (The concluding constants `c_fin` enter the
-/// output expression, which only a host reads: the sponge and Jive AIR's
-/// tests cover them.)
+/// output expression, which only a host reads: `pq-circuit`'s
+/// `kb_rpo_tampered_concluding_constant_rejected`, `tests/hash.rs`, forges
+/// them there.)
 fn tampered_round0_constant_rejected() {
     type S = KbRpo;
     type F = <S as Suite>::F;

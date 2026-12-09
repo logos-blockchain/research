@@ -28,7 +28,9 @@ use pq_circuit::statements::transfer::transfer_circuit;
 use pq_circuit::{
     CheckError, Circuit, CircuitBuilder, HashOut, LaneBinding, Wire, suite_config, test_config,
 };
-use pq_primitives::{Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, MerklePath, limb_layout, path_root};
+use pq_primitives::{
+    Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, MerklePath, Suite, limb_layout, path_root,
+};
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 
@@ -444,6 +446,13 @@ fn bit_hold_attack_rejected<S: AirSuite>() {
             expected,
             "b = {b}: the bit read by Link differs from the port's"
         );
+        // The hold, on its own: whatever the bus says first (kb-rpo: the
+        // bus), the bit is not held across the permutation's rows.
+        assert_eq!(
+            p.circuit.constraints_hold(&trace, &root),
+            Err(CheckError::Constraint { row: start }),
+            "b = {b}: the hold"
+        );
     }
 }
 
@@ -830,6 +839,59 @@ fn degree_and_aux<S: AirSuite>() {
         5 + HashAir::<S>::main_width() + 1 + values,
         "gate, byte, hash, bit, port values"
     );
+}
+
+/// kb-rpo's concluding constants `c_fin` are literals of the hash AIR's
+/// output expression (`M·s_8 + c_fin`), bound by the circuit digest (O6):
+/// a host computing a sponge's digest with another `c_fin` (lane 0 or
+/// `D − 1` changed by one) writes a digest that its digest window cannot
+/// hold. The digest is published and the wires' cells and port values
+/// follow it (as a cheating prover would write them), so the buses balance
+/// and only the hash constraints reject it, on the call's digest row.
+#[test]
+fn kb_rpo_tampered_concluding_constant_rejected() {
+    type S = KbRpo;
+    type F = <S as Suite>::F;
+    let d = S::DIGEST_LEN;
+    let mut b = CircuitBuilder::<S>::new();
+    let x = inputs(&mut b, S::SECRET_LEN);
+    let out = b.hash(Dst::Kdf, &x);
+    expose(&mut b, &out);
+    let circuit = b.build();
+    let mut rng = SmallRng::seed_from_u64(64);
+    let witness = random_elems::<S>(&mut rng, S::SECRET_LEN);
+    let honest = S::hash(Dst::Kdf, &witness).0;
+    let trace = circuit.trace(&honest, &witness).expect("trace");
+    assert_eq!(circuit.check(&trace, &honest), Ok(()));
+    let digest_cols = circuit.hash_columns().expect("hash part").digest;
+    let rows = circuit.hash_call_rows(out.call());
+    for lane in [0, d - 1] {
+        let mut forged = honest.clone();
+        forged[lane] += F::ONE;
+        let mut trace = circuit.trace(&forged, &witness).expect("trace");
+        // The digest window: every row of the call holding the digest.
+        let col = digest_cols.clone().nth(lane).expect("a digest column");
+        for row in rows.clone() {
+            if trace.get(row, col) == honest[lane] {
+                trace.set(row, col, forged[lane]);
+            }
+        }
+        for cell in circuit.wire_cells(out.digest[lane]) {
+            trace.set(cell.row, cell.column, forged[lane]);
+        }
+        // As a cheating prover: the output port's value columns follow.
+        circuit.recompute_port_values(&mut trace);
+        let result = circuit.check(&trace, &forged);
+        assert!(
+            matches!(result, Err(CheckError::Constraint { row }) if row == rows.end - 1),
+            "lane {lane}: {result:?}"
+        );
+        assert_eq!(
+            circuit.constraints_hold(&trace, &forged),
+            result,
+            "lane {lane}: the hash constraints alone"
+        );
+    }
 }
 
 #[test]

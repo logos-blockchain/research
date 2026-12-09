@@ -9,7 +9,10 @@
 //! - a prepared proof verifies with the free `verify_*` (a key derived
 //!   afresh), and a proof of the free `prove_*` with the prepared key;
 //! - Review Focus 5 through `Prepared*::verify`: a changed public output is
-//!   `Verify(Rejected)`, a public input with no encoding is `Malformed`.
+//!   `Verify(Rejected)`, a public input with no encoding is `Malformed`;
+//! - a `PreparedTransfer` of a non-default shape refuses an instance and
+//!   outputs of the spec's `(4, 8)` slots, prover and verifier side
+//!   (`Malformed(SlotCount)`, never a panic or a proof).
 //!
 //! Non-ZK Keccak test configuration (speed); the suite configuration is
 //! exercised by `tests/costs.rs`.
@@ -23,10 +26,12 @@ use pq_circuit::statements::poq::{
     PoqVerifyError, PreparedPoq, poq_circuit, prove_poq, verify_poq,
 };
 use pq_circuit::statements::transfer::{
-    PreparedTransfer, TransferVerifyError, prove_transfer, transfer_circuit, verify_transfer,
+    PreparedTransfer, TransferProveError, TransferVerifyError, prove_transfer, transfer_circuit,
+    verify_transfer,
 };
 use pq_circuit::{VerifyError, test_config};
 use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo};
+use pq_statements::transfer::TransferShape;
 use pq_statements::vectors::{SEED, generate};
 
 /// `$constant_bits`: the capacity of a lottery constant's limbs (spec §2.5),
@@ -103,6 +108,37 @@ macro_rules! suite_tests {
                     Err(TransferVerifyError::Malformed(
                         PublicEncodingError::ExcessOutOfRange(u128::MAX)
                     ))
+                );
+            }
+
+            /// A circuit prepared for `(2, 3)` slots and a `(4, 8)`
+            /// instance: `SlotCount` on the input flags, before any proof
+            /// (prover) or any key (verifier, with a real `(4, 8)` proof).
+            #[test]
+            #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
+            fn prepared_transfer_shape_mismatch() {
+                let case = generate::<S>(SEED).transfer;
+                let shape = TransferShape {
+                    inputs: 2,
+                    outputs: 3,
+                };
+                let t = PreparedTransfer::<S, _>::new_for(shape, test_config::<S>()).expect("setup");
+                assert_eq!(t.shape(), shape);
+                let mismatch = PublicEncodingError::SlotCount {
+                    field: "inputs_active",
+                    expected: 2,
+                    got: 4,
+                };
+                assert!(matches!(
+                    t.prove(&case.public, &case.witness),
+                    Err(TransferProveError::Malformed(e)) if e == mismatch
+                ));
+                let (proof, outputs) =
+                    prove_transfer::<S, _>(&test_config::<S>(), &case.public, &case.witness)
+                        .expect("prover");
+                assert_eq!(
+                    t.verify(&case.public, &outputs, &proof),
+                    Err(TransferVerifyError::Malformed(mismatch))
                 );
             }
 
