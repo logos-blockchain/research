@@ -734,6 +734,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pq-security"
+version = "0.1.0"
+dependencies = [
+ "p3-batch-stark",
+ "p3-challenger",
+ "p3-field",
+ "p3-fri",
+ "p3-goldilocks",
+ "p3-koala-bear",
+ "p3-security",
+ "p3-uni-stark",
+ "postcard",
+ "pq-air",
+ "pq-circuit",
+ "pq-primitives",
+ "pq-prover",
+ "pq-statements",
+]
+
+[[package]]
 name = "pq-statements"
 version = "0.1.0"
 dependencies = [

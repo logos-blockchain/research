@@ -1,0 +1,133 @@
+//! The instance shape: what of the AIR and its commitments the soundness
+//! terms and the proof size depend on.
+
+use p3_batch_stark::security::num_batched_openings;
+use p3_uni_stark::OpeningShape;
+use pq_air::AirSuite;
+use pq_circuit::Circuit;
+
+/// The LogUp argument of an instance (Plonky3's `p3-lookup`, packed as the
+/// batch STARK packs it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LogUp {
+    /// Packed fraction columns; the permutation trace has one more (the
+    /// accumulator), each an extension element.
+    pub columns: usize,
+    /// Denominators per row, summed over the columns.
+    pub interactions: usize,
+    /// The widest tuple.
+    pub max_message_width: usize,
+}
+
+/// The committed columns, or only their count in the opening batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Columns {
+    /// Only the number of batched `(column, point)` pairs is known (review
+    /// §4.1's reference instance). Enough for soundness, not for the size.
+    Batched(usize),
+    /// The committed matrices of a batch-STARK instance.
+    Committed {
+        /// Main columns.
+        main: usize,
+        /// Whether the next main row is read (opened at `ζ·g` too).
+        main_next: bool,
+        /// Preprocessed columns.
+        prep: usize,
+        /// Whether the next preprocessed row is read.
+        prep_next: bool,
+    },
+}
+
+/// An instance as the batch STARK proves it, ZK-randomized: heights are those
+/// committed (the trace height `h` doubled to `2h` by the hiding PCS).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Instance {
+    /// `log2` of the committed trace height (Plonky3's degree bits: `2h` in
+    /// zero knowledge).
+    pub log_trace: usize,
+    /// Constraints combined with the powers of one challenge (ALI's `C`).
+    pub n_constraints: usize,
+    /// The largest constraint degree.
+    pub degree: usize,
+    /// Committed quotient chunks (the ZK doubling included).
+    pub quotient_chunks: usize,
+    /// Opening points per column (DEEP's `max_combo`: 2 for `ζ` and `ζ·g`).
+    pub opening_points: usize,
+    /// `log2` of every distinct committed trace height. More than one means
+    /// the FRI inputs join at several heights (security review S9).
+    pub heights: Vec<usize>,
+    /// The LogUp argument, if any.
+    pub lookups: Option<LogUp>,
+    /// The committed columns.
+    pub columns: Columns,
+}
+
+impl Instance {
+    /// The instance of `circuit` under a configuration with (`zk`) or without
+    /// zero knowledge: Plonky3's degree bits (`log2 h + zk`), the constraint
+    /// system as the batch STARK packs and folds it, every committed matrix
+    /// at that one height (the circuit is a single AIR instance).
+    pub fn from_circuit<S: AirSuite>(circuit: &Circuit<S>, zk: bool) -> Self {
+        let shape = circuit.shape();
+        let cs = circuit.constraint_shape(zk);
+        let log_trace = shape.rows.trailing_zeros() as usize + usize::from(zk);
+        Self {
+            log_trace,
+            n_constraints: cs.constraints,
+            degree: cs.max_degree,
+            quotient_chunks: cs.quotient_chunks,
+            // The permutation trace is always opened at both points.
+            opening_points: if cs.main_next || cs.preprocessed_next || cs.lookups > 0 {
+                2
+            } else {
+                1
+            },
+            heights: vec![log_trace],
+            lookups: (cs.lookups > 0).then_some(LogUp {
+                columns: cs.lookups,
+                interactions: cs.interactions,
+                max_message_width: cs.max_message_width,
+            }),
+            columns: Columns::Committed {
+                main: shape.main,
+                main_next: cs.main_next,
+                prep: shape.prep,
+                prep_next: cs.preprocessed_next,
+            },
+        }
+    }
+
+    /// The functions batched by the opening challenge (`N`): one per
+    /// committed column and opening point, the `ext_degree`-wide quotient
+    /// chunks, the randomizer and the `num_random_codewords` random columns of
+    /// every private matrix (`p3_batch_stark::num_batched_openings`, hiding
+    /// opening shape).
+    pub fn n_batched(&self, ext_degree: usize, num_random_codewords: usize) -> usize {
+        match self.columns {
+            Columns::Batched(n) => n,
+            Columns::Committed {
+                main,
+                main_next,
+                prep,
+                prep_next,
+            } => num_batched_openings(
+                main,
+                main_next,
+                prep,
+                prep_next,
+                self.quotient_chunks,
+                self.lookups.map_or(0, |l| l.columns),
+                ext_degree,
+                OpeningShape::hiding(num_random_codewords),
+            ),
+        }
+    }
+
+    /// Whether the FRI inputs have several heights (security review S9).
+    pub fn multi_height(&self) -> bool {
+        let mut h = self.heights.clone();
+        h.sort_unstable();
+        h.dedup();
+        h.len() > 1
+    }
+}

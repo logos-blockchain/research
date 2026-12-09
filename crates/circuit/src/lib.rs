@@ -61,6 +61,32 @@ pub struct Shape {
     pub used_gate_rows: usize,
 }
 
+/// The constraint system of a circuit as Plonky3's batch STARK proves it,
+/// for a configuration with or without zero knowledge
+/// ([`Circuit::constraint_shape`]): what a soundness calculator needs
+/// beyond [`Shape`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ConstraintShape {
+    /// Constraints folded with the powers of one challenge: the AIR's and
+    /// the packed LogUp columns', base and extension.
+    pub constraints: usize,
+    /// The largest constraint degree, the packed LogUp columns included.
+    pub max_degree: usize,
+    /// Committed quotient chunks (the ZK doubling included).
+    pub quotient_chunks: usize,
+    /// Whether a constraint reads the next main row.
+    pub main_next: bool,
+    /// Whether a constraint reads the next preprocessed row.
+    pub preprocessed_next: bool,
+    /// Packed LogUp fraction columns (the permutation trace has one more:
+    /// the accumulator).
+    pub lookups: usize,
+    /// LogUp denominators per row (tuples of every packed column).
+    pub interactions: usize,
+    /// The widest tuple.
+    pub max_message_width: usize,
+}
+
 /// The hash part's columns of a circuit, absolute (negative tests).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HashColumns {
@@ -148,6 +174,14 @@ impl<S: AirSuite> Circuit<S> {
             used_hash_rows: self.hash_rows,
             used_gate_rows: self.gate_rows,
         }
+    }
+
+    /// The constraint system as Plonky3's batch STARK packs and folds it
+    /// under a configuration with (`zk`) or without zero knowledge: the
+    /// lookups packed within the quotient bucket of
+    /// `ProverData::from_airs_and_degrees` (which differs with `zk`).
+    pub fn constraint_shape(&self, zk: bool) -> ConstraintShape {
+        self.air.constraint_shape(usize::from(zk))
     }
 
     /// Plonky3's LogUp multiplicity weight: the sum of the declared per-row

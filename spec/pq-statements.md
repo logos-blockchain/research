@@ -146,6 +146,15 @@ derived for 128 bits (§1.1), so algebraic attacks are excluded only up to `2^12
 KoalaBear claim is therefore 128 bits (generic 139.4; the permutation's design level is
 128), here and wherever a KoalaBear figure exceeds 128.
 
+*Convention for the bit counts (non-normative; no parameter depends on it).* A generic
+collision bound over a set of `N` values (`p^D` digests, `p^c` capacities) is the exact
+birthday bound `Pr ≤ q(q − 1)/(2N) < q²/(2N)`, which counts `(log2 N + 1)/2` bits: the
+work at which it reaches 1 (the generic attack needs about `√(πN/2)` queries). Prover A's
+soundness calculator (`pq-security`) counts this way: 128.5 bits on Goldilocks (`N = p^4`;
+`log2 N / 2` alone is `127.9999999993`) and 139.95 on KoalaBear (`N = p^9`), both claimed
+at the 128-bit design level. The `c/2` figures of this specification are the customary
+approximation of the same bound.
+
 Collisions across `(n, dst)` pairs are inner collisions of the same bound, plus an
 IV-hit term. There are `14 · p` valid initial capacities (any `n`; the 13 statement
 tags and the wallet tag, §1.3), and a query whose output capacity is one of them

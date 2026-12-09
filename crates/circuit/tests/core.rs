@@ -151,6 +151,19 @@ fn shape<S: AirSuite>() {
     );
     assert_eq!(m.circuit.height(), 256);
     assert_eq!(m.circuit.max_constraint_degree(), 3);
+    // The constraint system as the batch STARK packs and folds it: non-ZK,
+    // the packing above (three fraction columns, degree 3, two chunks); in
+    // zero knowledge the budget is one degree larger and the chunks double.
+    let plain = m.circuit.constraint_shape(false);
+    assert_eq!(plain.lookups, 3);
+    assert_eq!(plain.max_degree, m.circuit.max_constraint_degree());
+    assert_eq!(plain.quotient_chunks, 2);
+    assert!(!plain.main_next && !plain.preprocessed_next);
+    let zk = m.circuit.constraint_shape(true);
+    assert_eq!(zk.quotient_chunks, 8);
+    assert!(zk.lookups <= plain.lookups && zk.max_degree <= 4);
+    assert_eq!(zk.interactions, plain.interactions);
+    assert!(zk.constraints > 0 && zk.max_message_width > 0);
 }
 
 fn height_grows<S: AirSuite>() {

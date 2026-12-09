@@ -62,7 +62,9 @@ use std::sync::Arc;
 
 use p3_air::symbolic::AirLayout;
 use p3_air::{Air, AirBuilder, BaseAir, WindowAccess};
-use p3_batch_stark::symbolic::{get_log_num_quotient_chunks, get_max_constraint_degree};
+use p3_batch_stark::symbolic::{
+    get_log_num_quotient_chunks, get_max_constraint_degree, get_symbolic_constraints,
+};
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use p3_lookup::{
     Count, InteractionBuilder, InteractionSymbolicBuilder, LogUpGadget, LookupProtocol, Lookups,
@@ -264,6 +266,66 @@ impl<S: AirSuite> StatementAir<S> {
             out.extend_from_slice(m_inv);
         }
         out
+    }
+
+    /// The lookups as Plonky3's batch STARK packs them for a configuration
+    /// with (`is_zk = 1`) or without (`0`) zero knowledge, with the log2 of
+    /// the quotient bucket before the ZK doubling: the budget
+    /// `2^log_chunks + 1 − is_zk` of `ProverData::from_airs_and_degrees`
+    /// (`p3_batch_stark::common`), no override.
+    pub(crate) fn packed_lookups_for(&self, is_zk: usize) -> (Lookups<S::F>, usize) {
+        let gadget = LogUpGadget::new();
+        let unpacked = Lookups::<S::F>::from_air::<S::F, Self>(self)
+            .unwrap_or_else(|e| panic!("{}: lookups: {e}", S::NAME));
+        let log_chunks = get_log_num_quotient_chunks::<S::F, S::F, Self, _>(
+            self,
+            AirLayout::from_air(self),
+            self.height,
+            &unpacked,
+            is_zk,
+            &gadget,
+        );
+        let budget = (1usize << log_chunks) + 1 - is_zk;
+        let packed = unpacked.pack_same_bus_with_degree(budget, |lookup| {
+            gadget.constraint_degree_with_transition(lookup, 0)
+        });
+        (packed, log_chunks)
+    }
+
+    /// The constraints Plonky3's batch STARK folds with the powers of one
+    /// challenge (base and extension, the packed LogUp constraints
+    /// included) and their largest degree, for the packing of
+    /// [`Self::packed_lookups_for`].
+    pub(crate) fn constraint_shape(&self, is_zk: usize) -> crate::ConstraintShape {
+        let gadget = LogUpGadget::new();
+        let (packed, log_chunks) = self.packed_lookups_for(is_zk);
+        let (base, ext) = get_symbolic_constraints::<S::F, S::F, Self, _>(
+            self,
+            AirLayout::from_air(self),
+            &packed,
+            &gadget,
+        );
+        let max_degree = get_max_constraint_degree::<S::F, S::F, Self, _>(
+            self,
+            AirLayout::from_air(self),
+            self.height,
+            &packed,
+            &gadget,
+        );
+        crate::ConstraintShape {
+            constraints: base.len() + ext.len(),
+            max_degree,
+            quotient_chunks: 1 << (log_chunks + is_zk),
+            main_next: !BaseAir::<S::F>::main_next_row_columns(self).is_empty(),
+            preprocessed_next: !BaseAir::<S::F>::preprocessed_next_row_columns(self).is_empty(),
+            lookups: packed.len(),
+            interactions: packed.iter().map(|l| l.elements.len()).sum(),
+            max_message_width: packed
+                .iter()
+                .flat_map(|l| l.elements.iter().map(Vec::len))
+                .max()
+                .unwrap_or(0),
+        }
     }
 
     /// The largest constraint degree, the packed LogUp columns included

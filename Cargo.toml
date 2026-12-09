@@ -5,6 +5,7 @@ members = [
     "crates/circuit",
     "crates/primitives",
     "crates/prover",
+    "crates/security",
     "crates/statements",
 ]
 
@@ -32,6 +33,7 @@ p3-matrix = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774
 p3-merkle-tree = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
 p3-poseidon2 = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
 p3-rescue = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
+p3-security = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
 p3-symmetric = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
 p3-uni-stark = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
 
@@ -48,4 +50,5 @@ pq-air = { path = "crates/air" }
 pq-circuit = { path = "crates/circuit" }
 pq-primitives = { path = "crates/primitives" }
 pq-prover = { path = "crates/prover" }
+pq-security = { path = "crates/security" }
 pq-statements = { path = "crates/statements" }
