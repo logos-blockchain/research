@@ -29,15 +29,18 @@ use pq_statements::pol::{PolOutputs, PolPublic, PolWitness};
 use pq_statements::poq::{PoqPublic, PoqWitness};
 use pq_statements::transfer::{TransferOutputs, TransferPublic, TransferShape, TransferWitness};
 
-use crate::binding::StatementId;
-use crate::retry::ReplayConfig;
+use crate::binding::{StatementId, circuit_digest};
+use crate::retry::{self, Challenges, ReplayConfig};
+use crate::rng::os_entropy;
 use crate::zk::{
     ZkConfig, ZkFriMmcs, ZkKey, ZkMmcs, ZkParams, ZkProof, ZkProveError, ZkStarkConfig,
 };
 
 /// A statement circuit under one [`ZkConfig`] of its [`StatementId`], with
-/// its verifier key set up once ([`ZkConfig::setup_key`]): repeated proofs
-/// and verifications pay no circuit build and no preprocessed commitment.
+/// its verifier key set up once ([`ZkConfig::setup_key`]) and its circuit
+/// digest ([`circuit_digest`]) computed once: repeated proofs and
+/// verifications pay no circuit build, no preprocessed commitment and no
+/// digest.
 pub struct ZkPrepared<S: AirSuite, EF, const W: usize, const D: usize, const SALT: usize>
 where
     ZkStarkConfig<S, EF, W, D, SALT>: StarkGenericConfig,
@@ -45,6 +48,7 @@ where
     config: ZkConfig<S, EF, W, D, SALT>,
     circuit: Circuit<S>,
     key: ZkKey<S, EF, W, D, SALT>,
+    digest: Digest<S::F>,
 }
 
 impl<S, EF, const W: usize, const D: usize, const SALT: usize> ZkPrepared<S, EF, W, D, SALT>
@@ -65,10 +69,12 @@ where
     ) -> Result<Self, ProveError> {
         let config = ZkConfig::new(statement, params);
         let key = config.setup_key(&circuit)?;
+        let digest = circuit_digest(&circuit);
         Ok(Self {
             config,
             circuit,
             key,
+            digest,
         })
     }
 
@@ -87,26 +93,46 @@ where
         &self.key
     }
 
-    /// [`ZkConfig::prove_with`] with the prepared circuit and key.
+    /// The circuit digest the transcript binds ([`circuit_digest`]).
+    pub fn digest(&self) -> &Digest<S::F> {
+        &self.digest
+    }
+
+    /// [`ZkConfig::prove_with`] with the prepared circuit, key and digest.
     pub fn prove(
         &self,
         publics: &[S::F],
         witness: &[S::F],
         byte_inputs: &[&[u8]],
     ) -> Result<ZkProof<S, EF, W, D, SALT>, ZkProveError> {
-        self.config
-            .prove_with(&self.circuit, &self.key, publics, witness, byte_inputs)
+        let binding = self
+            .config
+            .binding_of_digest(&self.digest, byte_inputs)
+            .map_err(ZkProveError::ByteInputs)?;
+        retry::prove_bound(
+            &self.config,
+            &self.circuit,
+            &self.key,
+            publics,
+            witness,
+            &binding,
+            os_entropy,
+            Challenges::is_good,
+            |_| {},
+        )
+        .map(|(proof, _)| proof)
     }
 
-    /// [`ZkConfig::verify_with`] with the prepared circuit and key.
+    /// [`ZkConfig::verify_with`] with the prepared circuit, key and digest.
     pub fn verify(
         &self,
         publics: &[S::F],
         byte_inputs: &[&[u8]],
         proof: &ZkProof<S, EF, W, D, SALT>,
     ) -> Result<(), VerifyError> {
+        let binding = self.config.binding_of_digest(&self.digest, byte_inputs)?;
         self.config
-            .verify_with(&self.circuit, &self.key.common, publics, byte_inputs, proof)
+            .verify_bound(&self.circuit, &self.key.common, publics, &binding, proof)
     }
 }
 

@@ -15,7 +15,7 @@
 use std::time::Instant;
 
 use p3_air::symbolic::{AirLayout, get_max_constraint_degree};
-use p3_field::{Field, PackedValue, PrimeCharacteristicRing};
+use p3_field::{Field, PackedValue, PrimeCharacteristicRing, PrimeField64};
 use p3_goldilocks::Goldilocks;
 use p3_koala_bear::KoalaBear;
 use p3_matrix::Matrix;
@@ -419,6 +419,39 @@ fn proof_hash_share(rows: &[Measurement], one_thread: bool) -> Option<(f64, f64)
 /// features, so that Plonky3's packed fields (AVX2 / AVX-512 on x86_64, NEON
 /// on aarch64) and the packed suite permutations are used.
 pub const BENCH_RUSTFLAGS: &str = "RUSTFLAGS=\"-C target-cpu=native\"";
+
+/// The packing widths Plonky3 gives Goldilocks and KoalaBear for this
+/// target's vector features, `(Goldilocks, KoalaBear)`: what
+/// `<F as Field>::Packing::WIDTH` must be (the packed tests check it). On
+/// x86_64 width 1 without SIMD target features (the default build); on
+/// aarch64 NEON is a baseline feature, so the default build packs 2 / 4.
+pub const fn target_packing_widths() -> (usize, usize) {
+    if cfg!(all(target_arch = "x86_64", target_feature = "avx512f")) {
+        (8, 16)
+    } else if cfg!(all(target_arch = "x86_64", target_feature = "avx2")) {
+        (4, 8)
+    } else if cfg!(all(target_arch = "aarch64", target_feature = "neon")) {
+        (2, 4)
+    } else if cfg!(all(target_arch = "wasm32", target_feature = "simd128")) {
+        (2, 1)
+    } else {
+        (1, 1)
+    }
+}
+
+/// [`target_packing_widths`] for the field `F`, picked by its order.
+///
+/// # Panics
+///
+/// For a field other than Goldilocks and KoalaBear.
+pub fn target_packing_width<F: PrimeField64>() -> usize {
+    let (gl, kb) = target_packing_widths();
+    match F::ORDER_U64 {
+        Goldilocks::ORDER_U64 => gl,
+        KoalaBear::ORDER_U64 => kb,
+        p => panic!("no packing width for p = {p:#x}"),
+    }
+}
 
 /// How this build runs the proof hash's permutation: packed at the widths of
 /// the fields' packings (SIMD target features), or on scalars.

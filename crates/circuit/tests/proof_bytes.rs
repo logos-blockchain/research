@@ -1,8 +1,9 @@
 //! The bytes of a fixed statement proof are pinned: the PoL proof of the
 //! committed vectors (`vectors/<suite>/pol.json`) under each suite's
-//! non-ZK `suite_config` (deterministic) has the length and FNV-1a-64
-//! fingerprint it had before the packed suite permutations, whatever the
-//! build's packing (default or `RUSTFLAGS="-C target-cpu=native"`). The
+//! non-ZK `suite_config` (deterministic) has its pinned length and
+//! FNV-1a-64 fingerprint (first taken before the packed suite permutations,
+//! re-pinned at each deliberate AIR change since), whatever the build's
+//! packing (default or `RUSTFLAGS="-C target-cpu=native"`). The
 //! batch-STARK prover commits matrices of several shapes (preprocessed,
 //! main, lookup, quotient, FRI rounds) through the packed Merkle trees, so a
 //! packed hash that diverged from the scalar one would change these bytes.
@@ -53,12 +54,10 @@ fn pol_proof_bytes_unchanged() {
         (KbP2::NAME, pol_proof::<KbP2, _>(&suite_config::<KbP2>())),
         (KbRpo::NAME, pol_proof::<KbRpo, _>(&suite_config::<KbRpo>())),
     ];
-    for (name, (len, fingerprint)) in got {
-        eprintln!("(\"{name}\", {len}, {fingerprint:#018x}),");
-    }
-    // Taken at the commit before the packed permutations (lane-by-lane
+    // First taken at the commit before the packed permutations (lane-by-lane
     // scalar permutation, scalar Merkle trees), in a default and a
-    // `-C target-cpu=native` build (the same bytes).
+    // `-C target-cpu=native` build (the same bytes); re-pinned at each
+    // deliberate AIR change since, as noted beside the values.
     let expected: [(&str, usize, u64); 4] = [
         // Re-pinned with the compressed schedule columns (the mask's
         // selectors, periodic `Hold` and byte table) after the RPO suites'
@@ -71,8 +70,14 @@ fn pol_proof_bytes_unchanged() {
         // 0x6f92_b5af_f389_47fc before.
         ("kb-rpo", 118159, 0x11dc_3399_aab1_eb65),
     ];
-    for ((name, (len, fingerprint)), (e_name, e_len, e_fp)) in got.into_iter().zip(expected) {
-        assert_eq!(name, e_name);
-        assert_eq!((len, fingerprint), (e_len, e_fp), "{name}");
+    // On a mismatch, the message lists every value as `expected` takes it
+    // (for a deliberate re-pin); a passing run prints nothing.
+    let lines: String = got
+        .iter()
+        .map(|(name, (len, fp))| format!("(\"{name}\", {len}, {fp:#018x}),\n"))
+        .collect();
+    for ((name, (len, fingerprint)), (e_name, e_len, e_fp)) in got.iter().zip(expected) {
+        assert_eq!(*name, e_name);
+        assert_eq!((*len, *fingerprint), (e_len, e_fp), "{name}; got:\n{lines}");
     }
 }

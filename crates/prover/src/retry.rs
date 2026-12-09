@@ -120,11 +120,18 @@ fn panic_message(payload: &(dyn Any + Send)) -> Option<&str> {
 /// attempt `a = 0, 1, …`, a fresh configuration from the root of
 /// `binding ‖ [a] ‖ publics ‖ witness ‖ entropy()`, its transcript bound by
 /// `binding`, proves it; the proof is
-/// replayed ([`replay`]) and returned if `accept` takes its challenges.
+/// replayed ([`replay`]) and returned if its challenges are good
+/// ([`Challenges::is_good`], always required) and `accept` takes them:
+/// `accept` can only add conditions, never release a proof with `α` in a
+/// proper subfield or `ζ` in the trace domain or the LDE coset.
 /// Plonky3's prover panic [`LDE_COSET_PANIC`] (`ζ` in the LDE coset) is
 /// caught and counts as a rejected attempt; any other panic is returned at
 /// once as [`ZkProveError::Panic`] with its message. After [`MAX_ATTEMPTS`]
-/// rejected attempts, [`ZkProveError::TooManyRetries`].
+/// rejected attempts, [`ZkProveError::TooManyRetries`] — or
+/// [`ZkProveError::Panic`] with [`LDE_COSET_PANIC`] if every attempt hit
+/// that panic: the panic's payload does not say which inversion failed,
+/// and `ζ` in the coset on every attempt is negligible, so this is an
+/// inversion of zero elsewhere, deterministic (a prover bug), not bad luck.
 ///
 /// [`ZkConfig::prove_with`] passes operating-system entropy and
 /// [`Challenges::is_good`]; tests inject their own.
@@ -140,8 +147,8 @@ pub fn prove_until_good<S, EF, const W: usize, const D: usize, const SALT: usize
     accept: impl FnMut(&Challenges<S::F, EF>) -> bool,
 ) -> Result<(ZkProof<S, EF, W, D, SALT>, usize), ZkProveError>
 where
-    S: AirSuite,
-    EF: BasedVectorSpace<S::F>,
+    S: AirSuite<F: TwoAdicField>,
+    EF: ExtensionField<S::F>,
     ZkStarkConfig<S, EF, W, D, SALT>: CircuitConfig<S> + ReplayConfig<S, EF, W, D, SALT>,
 {
     prove_until_good_with_hook(
@@ -169,30 +176,63 @@ pub fn prove_until_good_with_hook<S, EF, const W: usize, const D: usize, const S
     publics: &[S::F],
     witness: &[S::F],
     byte_inputs: &[&[u8]],
-    mut entropy: impl FnMut() -> Result<[u8; 32], String>,
-    mut accept: impl FnMut(&Challenges<S::F, EF>) -> bool,
-    mut before_prove: impl FnMut(usize),
+    entropy: impl FnMut() -> Result<[u8; 32], String>,
+    accept: impl FnMut(&Challenges<S::F, EF>) -> bool,
+    before_prove: impl FnMut(usize),
 ) -> Result<(ZkProof<S, EF, W, D, SALT>, usize), ZkProveError>
 where
-    S: AirSuite,
-    EF: BasedVectorSpace<S::F>,
+    S: AirSuite<F: TwoAdicField>,
+    EF: ExtensionField<S::F>,
     ZkStarkConfig<S, EF, W, D, SALT>: CircuitConfig<S> + ReplayConfig<S, EF, W, D, SALT>,
 {
     let binding = config
         .binding(circuit, byte_inputs)
         .map_err(ZkProveError::ByteInputs)?;
+    prove_bound(
+        config,
+        circuit,
+        key,
+        publics,
+        witness,
+        &binding,
+        entropy,
+        accept,
+        before_prove,
+    )
+}
+
+/// [`prove_until_good_with_hook`] with the binding built
+/// ([`ZkConfig::binding`], or from a circuit digest computed once).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prove_bound<S, EF, const W: usize, const D: usize, const SALT: usize>(
+    config: &ZkConfig<S, EF, W, D, SALT>,
+    circuit: &Circuit<S>,
+    key: &ZkKey<S, EF, W, D, SALT>,
+    publics: &[S::F],
+    witness: &[S::F],
+    binding: &Binding<S::F>,
+    mut entropy: impl FnMut() -> Result<[u8; 32], String>,
+    mut accept: impl FnMut(&Challenges<S::F, EF>) -> bool,
+    mut before_prove: impl FnMut(usize),
+) -> Result<(ZkProof<S, EF, W, D, SALT>, usize), ZkProveError>
+where
+    S: AirSuite<F: TwoAdicField>,
+    EF: ExtensionField<S::F>,
+    ZkStarkConfig<S, EF, W, D, SALT>: CircuitConfig<S> + ReplayConfig<S, EF, W, D, SALT>,
+{
     let trace = circuit
         .trace(publics, witness)
         .map_err(|e| ZkProveError::Prove(ProveError::Witness(e)))?;
     circuit
         .check(&trace, publics)
         .map_err(|e| ZkProveError::Prove(ProveError::Unsatisfied(e)))?;
+    let mut coset_panics = 0;
     for attempt in 0..MAX_ATTEMPTS {
         let e = entropy().map_err(ZkProveError::Entropy)?;
         let mut root =
             ProofRng::attempt_root(binding.elems(), attempt as u64, publics, witness, &e);
         let attempt_config =
-            ZkStarkConfig::<S, EF, W, D, SALT>::attempt(Sealed(()), config, &mut root, &binding);
+            ZkStarkConfig::<S, EF, W, D, SALT>::attempt(Sealed(()), config, &mut root, binding);
         // The root serves the two forks only.
         drop(root);
         let proven = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -203,7 +243,10 @@ where
             Ok(Ok(proof)) => proof,
             Ok(Err(e)) => return Err(ZkProveError::Prove(e)),
             Err(payload) => match panic_message(&*payload) {
-                Some(LDE_COSET_PANIC) => continue,
+                Some(LDE_COSET_PANIC) => {
+                    coset_panics += 1;
+                    continue;
+                }
                 Some(msg) => return Err(ZkProveError::Panic(msg.to_string())),
                 None => return Err(ZkProveError::Panic("a non-string panic payload".into())),
             },
@@ -213,17 +256,33 @@ where
             circuit,
             &key.common,
             publics,
-            &binding,
+            binding,
             &proof,
         )
         .map_err(ZkProveError::Replay)?;
-        if accept(&challenges) {
+        if released(&challenges, &mut accept) {
             return Ok((proof, attempt + 1));
         }
+    }
+    if coset_panics == MAX_ATTEMPTS {
+        return Err(ZkProveError::Panic(LDE_COSET_PANIC.into()));
     }
     Err(ZkProveError::TooManyRetries {
         attempts: MAX_ATTEMPTS,
     })
+}
+
+/// Whether a proof with `challenges` may be released: good challenges
+/// ([`Challenges::is_good`]) that `accept` also takes (asked only then).
+fn released<F, EF>(
+    challenges: &Challenges<F, EF>,
+    accept: &mut impl FnMut(&Challenges<F, EF>) -> bool,
+) -> bool
+where
+    F: TwoAdicField + PrimeField64,
+    EF: ExtensionField<F>,
+{
+    challenges.is_good() && accept(challenges)
 }
 
 /// The challenges `α` and `ζ` of `proof`, as the verifier draws them with
@@ -533,4 +592,46 @@ where
     transcript.finish();
     checked.map_err(|e| format!("FRI: {e:?}"))?;
     Ok(alpha)
+}
+
+#[cfg(test)]
+mod tests {
+    use p3_field::PrimeCharacteristicRing;
+    use p3_field::extension::CubicTrinomialExtensionField;
+    use p3_goldilocks::Goldilocks;
+
+    use super::*;
+
+    type EF = CubicTrinomialExtensionField<Goldilocks>;
+
+    /// An `accept` that takes everything cannot release a proof whose `α`
+    /// lies in the base field (a proper subfield), nor one whose `ζ` lies
+    /// in the trace domain; good challenges are released.
+    #[test]
+    fn accept_only_adds_conditions() {
+        let good = Challenges {
+            alpha: EF::from_basis_coefficients_fn(|i| Goldilocks::from_u64(3 + i as u64)),
+            zeta: EF::from_basis_coefficients_fn(|i| Goldilocks::from_u64(7 + 2 * i as u64)),
+            log_trace_domain: 4,
+            log_lde_domain: 6,
+            lde_shift: Goldilocks::GENERATOR,
+        };
+        assert!(good.is_good());
+        let mut anything = |_: &Challenges<Goldilocks, EF>| true;
+        assert!(released(&good, &mut anything));
+        let mut nothing = |_: &Challenges<Goldilocks, EF>| false;
+        assert!(!released(&good, &mut nothing));
+        let alpha_in_base = Challenges {
+            alpha: EF::from(Goldilocks::from_u64(5)),
+            ..good
+        };
+        assert!(alpha_in_base.alpha_in_proper_subfield());
+        assert!(!released(&alpha_in_base, &mut anything));
+        let zeta_in_domain = Challenges {
+            zeta: EF::ONE,
+            ..good
+        };
+        assert!(zeta_in_domain.zeta_in_trace_domain());
+        assert!(!released(&zeta_in_domain, &mut anything));
+    }
 }

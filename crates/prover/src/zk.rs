@@ -41,7 +41,7 @@ use p3_uni_stark::StarkConfig;
 use pq_air::AirSuite;
 use pq_air::config::{LOG_BLOWUP, NUM_QUERIES, QUERY_POW_BITS};
 use pq_circuit::{Circuit, CircuitConfig, Proof, ProveError, VerifyError};
-use pq_primitives::Suite;
+use pq_primitives::{Digest, Suite};
 use rand::SeedableRng;
 
 use crate::binding::{Binding, ByteInputsError, ConfigParams, StatementId, circuit_digest};
@@ -265,9 +265,11 @@ impl<S: Suite, EF, const W: usize, const D: usize, const SALT: usize> ZkConfig<S
         &self.params
     }
 
-    /// The transcript with `binding` observed: the one constructor of every
-    /// challenger of this configuration (prover, verifier, replay), always
-    /// given a binding of [`Self::binding`].
+    /// The transcript with `binding` observed: the constructor of every
+    /// challenger of this configuration that draws a challenge (prover,
+    /// verifier, replay), always given a binding of [`Self::binding`]. The
+    /// one other challenger, [`Self::setup_key`]'s, is built empty: Plonky3's
+    /// setup commits the preprocessed columns and reads no transcript.
     pub(crate) fn challenger(&self, binding: &Binding<S::F>) -> ProofChallenger<S, W, D> {
         ProofChallenger::new(binding.elems())
     }
@@ -282,8 +284,10 @@ impl<S: Suite, EF, const W: usize, const D: usize, const SALT: usize> ZkConfig<S
         )
     }
 
-    /// The FRI parameters, layers committed with `mmcs`.
-    pub(crate) fn fri_params<M>(&self, mmcs: M) -> FriParameters<M> {
+    /// The FRI parameters of this configuration, layers committed with
+    /// `mmcs` (`()` for their shape alone): the prover's own, which the
+    /// security calculator's grinding check reads.
+    pub fn fri_params<M>(&self, mmcs: M) -> FriParameters<M> {
         let p = &self.params;
         FriParameters {
             log_blowup: p.log_blowup,
@@ -321,12 +325,17 @@ where
         circuit: &Circuit<S>,
         byte_inputs: &[&[u8]],
     ) -> Result<Binding<S::F>, ByteInputsError> {
-        Binding::new::<S>(
-            &self.statement,
-            &self.config_params(),
-            &circuit_digest(circuit),
-            byte_inputs,
-        )
+        self.binding_of_digest(&circuit_digest(circuit), byte_inputs)
+    }
+
+    /// [`Self::binding`] for a circuit of digest `digest` (a
+    /// [`circuit_digest`] computed once, [`crate::statements::ZkPrepared`]).
+    pub(crate) fn binding_of_digest(
+        &self,
+        digest: &Digest<S::F>,
+        byte_inputs: &[&[u8]],
+    ) -> Result<Binding<S::F>, ByteInputsError> {
+        Binding::new::<S>(&self.statement, &self.config_params(), digest, byte_inputs)
     }
 }
 
@@ -466,8 +475,26 @@ where
         proof: &ZkProof<S, EF, W, D, SALT>,
     ) -> Result<(), VerifyError> {
         let binding = self.binding(circuit, byte_inputs)?;
+        self.verify_bound(circuit, key, publics, &binding, proof)
+    }
+
+    /// [`Self::verify_with`] with the transcript bound to `binding` as
+    /// given, whatever its items: the binding-only negative tests (O6 items
+    /// 1–4 changed in the transcript alone, the key and the circuit the
+    /// honest ones) and [`crate::statements::ZkPrepared`] (its circuit
+    /// digest computed once). Not a verifier's entry point: a verifier binds
+    /// its own statement, configuration and circuit ([`Self::verify`]).
+    #[doc(hidden)]
+    pub fn verify_bound(
+        &self,
+        circuit: &Circuit<S>,
+        key: &CommonData<ZkStarkConfig<S, EF, W, D, SALT>>,
+        publics: &[S::F],
+        binding: &Binding<S::F>,
+        proof: &ZkProof<S, EF, W, D, SALT>,
+    ) -> Result<(), VerifyError> {
         circuit.verify_with(
-            &self.key_config(self.challenger(&binding)),
+            &self.key_config(self.challenger(binding)),
             key,
             publics,
             proof,

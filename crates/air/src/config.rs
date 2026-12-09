@@ -119,13 +119,7 @@ impl<S: Suite, P: PackedValue<Value = S::F>, const W: usize> Permutation<[P; W]>
             S::permute_packed(packed);
             return;
         }
-        for lane in 0..P::WIDTH {
-            let mut x: [S::F; W] = core::array::from_fn(|i| state[i].as_slice()[lane]);
-            S::permute(&mut x);
-            for (p, x) in state.iter_mut().zip(x) {
-                p.as_slice_mut()[lane] = x;
-            }
-        }
+        pq_primitives::permute_lanes(state, |x| S::permute(x));
     }
 }
 

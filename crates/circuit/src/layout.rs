@@ -896,9 +896,10 @@ impl<F: Field> Placement<F> {
 }
 
 /// Plonky3's LogUp multiplicity bound `Σ weight · height < p`, checked by
-/// the prover (panic) and the verifier: fail at build time instead, at the
-/// zero-knowledge height `2h` (the hiding PCS interleaves `h` random rows),
-/// so that the bound holds in both modes (handover 4).
+/// the prover (panic) and the verifier: fail at build time instead. Plonky3
+/// checks it at the base height `h` in both modes (the LogUp constraints
+/// hold on the trace domain, not on the hiding PCS's `2h` rows); the check
+/// here is at `2h`, one bit of deliberate headroom (handover 4).
 ///
 /// # Panics
 ///

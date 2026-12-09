@@ -27,4 +27,4 @@ pub use rpo::{
     gl_rpo_round_constants,
 };
 pub use sponge::dst_tag;
-pub use suite::{Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, Suite};
+pub use suite::{Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, Suite, permute_lanes};

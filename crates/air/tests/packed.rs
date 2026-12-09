@@ -6,8 +6,10 @@
 //!   path), every lane of the result is the native permutation of that lane;
 //!   `Suite::permute_packed` likewise;
 //! - `packing_width_matches_target`: the field's packing is the SIMD one of
-//!   the target features (`RUSTFLAGS="-C target-cpu=native"` on AVX2 /
-//!   AVX-512 / NEON machines), width 1 without them;
+//!   the target features (`pq_air::costs::target_packing_widths`): AVX2 /
+//!   AVX-512 with `RUSTFLAGS="-C target-cpu=native"` on x86_64, width 1
+//!   there without it; NEON on aarch64, a baseline feature (2 / 4 lanes in
+//!   the default build);
 //! - `proof_bytes_unchanged`: a fixed proof of each suite's cost-table
 //!   configuration (non-ZK, deterministic) has the bytes it had before the
 //!   packed permutations, whichever packing the build uses.
@@ -87,25 +89,9 @@ fn packed_equals_scalar() {
     check_suite::<KbRpo, 24>();
 }
 
-/// The packing widths of Plonky3's Goldilocks and KoalaBear for this
-/// target's vector features: `(Goldilocks, KoalaBear)`.
-const fn expected_widths() -> (usize, usize) {
-    if cfg!(all(target_arch = "x86_64", target_feature = "avx512f")) {
-        (8, 16)
-    } else if cfg!(all(target_arch = "x86_64", target_feature = "avx2")) {
-        (4, 8)
-    } else if cfg!(all(target_arch = "aarch64", target_feature = "neon")) {
-        (2, 4)
-    } else if cfg!(all(target_arch = "wasm32", target_feature = "simd128")) {
-        (2, 1)
-    } else {
-        (1, 1)
-    }
-}
-
 #[test]
 fn packing_width_matches_target() {
-    let (gl, kb) = expected_widths();
+    let (gl, kb) = pq_air::costs::target_packing_widths();
     for (name, width, expected) in [
         (GlP2::NAME, Packing::<GlP2>::WIDTH, gl),
         (GlRpo::NAME, Packing::<GlRpo>::WIDTH, gl),
@@ -156,9 +142,6 @@ fn proof_bytes_unchanged() {
         (KbP2::NAME, fixed_proof!(KbP2)),
         (KbRpo::NAME, fixed_proof!(KbRpo)),
     ];
-    for (name, (len, fingerprint)) in got {
-        eprintln!("(\"{name}\", {len}, {fingerprint:#018x}),");
-    }
     // Measured on the lane-by-lane permutation before the packed paths, in
     // a build without and a build with `-C target-cpu=native` (same bytes).
     let expected: [(&str, usize, u64); 4] = [
@@ -171,8 +154,14 @@ fn proof_bytes_unchanged() {
         // 37 301 bytes with the paired layout).
         ("kb-rpo", 31596, 0x638d_e347_0798_5518),
     ];
-    for ((name, (len, fingerprint)), (e_name, e_len, e_fp)) in got.into_iter().zip(expected) {
-        assert_eq!(name, e_name);
-        assert_eq!((len, fingerprint), (e_len, e_fp), "{name}");
+    // On a mismatch, the message lists every value as `expected` takes it
+    // (for a deliberate re-pin); a passing run prints nothing.
+    let lines: String = got
+        .iter()
+        .map(|(name, (len, fp))| format!("(\"{name}\", {len}, {fp:#018x}),\n"))
+        .collect();
+    for ((name, (len, fingerprint)), (e_name, e_len, e_fp)) in got.iter().zip(expected) {
+        assert_eq!(*name, e_name);
+        assert_eq!((*len, *fingerprint), (e_len, e_fp), "{name}; got:\n{lines}");
     }
 }

@@ -120,21 +120,10 @@ fn random_elems<S: Suite>(rng: &mut SmallRng, n: usize) -> Vec<S::F> {
 type Packed<S> = <<S as Suite>::F as Field>::Packing;
 
 /// The width of the field's packing for this target's vector features
-/// (`RUSTFLAGS="-C target-cpu=native"` on AVX2 / AVX-512 / NEON machines),
-/// `1` without them: the packed tests below run at that width.
-const fn target_packing_width<S: Suite>() -> usize {
-    let (gl, kb) = if cfg!(all(target_arch = "x86_64", target_feature = "avx512f")) {
-        (8, 16)
-    } else if cfg!(all(target_arch = "x86_64", target_feature = "avx2")) {
-        (4, 8)
-    } else if cfg!(all(target_arch = "aarch64", target_feature = "neon")) {
-        (2, 4)
-    } else if cfg!(all(target_arch = "wasm32", target_feature = "simd128")) {
-        (2, 1)
-    } else {
-        (1, 1)
-    };
-    if S::WIDTH == 12 { gl } else { kb }
+/// (`pq_air::costs::target_packing_width`): the packed tests below run at
+/// that width.
+fn target_packing_width<S: Suite>() -> usize {
+    pq_air::costs::target_packing_width::<S::F>()
 }
 
 /// `R − 1`.

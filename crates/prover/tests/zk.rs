@@ -71,8 +71,8 @@ use pq_prover::retry::{
     Challenges, LDE_COSET_PANIC, MAX_ATTEMPTS, prove_until_good, prove_until_good_with_hook, replay,
 };
 use pq_prover::{
-    GlZkConfig, KbZkConfig, ProofRng, StatementId, ZkConfig, ZkParams, ZkProof, ZkProveError,
-    os_entropy, salt_elems,
+    Binding, GlZkConfig, KbZkConfig, ProofRng, StatementId, ZkConfig, ZkParams, ZkProof,
+    ZkProveError, circuit_digest, os_entropy, salt_elems,
 };
 use pq_statements::transfer::{TransferShape, build_transfer_shaped, check_transfer};
 use pq_statements::vectors::read_vectors;
@@ -391,11 +391,13 @@ macro_rules! salt_blocks {
 
 /// The tests of one suite and extension.
 macro_rules! zk_tests {
-    ($m:ident, $suite:ty, $ef:ty, $cfg:ident, $w:literal, $d:literal, $salt:literal) => {
+    ($m:ident, $suite:ty, $other:ty, $ef:ty, $cfg:ident, $w:literal, $d:literal, $salt:literal) => {
         mod $m {
             use super::*;
 
             type S = $suite;
+            /// The other suite of the field.
+            type Other = $other;
             type F = <S as Suite>::F;
             type EF = $ef;
             type Config = $cfg<S, EF>;
@@ -688,9 +690,10 @@ macro_rules! zk_tests {
 
             /// A panic of Plonky3's prover: the LDE-coset one ("Tried to
             /// invert zero", as `&str` or `String`) is a rejected attempt,
-            /// retried with fresh randomness (`TooManyRetries` once every
-            /// attempt hits it); any other returns at once as
-            /// `ZkProveError::Panic` with its message, never retried.
+            /// retried with fresh randomness (`ZkProveError::Panic` once
+            /// every attempt hits it: a deterministic inversion of zero);
+            /// any other returns at once as `ZkProveError::Panic` with its
+            /// message, never retried.
             #[test]
             #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
             fn prover_panics() {
@@ -724,12 +727,20 @@ macro_rules! zk_tests {
                 zk.verify(&circuit, &publics, &[], &proof)
                     .expect("verifier");
 
-                assert!(matches!(
-                    run(&mut |_| panic!("{LDE_COSET_PANIC}")),
-                    Err(ZkProveError::TooManyRetries {
-                        attempts: MAX_ATTEMPTS
-                    })
-                ));
+                // On every attempt: a deterministic inversion of zero, not
+                // a run of bad luck (`ζ` in the coset is negligible).
+                let mut calls = 0;
+                let result = run(&mut |_| {
+                    calls += 1;
+                    panic!("{LDE_COSET_PANIC}")
+                });
+                assert_eq!(calls, MAX_ATTEMPTS);
+                match result {
+                    Err(ZkProveError::Panic(msg)) => {
+                        assert!(msg.contains(LDE_COSET_PANIC), "{msg}")
+                    }
+                    other => panic!("expected ZkProveError::Panic, got {:?}", other.err()),
+                }
 
                 let mut calls = 0;
                 let result = run(&mut |_| {
@@ -747,8 +758,89 @@ macro_rules! zk_tests {
                 assert!(matches!(result, Err(ZkProveError::Panic(_))));
             }
 
+            /// O6 binding items 1–4 (statement ID, suite, configuration,
+            /// circuit digest), each changed in the transcript's binding
+            /// alone — the verifier key, the circuit, the parameters and the
+            /// public values the honest ones — reject the honest proof: the
+            /// binding itself carries each item (the N6 cases of
+            /// `pq-circuit`'s `tests/transcript.rs` change keys and digests
+            /// too). The honest binding, the one `ZkConfig::binding` builds,
+            /// is accepted.
+            #[test]
+            #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
+            fn binding_only_mutations_rejected() {
+                let (circuit, publics, witness) = gate_circuit::<S>();
+                let zk = config(GATE);
+                let key = zk.setup_key(&circuit).expect("setup");
+                let proof = zk
+                    .prove_with(&circuit, &key, &publics, &witness, &[])
+                    .expect("ZK prover");
+                let verify =
+                    |b: &Binding<F>| zk.verify_bound(&circuit, &key.common, &publics, b, &proof);
+                let params = zk.config_params();
+                let digest = circuit_digest(&circuit);
+                let honest = Binding::new::<S>(&GATE, &params, &digest, &[]).expect("binding");
+                assert_eq!(honest, zk.binding(&circuit, &[]).expect("binding"));
+                verify(&honest).expect("the honest binding");
+
+                let other_id = StatementId::new("logos-pq/test/gate/v2", &[]);
+                let mut other_params = params;
+                other_params.params.num_queries += 1;
+                let mut other_digest = digest.clone();
+                other_digest.0[0] += F::ONE;
+                for (item, binding) in [
+                    (
+                        "1, statement ID",
+                        Binding::new::<S>(&other_id, &params, &digest, &[]),
+                    ),
+                    (
+                        "2, suite",
+                        Binding::new::<Other>(&GATE, &params, &digest, &[]),
+                    ),
+                    (
+                        "3, configuration",
+                        Binding::new::<S>(&GATE, &other_params, &digest, &[]),
+                    ),
+                    (
+                        "4, circuit digest",
+                        Binding::new::<S>(&GATE, &params, &other_digest, &[]),
+                    ),
+                ] {
+                    let binding = binding.expect("binding");
+                    assert_ne!(binding, honest, "item {item}");
+                    assert!(
+                        matches!(verify(&binding), Err(VerifyError::Rejected(_))),
+                        "item {item}: {:?}",
+                        verify(&binding)
+                    );
+                }
+
+                // `ZkPrepared` binds the digest it computed once: its proofs
+                // verify under a fresh key, and its verifier takes them.
+                let prepared = pq_prover::statements::ZkPrepared::<S, EF, $w, $d, $salt>::new(
+                    GATE,
+                    gate_circuit::<S>().0,
+                    *zk.params(),
+                )
+                .expect("setup");
+                assert_eq!(prepared.digest(), &digest);
+                let proof = prepared.prove(&publics, &witness, &[]).expect("ZK prover");
+                zk.verify(&circuit, &publics, &[], &proof)
+                    .expect("fresh key");
+                prepared
+                    .verify(&publics, &[], &proof)
+                    .expect("prepared key");
+            }
+
             /// A proof of the other mode's degree bits, under either
-            /// verifier: the distinct `ZkMismatch`, never a panic.
+            /// verifier: the distinct `ZkMismatch`, never a panic. A ZK
+            /// proof cannot be handed to the non-ZK verifier (nor the
+            /// reverse) without changing its type: the two configurations'
+            /// proofs are distinct Rust types. So each proof is verified by
+            /// its own mode's verifier with its degree bits forged to the
+            /// other mode's (`log2 h` against `log2 h + 1`), the one field a
+            /// cross-mode proof would differ in that the verifier checks
+            /// first.
             #[test]
             #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
             fn zk_verify_with_non_zk_key_rejected() {
@@ -776,14 +868,14 @@ macro_rules! zk_tests {
     };
 }
 
-zk_tests!(gl_p2_gl3, GlP2, Gl3, GlZkConfig, 12, 4, 3);
-zk_tests!(gl_p2_gl5, GlP2, Gl5, GlZkConfig, 12, 4, 3);
-zk_tests!(gl_rpo_gl3, GlRpo, Gl3, GlZkConfig, 12, 4, 3);
-zk_tests!(gl_rpo_gl5, GlRpo, Gl5, GlZkConfig, 12, 4, 3);
-zk_tests!(kb_p2_kb5, KbP2, Kb5, KbZkConfig, 24, 9, 5);
-zk_tests!(kb_p2_kb8, KbP2, Kb8, KbZkConfig, 24, 9, 5);
-zk_tests!(kb_rpo_kb5, KbRpo, Kb5, KbZkConfig, 24, 9, 5);
-zk_tests!(kb_rpo_kb8, KbRpo, Kb8, KbZkConfig, 24, 9, 5);
+zk_tests!(gl_p2_gl3, GlP2, GlRpo, Gl3, GlZkConfig, 12, 4, 3);
+zk_tests!(gl_p2_gl5, GlP2, GlRpo, Gl5, GlZkConfig, 12, 4, 3);
+zk_tests!(gl_rpo_gl3, GlRpo, GlP2, Gl3, GlZkConfig, 12, 4, 3);
+zk_tests!(gl_rpo_gl5, GlRpo, GlP2, Gl5, GlZkConfig, 12, 4, 3);
+zk_tests!(kb_p2_kb5, KbP2, KbRpo, Kb5, KbZkConfig, 24, 9, 5);
+zk_tests!(kb_p2_kb8, KbP2, KbRpo, Kb8, KbZkConfig, 24, 9, 5);
+zk_tests!(kb_rpo_kb5, KbRpo, KbP2, Kb5, KbZkConfig, 24, 9, 5);
+zk_tests!(kb_rpo_kb8, KbRpo, KbP2, Kb8, KbZkConfig, 24, 9, 5);
 
 /// The generator tests of one suite.
 macro_rules! rng_tests {

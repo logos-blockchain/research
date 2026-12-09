@@ -358,7 +358,12 @@ impl<S: AirSuite> PermutationAir<S> {
         if !Self::folded() {
             return Vec::new();
         }
-        let mut out = S::concluding_constants().map_or(Vec::new(), <[S::F]>::to_vec);
+        // The folded layout ends every permutation with the concluding
+        // step: a suite without its constants would drop them from the
+        // circuit digest silently.
+        let mut out = S::concluding_constants()
+            .expect("a folded RPO has a concluding step (c_fin)")
+            .to_vec();
         out.extend(Self::rpo_round_constants(0));
         out
     }

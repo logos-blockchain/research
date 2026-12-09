@@ -280,6 +280,26 @@ suite!(
     packed: CirculantRpo<KoalaBear, 24, 3>, CirculantRpo::kb_rpo()
 );
 
+/// `permute` applied to each lane of the packed state `state` in turn: lane
+/// `l` of every element is gathered into one scalar state, permuted and
+/// scattered back. The one lane-by-lane loop of the suites' packed paths
+/// (gl-rpo here, `pq_air`'s `SuitePermutation` on any packing).
+pub fn permute_lanes<F, PF, const W: usize>(
+    state: &mut [PF; W],
+    mut permute: impl FnMut(&mut [F; W]),
+) where
+    F: Field,
+    PF: PackedValue<Value = F>,
+{
+    for lane in 0..PF::WIDTH {
+        let mut x: [F; W] = core::array::from_fn(|i| state[i].as_slice()[lane]);
+        permute(&mut x);
+        for (p, x) in state.iter_mut().zip(x) {
+            p.as_slice_mut()[lane] = x;
+        }
+    }
+}
+
 /// A scalar permutation applied to each lane of a packed state in turn.
 #[derive(Clone, Debug)]
 struct Lanes<P>(P);
@@ -291,13 +311,7 @@ where
     P: Permutation<[F; W]>,
 {
     fn permute_mut(&self, state: &mut [PF; W]) {
-        for lane in 0..PF::WIDTH {
-            let mut x: [F; W] = core::array::from_fn(|i| state[i].as_slice()[lane]);
-            self.0.permute_mut(&mut x);
-            for (p, x) in state.iter_mut().zip(x) {
-                p.as_slice_mut()[lane] = x;
-            }
-        }
+        permute_lanes(state, |x| self.0.permute_mut(x));
     }
 }
 

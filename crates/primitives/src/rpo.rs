@@ -148,6 +148,7 @@ impl CryptographicPermutation<[KoalaBear; WIDTH]> for KbRpoPermutation {}
 /// First row of the circulant MDS matrix of `gl-rpo` (eprint 2022/1577,
 /// Plonky3's `MdsMatrixRpoGoldilocks`, which applies it in the frequency
 /// domain).
+/// Not on the suite's path: [`CirculantRpo::gl_rpo`] and the tests only.
 pub const GL_RPO_MDS_FIRST_ROW: [u64; 12] = [7, 23, 8, 26, 13, 10, 9, 7, 6, 22, 21, 8];
 
 /// First row of the circulant MDS matrix of `kb-rpo`: Plonky3's
@@ -183,6 +184,10 @@ fn inverse_mod(a: u64, m: u64) -> Option<u64> {
 ///
 /// [`Self::gl_rpo`] is `gl-rpo` and [`Self::kb_rpo`] is `kb-rpo`: equal to
 /// the native permutations (tests), which keep their faster scalar MDS.
+/// Only [`Self::kb_rpo`] is a suite's packed path; `gl-rpo` packs lane by
+/// lane (`suite`: on AVX2 the circulant form lost), so [`Self::gl_rpo`]
+/// and [`GL_RPO_MDS_FIRST_ROW`] serve the equality tests only, kept for a
+/// wider packing (AVX-512, NEON) to measure.
 #[derive(Clone, Debug)]
 pub struct CirculantRpo<F, const W: usize, const ALPHA: u64> {
     /// Row `i` of the MDS matrix.
@@ -244,7 +249,8 @@ impl<F: PrimeField64, const W: usize, const ALPHA: u64> CirculantRpo<F, W, ALPHA
 
 #[allow(deprecated)] // p3-rescue
 impl CirculantRpo<Goldilocks, 12, RPO_GOLDILOCKS_ALPHA> {
-    /// `gl-rpo`: 7 rounds, `α = 7`, no concluding step.
+    /// `gl-rpo`: 7 rounds, `α = 7`, no concluding step. Not the suite's
+    /// packed path (lane by lane): the equality tests only.
     pub fn gl_rpo() -> Self {
         Self::new(
             &GL_RPO_MDS_FIRST_ROW,
