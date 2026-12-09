@@ -32,6 +32,9 @@
 //!     prover retry `n` times with fresh randomness; the proof verifies and
 //!     its challenges are none of the rejected ones; `n ≥ 8` gives
 //!     `TooManyRetries` after 8 attempts, without a panic;
+//!   - `prover_panics` (Review Focus 3): Plonky3's LDE-coset panic is a
+//!     rejected attempt, retried; any other panic is returned at once as
+//!     `ZkProveError::Panic`, not retried;
 //!   - `zk_verify_with_non_zk_key_rejected`: a proof of the other mode's
 //!     degree (a ZK proof against a non-ZK verifier, or the reverse) is the
 //!     distinct `VerifyError::ZkMismatch`, never a panic.
@@ -64,9 +67,12 @@ use pq_primitives::{
     Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, MerklePath, Suite, bytes_to_elems, path_root,
     proof_rng_stream,
 };
-use pq_prover::retry::{Challenges, MAX_ATTEMPTS, prove_until_good, replay};
+use pq_prover::retry::{
+    Challenges, LDE_COSET_PANIC, MAX_ATTEMPTS, prove_until_good, prove_until_good_with_hook, replay,
+};
 use pq_prover::{
-    GlZkConfig, KbZkConfig, ProofRng, ZkConfig, ZkParams, ZkProof, ZkProveError, salt_elems,
+    GlZkConfig, KbZkConfig, ProofRng, ZkConfig, ZkParams, ZkProof, ZkProveError, os_entropy,
+    salt_elems,
 };
 use pq_statements::vectors::read_vectors;
 use rand::rngs::{SmallRng, StdRng};
@@ -403,12 +409,9 @@ macro_rules! zk_tests {
                     proof.degree_bits,
                     [circuit.height().trailing_zeros() as usize + 1]
                 );
-                // Rebuilt by `ZkConfig::verify`, and by `Circuit::verify`
-                // from a fresh key configuration.
+                // Rebuilt by `ZkConfig::verify` from the circuit and the
+                // configuration.
                 zk.verify(circuit, publics, &proof).expect("fresh key");
-                circuit
-                    .verify(&zk.key_config(), publics, &proof)
-                    .expect("fresh key, circuit API");
                 let mut tampered = publics.to_vec();
                 tampered[0] += F::ONE;
                 assert!(matches!(
@@ -623,6 +626,65 @@ macro_rules! zk_tests {
                 for n in [2, 9] {
                     forced_retries(n, |c| c.zeta);
                 }
+            }
+
+            /// A panic of Plonky3's prover: the LDE-coset one ("Tried to
+            /// invert zero", as `&str` or `String`) is a rejected attempt,
+            /// retried with fresh randomness (`TooManyRetries` once every
+            /// attempt hits it); any other returns at once as
+            /// `ZkProveError::Panic` with its message, never retried.
+            #[test]
+            #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
+            fn prover_panics() {
+                let (circuit, publics, witness) = gate_circuit::<S>();
+                let zk = config(b"logos-pq/test/gate/v1");
+                let key = zk.setup_key(&circuit).expect("setup");
+                let run = |hook: &mut dyn FnMut(usize)| {
+                    prove_until_good_with_hook(
+                        &zk,
+                        &circuit,
+                        &key,
+                        &publics,
+                        &witness,
+                        os_entropy,
+                        Challenges::is_good,
+                        hook,
+                    )
+                };
+
+                let (proof, attempts) = run(&mut |a| {
+                    if a == 0 {
+                        std::panic::panic_any(LDE_COSET_PANIC);
+                    }
+                    if a == 1 {
+                        panic!("{LDE_COSET_PANIC}");
+                    }
+                })
+                .expect("retried past the LDE-coset panics");
+                assert_eq!(attempts, 3);
+                zk.verify(&circuit, &publics, &proof).expect("verifier");
+
+                assert!(matches!(
+                    run(&mut |_| panic!("{LDE_COSET_PANIC}")),
+                    Err(ZkProveError::TooManyRetries {
+                        attempts: MAX_ATTEMPTS
+                    })
+                ));
+
+                let mut calls = 0;
+                let result = run(&mut |_| {
+                    calls += 1;
+                    panic!("an unexpected prover bug");
+                });
+                assert_eq!(calls, 1, "an unknown panic is not retried");
+                match result {
+                    Err(ZkProveError::Panic(msg)) => {
+                        assert!(msg.contains("an unexpected prover bug"), "{msg}")
+                    }
+                    other => panic!("expected ZkProveError::Panic, got {:?}", other.err()),
+                }
+                let result = run(&mut |_| std::panic::panic_any(7u32));
+                assert!(matches!(result, Err(ZkProveError::Panic(_))));
             }
 
             /// A proof of the other mode's degree bits, under either

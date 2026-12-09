@@ -8,7 +8,8 @@
 //!   configuration's binding observed: the prover's, the verifier's and the
 //!   retry loop's replay alike.
 //! - The verifier key ([`ZkConfig::setup_key`]) is the circuit's prover data
-//!   under the configuration of [`ZkConfig::key_config`], whose generators
+//!   under a key configuration (crate-private: it proves with public
+//!   randomness), whose generators
 //!   come from a public root: the hedge stream of the statement ID and the
 //!   suite name (`[|id|] ‖ bytes_to_elems(id) ‖ [|suite|] ‖
 //!   bytes_to_elems(suite)`). The preprocessed commitment's salts are thus
@@ -164,8 +165,11 @@ pub enum ZkProveError {
     Entropy(String),
     /// The replay of an attempt's proof failed (a prover bug).
     Replay(String),
-    /// Every attempt drew a rejected challenge (or panicked in Plonky3's
-    /// prover, as `ζ` in the LDE coset does).
+    /// Plonky3's prover panicked, other than on `ζ` in the LDE coset
+    /// ([`retry::LDE_COSET_PANIC`]): its message; not retried.
+    Panic(String),
+    /// Every attempt drew a rejected challenge or hit Plonky3's panic on `ζ`
+    /// in the LDE coset ([`retry::LDE_COSET_PANIC`]).
     TooManyRetries {
         /// The attempts made.
         attempts: usize,
@@ -320,8 +324,10 @@ where
     /// the public root (statement ID and suite: module documentation), so
     /// [`Circuit::setup`] under it gives the verifier key, and
     /// [`Circuit::verify`] under it rebuilds the key before verifying. The
-    /// verifier draws nothing from them.
-    pub fn key_config(&self) -> ZkStarkConfig<S, EF, W, D, SALT> {
+    /// verifier draws nothing from them. Crate-private: a proof made under
+    /// it would draw all its randomness from the public root and hide
+    /// nothing.
+    pub(crate) fn key_config(&self) -> ZkStarkConfig<S, EF, W, D, SALT> {
         self.stark_config(&mut self.key_root())
     }
 }

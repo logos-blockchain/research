@@ -15,6 +15,7 @@
 //! made with: a replay that drew other challenges would fail it.
 
 use core::marker::PhantomData;
+use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
 
 use p3_air::BaseAir;
@@ -97,14 +98,29 @@ impl<F: TwoAdicField + PrimeField64, EF: ExtensionField<F>> Challenges<F, EF> {
     }
 }
 
+/// The message of Plonky3's prover panic when `ζ` lies in the LDE coset:
+/// `Field::inverse` of `ζ − x = 0` in `compute_inverse_denominators`
+/// (`fri/src/two_adic_pcs.rs`).
+pub const LDE_COSET_PANIC: &str = "Tried to invert zero";
+
+/// The message of a panic payload (`&str` or `String`; another payload has
+/// none).
+fn panic_message(payload: &(dyn Any + Send)) -> Option<&str> {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+}
+
 /// A zero-knowledge proof of `circuit` (`publics`, `witness`) and its
 /// attempt count: the trace checked once, then, for attempt
 /// `a = 0, 1, …`, a fresh configuration from the root of
 /// `binding ‖ [a] ‖ publics ‖ witness ‖ entropy()` proves it; the proof is
 /// replayed ([`replay`]) and returned if `accept` takes its challenges.
-/// A panic of Plonky3's prover (`ζ` in the LDE coset: "Tried to invert
-/// zero") is caught and counts as a rejected attempt. After
-/// [`MAX_ATTEMPTS`] rejected attempts, [`ZkProveError::TooManyRetries`].
+/// Plonky3's prover panic [`LDE_COSET_PANIC`] (`ζ` in the LDE coset) is
+/// caught and counts as a rejected attempt; any other panic is returned at
+/// once as [`ZkProveError::Panic`] with its message. After [`MAX_ATTEMPTS`]
+/// rejected attempts, [`ZkProveError::TooManyRetries`].
 ///
 /// [`ZkConfig::prove_with`] passes operating-system entropy and
 /// [`Challenges::is_good`]; tests inject their own.
@@ -114,8 +130,39 @@ pub fn prove_until_good<S, EF, const W: usize, const D: usize, const SALT: usize
     key: &ZkKey<S, EF, W, D, SALT>,
     publics: &[S::F],
     witness: &[S::F],
+    entropy: impl FnMut() -> Result<[u8; 32], String>,
+    accept: impl FnMut(&Challenges<S::F, EF>) -> bool,
+) -> Result<(ZkProof<S, EF, W, D, SALT>, usize), ZkProveError>
+where
+    S: AirSuite,
+    ZkStarkConfig<S, EF, W, D, SALT>: CircuitConfig<S> + ReplayConfig<S, EF, W, D, SALT>,
+{
+    prove_until_good_with_hook(
+        config,
+        circuit,
+        key,
+        publics,
+        witness,
+        entropy,
+        accept,
+        |_| {},
+    )
+}
+
+/// [`prove_until_good`] with `before_prove(a)` called at the start of
+/// attempt `a`'s proving, inside the caught region: tests make it panic to
+/// stand for a panic of Plonky3's prover.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn prove_until_good_with_hook<S, EF, const W: usize, const D: usize, const SALT: usize>(
+    config: &ZkConfig<S, EF, W, D, SALT>,
+    circuit: &Circuit<S>,
+    key: &ZkKey<S, EF, W, D, SALT>,
+    publics: &[S::F],
+    witness: &[S::F],
     mut entropy: impl FnMut() -> Result<[u8; 32], String>,
     mut accept: impl FnMut(&Challenges<S::F, EF>) -> bool,
+    mut before_prove: impl FnMut(usize),
 ) -> Result<(ZkProof<S, EF, W, D, SALT>, usize), ZkProveError>
 where
     S: AirSuite,
@@ -131,16 +178,22 @@ where
         let e = entropy().map_err(ZkProveError::Entropy)?;
         let mut root =
             ProofRng::attempt_root(config.binding(), attempt as u64, publics, witness, &e);
-        let attempt_config = ZkStarkConfig::<S, EF, W, D, SALT>::attempt(config, &mut root);
+        let attempt_config =
+            ZkStarkConfig::<S, EF, W, D, SALT>::attempt(Sealed(()), config, &mut root);
         // The root serves the two forks only.
         drop(root);
         let proven = panic::catch_unwind(AssertUnwindSafe(|| {
+            before_prove(attempt);
             circuit.prove_trace(&attempt_config, key, publics, &trace)
         }));
         let proof = match proven {
             Ok(Ok(proof)) => proof,
             Ok(Err(e)) => return Err(ZkProveError::Prove(e)),
-            Err(_) => continue,
+            Err(payload) => match panic_message(&*payload) {
+                Some(LDE_COSET_PANIC) => continue,
+                Some(msg) => return Err(ZkProveError::Panic(msg.to_string())),
+                None => return Err(ZkProveError::Panic("a non-string panic payload".into())),
+            },
         };
         let challenges = ZkStarkConfig::<S, EF, W, D, SALT>::replay_proof(
             config,
@@ -178,6 +231,13 @@ where
     ZkStarkConfig::<S, EF, W, D, SALT>::replay_proof(config, circuit, key, publics, proof)
 }
 
+/// The token of [`ReplayConfig::attempt`]; constructed in this crate only,
+/// so that no caller outside it builds a proving configuration from a root
+/// of its choice (a public one would hide nothing).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct Sealed(());
+
 /// The Plonky3 bounds of the retry loop, on the configuration type
 /// (implemented for every [`ZkStarkConfig`] whose types allow it, the
 /// four suites with their extensions included): the attempt's
@@ -186,8 +246,10 @@ pub trait ReplayConfig<S: AirSuite, EF, const W: usize, const D: usize, const SA
     StarkGenericConfig + Sized
 {
     /// The configuration of an attempt, its generators forked from `root`.
+    /// Sealed: only this crate builds a proving configuration.
     #[doc(hidden)]
-    fn attempt(config: &ZkConfig<S, EF, W, D, SALT>, root: &mut ProofRng<S>) -> Self;
+    fn attempt(token: Sealed, config: &ZkConfig<S, EF, W, D, SALT>, root: &mut ProofRng<S>)
+    -> Self;
 
     /// [`replay`].
     #[doc(hidden)]
@@ -228,7 +290,7 @@ where
     StatementAirOf<S>: p3_air::Air<p3_lookup::InteractionSymbolicBuilder<S::F, EF>>,
     p3_air::symbolic::SymbolicExpressionExt<S::F, EF>: p3_field::Algebra<EF>,
 {
-    fn attempt(config: &ZkConfig<S, EF, W, D, SALT>, root: &mut ProofRng<S>) -> Self {
+    fn attempt(_: Sealed, config: &ZkConfig<S, EF, W, D, SALT>, root: &mut ProofRng<S>) -> Self {
         config.stark_config(root)
     }
 

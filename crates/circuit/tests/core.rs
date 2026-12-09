@@ -636,8 +636,7 @@ macro_rules! suite_tests {
                     .expect("ZK prover");
                 zk.verify_with(circuit, &key.common, publics, &proof)
                     .expect("ZK verifier, the prover's key");
-                circuit
-                    .verify(&zk.key_config(), publics, &proof)
+                zk.verify(circuit, publics, &proof)
                     .expect("ZK verifier, a key derived afresh");
                 let mut tampered = publics.to_vec();
                 tampered[tamper] += F::ONE;

@@ -208,7 +208,7 @@ impl<S: AirSuite> Circuit<S> {
     /// derive their own. With a hiding Merkle tree the preprocessed
     /// commitment's salts come from `config`'s generator: the same key on
     /// every call only for a fresh configuration of a public generator
-    /// (`pq_prover::ZkConfig::key_config`).
+    /// (`pq_prover::ZkConfig::setup_key` and `ZkConfig::verify` build one).
     pub fn setup<SC: CircuitConfig<S>>(&self, config: &SC) -> Result<ProverData<SC>, ProveError> {
         config
             .setup_air(Token(()), self.air(), self.degree_bits(config))
