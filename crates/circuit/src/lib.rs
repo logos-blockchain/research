@@ -33,9 +33,7 @@ pub use hash::{HashOut, LaneBinding};
 pub use layout::{CellRole, WireCell};
 pub use prove::{CircuitConfig, Prepared, Proof, ProveError, VerifyError, suite_config};
 #[cfg(feature = "test-config")]
-pub use prove::{
-    GlZkSmokeConfig, KbZkSmokeConfig, TestConfigSuite, ZkSmokeSuite, test_config, zk_smoke_config,
-};
+pub use prove::{TestConfigSuite, test_config};
 pub use trace::{CheckError, Trace, WitnessError};
 
 use std::ops::Range;
@@ -140,7 +138,8 @@ impl<S: AirSuite> Circuit<S> {
     }
 
     /// Plonky3's LogUp multiplicity weight: the sum of the declared per-row
-    /// count bounds (`build()` asserts `weight · height < p`).
+    /// count bounds (`build()` asserts `weight · 2h < p`, the zero-knowledge
+    /// height `2h`: handover 4).
     pub fn logup_count_weight(&self) -> u64 {
         self.air.total_count_weight()
     }

@@ -4,13 +4,13 @@
 //!
 //! - An honest circuit (`c = a·b`, `d = c + 5`, `a` witness, `b` and `d`
 //!   public) proves and verifies, with the Keccak test configuration, the
-//!   suite configuration, and the zero-knowledge smoke configuration
-//!   (preprocessed columns, both buses and the hiding PCS together, with a
-//!   shared verifier key: see `zk_smoke_preprocessed_and_bus`). So does,
-//!   under the zero-knowledge smoke configuration, a small hash circuit (a
-//!   sponge and a 2-level Merkle path: periodic columns, next-row reads,
-//!   input and output ports, `Link`); a key derived afresh rejects both
-//!   (plan 2c, R2).
+//!   suite configuration, and prover A's zero-knowledge configuration
+//!   (`pq_prover::ZkConfig`: preprocessed columns, both buses and the hiding
+//!   PCS together: see `zk_smoke_preprocessed_and_bus`). So does, in zero
+//!   knowledge, a small hash circuit (a sponge and a 2-level Merkle path:
+//!   periodic columns, next-row reads, input and output ports, `Link`). In
+//!   zero knowledge too, a key derived afresh from the circuit verifies:
+//!   the preprocessed commitment's salts are public (R2).
 //! - A tampered use cell, a tampered public value and an out-of-range value
 //!   are rejected by `check`; a proof does not verify against another public
 //!   vector, a public vector of another length, or another circuit.
@@ -24,11 +24,13 @@
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use p3_lookup::LookupTerminal;
 use pq_air::AirSuite;
+use pq_air::config::{GlChallenge, KbChallenge};
 use pq_circuit::{
     CellRole, CheckError, Circuit, CircuitBuilder, LaneBinding, LayoutFault, Prepared, Shape,
-    VerifyError, Wire, WitnessError, suite_config, test_config, zk_smoke_config,
+    VerifyError, Wire, WitnessError, suite_config, test_config,
 };
-use pq_primitives::{Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, MerklePath, path_root};
+use pq_primitives::{Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, MerklePath, bytes_to_elems, path_root};
+use pq_prover::{GlZkConfig, KbZkConfig, ZkConfig, ZkParams};
 
 /// `c = a·b`, `d2 = c + k`, `d2 = d`: `a` witness, `b` and `d` public (in
 /// that order).
@@ -395,12 +397,24 @@ fn unbalanced_counts<S: AirSuite>() {
 }
 
 macro_rules! suite_tests {
-    ($module:ident, $suite:ty) => {
+    ($module:ident, $suite:ty, $zk:ty) => {
         mod $module {
             use super::*;
 
             type S = $suite;
             type F = <S as pq_primitives::Suite>::F;
+            /// Prover A's zero-knowledge configuration of the suite.
+            type Zk = $zk;
+
+            /// The zero-knowledge configuration with statement ID `id` (and
+            /// its elements as the transcript binding), baseline parameters.
+            fn zk_config(id: &[u8]) -> Zk {
+                ZkConfig::new(
+                    id,
+                    bytes_to_elems::<F>(id),
+                    ZkParams::baseline(Zk::EXTENSION_DEGREE),
+                )
+            }
 
             #[test]
             fn honest_trace_checks() {
@@ -609,35 +623,26 @@ macro_rules! suite_tests {
                 assert_eq!(terminal, PrimeCharacteristicRing::ZERO);
             }
 
-            /// Proves `circuit` under the ZK smoke configuration with a
-            /// shared key; checks that the proof verifies with it, that a
-            /// changed public value `tamper` is rejected, and that a key
-            /// derived afresh rejects the proof (R2).
+            /// Proves `circuit` in zero knowledge; checks that the proof
+            /// verifies with the prover's key, with a key derived afresh
+            /// from the circuit (R2: the preprocessed commitment's salts are
+            /// public), and that a changed public value `tamper` is
+            /// rejected.
             fn zk_smoke(circuit: &Circuit<S>, publics: &[F], witness: &[F], tamper: usize) {
-                let config = zk_smoke_config::<S>();
-                // The hiding Merkle tree salts every commitment, the
-                // preprocessed one included: the key is computed once and
-                // shared by prover and verifier.
-                let data = circuit.setup(&config).expect("setup");
-                let proof = circuit
-                    .prove_with(&config, &data, publics, witness)
+                let zk = zk_config(b"logos-pq/test/core/v1");
+                let key = zk.setup_key(circuit).expect("setup");
+                let proof = zk
+                    .prove_with(circuit, &key, publics, witness)
                     .expect("ZK prover");
+                zk.verify_with(circuit, &key.common, publics, &proof)
+                    .expect("ZK verifier, the prover's key");
                 circuit
-                    .verify_with(&config, &data.common, publics, &proof)
-                    .expect("ZK verifier");
+                    .verify(&zk.key_config(), publics, &proof)
+                    .expect("ZK verifier, a key derived afresh");
                 let mut tampered = publics.to_vec();
                 tampered[tamper] += F::ONE;
                 assert!(matches!(
-                    circuit.verify_with(&config, &data.common, &tampered, &proof),
-                    Err(VerifyError::Rejected(_))
-                ));
-                // Known gap (plan 2c, R2): a key derived afresh from the
-                // circuit does not match the prover's, because Plonky3's
-                // `MerkleTreeHidingMmcs::commit` draws random salts for the
-                // preprocessed matrix too. The verifier rejects with
-                // `InvalidPowWitness(Query)` (the transcripts diverge).
-                assert!(matches!(
-                    circuit.verify(&config, publics, &proof),
+                    zk.verify(circuit, &tampered, &proof),
                     Err(VerifyError::Rejected(_))
                 ));
             }
@@ -646,7 +651,8 @@ macro_rules! suite_tests {
             /// bus and the hiding PCS together, on the gate part
             /// (`mul_chain`) and on the hash part ([`hash_path`]: periodic
             /// columns, next-row reads, input and output ports, `Link`; on
-            /// kb-rpo the second input port), with a shared key.
+            /// kb-rpo the second input port), verified with a key derived
+            /// afresh.
             #[test]
             #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
             fn zk_smoke_preprocessed_and_bus() {
@@ -670,8 +676,7 @@ macro_rules! suite_tests {
             /// A prepared circuit (built and committed once) proves and
             /// verifies repeatedly with its one key, rejects a changed
             /// public value, and its proofs verify against a key derived
-            /// afresh (non-ZK); under the ZK smoke configuration its shared
-            /// key is the one the prover used.
+            /// afresh.
             #[test]
             #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
             fn prepared_proves_repeatedly() {
@@ -692,17 +697,12 @@ macro_rules! suite_tests {
                         Err(VerifyError::Rejected(_))
                     ));
                 }
-                let zk = Prepared::new(mul_chain::<S>().circuit, zk_smoke_config::<S>())
-                    .expect("ZK setup");
-                let proof = zk.prove(&publics, &witness).expect("ZK prover");
-                zk.verify(&publics, &proof)
-                    .expect("ZK verifier, shared key");
             }
         }
     };
 }
 
-suite_tests!(gl_p2, GlP2);
-suite_tests!(kb_p2, KbP2);
-suite_tests!(gl_rpo, GlRpo);
-suite_tests!(kb_rpo, KbRpo);
+suite_tests!(gl_p2, GlP2, GlZkConfig<GlP2, GlChallenge>);
+suite_tests!(kb_p2, KbP2, KbZkConfig<KbP2, KbChallenge>);
+suite_tests!(gl_rpo, GlRpo, GlZkConfig<GlRpo, GlChallenge>);
+suite_tests!(kb_rpo, KbRpo, KbZkConfig<KbRpo, KbChallenge>);

@@ -11,36 +11,23 @@ p3-air.workspace = true
 p3-batch-stark.workspace = true
 p3-challenger.workspace = true
 p3-commit.workspace = true
-p3-dft = { workspace = true, optional = true }
 p3-field.workspace = true
-p3-fri = { workspace = true, optional = true }
 p3-goldilocks = { workspace = true, optional = true }
 p3-koala-bear = { workspace = true, optional = true }
 p3-lookup.workspace = true
 p3-matrix.workspace = true
-p3-merkle-tree = { workspace = true, optional = true }
-p3-symmetric = { workspace = true, optional = true }
 p3-uni-stark.workspace = true
 num-bigint.workspace = true
 pq-air.workspace = true
 pq-primitives.workspace = true
 pq-statements.workspace = true
 postcard = { workspace = true, optional = true }
-rand = { workspace = true, optional = true, features = ["std_rng"] }
 rayon = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 
 [features]
-# The Keccak test configurations (`test_config`) and the zero-knowledge smoke
-# configuration (`zk_smoke_config`, fixed seeds): tests only, off by default.
-test-config = [
-    "pq-air/test-config",
-    "dep:p3-dft",
-    "dep:p3-fri",
-    "dep:p3-merkle-tree",
-    "dep:p3-symmetric",
-    "dep:rand",
-]
+# The Keccak test configurations (`test_config`): tests only, off by default.
+test-config = ["pq-air/test-config"]
 
 # The statement cost table (`costs`, binary `statement_costs`): measurement
 # tooling, not a production dependency.
@@ -52,6 +39,8 @@ parallel = ["pq-air/parallel", "dep:rayon"]
 [dev-dependencies]
 # The crate's own tests build it with the test configurations.
 pq-circuit = { path = ".", features = ["test-config", "costs"] }
+# Prover A's zero-knowledge configuration (the zero-knowledge tests).
+pq-prover.workspace = true
 postcard.workspace = true
 rand.workspace = true
 serde.workspace = true

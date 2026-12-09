@@ -867,16 +867,18 @@ impl<F: Field> Placement<F> {
 }
 
 /// Plonky3's LogUp multiplicity bound `Σ weight · height < p`, checked by
-/// the prover (panic) and the verifier: fail at build time instead.
+/// the prover (panic) and the verifier: fail at build time instead, at the
+/// zero-knowledge height `2h` (the hiding PCS interleaves `h` random rows),
+/// so that the bound holds in both modes (handover 4).
 ///
 /// # Panics
 ///
-/// If the circuit's total count weight times its height reaches `p`.
+/// If the circuit's total count weight times `2h` reaches `p`.
 fn check_weight_bound<S: AirSuite>(air: &StatementAir<S>) {
-    let (total_weight, height) = (air.total_count_weight(), air.height());
+    let (total_weight, zk_height) = (air.total_count_weight(), 2 * air.height());
     assert!(
-        u128::from(total_weight) * height as u128 <= u128::from(S::F::ORDER_U64 - 1),
-        "LogUp multiplicity bound: total count weight {total_weight} × height {height} \
+        u128::from(total_weight) * zk_height as u128 <= u128::from(S::F::ORDER_U64 - 1),
+        "LogUp multiplicity bound: total count weight {total_weight} × ZK height {zk_height} \
          reaches the field order"
     );
 }

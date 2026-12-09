@@ -479,7 +479,7 @@ impl<S: AirSuite> CircuitBuilder<S> {
     /// If a [`Self::public`] wire has no use; if a wire id of the bus has
     /// two sources or counts that do not sum to zero (an internal error or
     /// an injected `LayoutFault`); or if the LogUp multiplicity bound
-    /// `Σ weight · height < p` fails.
+    /// `Σ weight · height < p` fails at the zero-knowledge height `2h`.
     pub fn build(self) -> Circuit<S> {
         #[cfg(any(test, feature = "test-config"))]
         let faults = self.faults;

@@ -348,12 +348,15 @@ with, in this order:
    `1, 2, …` for each retry of the replay-and-retry loop (security review Z1, Z4);
 3. the public values: the proof's public-value vector, as Plonky3 absorbs it (§2.6 O6,
    note item 8);
-4. the witness: the items of §6.2, §7.2 or §8.2 in table order (ZKTransfer: every row
-   of input 0, then of inputs 1, 2, 3, then every row of outputs 0 to 7, then
-   `nonce_randomness`; every slot, active or not), each as elements: a digest or a
-   secret as its elements, a 64-bit integer (and PoQ `index`) as its limbs of §2.1, a
-   bit as `0` or `1`, PoQ `role` as `0` (Core), `1` (Leader) or `2` (Pow), a path as its
-   `nodes` from level 0 up then its `selectors` (§3.1), a list of digests in order;
+4. the witness: the circuit's witness vector, in the circuit's fixed order (plan 2c
+   ruling R10). For ZKTransfer and PoL it holds the items of §6.2 and §7.2 in table order
+   (ZKTransfer: every row of input 0, then of inputs 1, 2, 3, then every row of outputs
+   0 to 7, then `nonce_randomness`; every slot, active or not): a digest or a secret as
+   its elements, a 64-bit integer as its limbs of §2.1, a bit as `0` or `1`, a path as
+   its `nodes` from level 0 up then its `selectors` (§3.1), a list of digests in order.
+   For PoQ it holds the items of §8.2 in table order likewise, except that `role` is its
+   three role flags and `index` one element, as the circuit holds them. The hedge needs
+   only an injective encoding of the secret inputs of fixed length, which this is;
 5. `e`: 32 bytes of fresh operating-system entropy, drawn anew for each attempt (5
    elements on Goldilocks, 11 on KoalaBear, §2.2).
 
@@ -408,8 +411,14 @@ thus its own hedge stream (the root's `len` differs from the children's, and the
 children's 32-byte seeds are distinct except with probability `≈ 2^{-247}`), and every
 stream element is used once, either as a fork seed or a ChaCha12 key or as one random
 value: an opened salt reveals salts only, never a seed, a ChaCha12 key or the root. The
-verifying key's preprocessed commitment is not part of an attempt: it is built once with
-public salts (plan 2c handover item 1, R2), which hide nothing.
+verifying key's preprocessed commitment is not part of an attempt: it is built with
+public salts (plan 2c handover item 1, R2), which hide nothing (the preprocessed columns
+hold no secret). Its configuration takes its generators as items 2–4 do, from a
+*public root*: the hedge stream of `[|id|] ‖ bytes_to_elems(id) ‖ [|suite|] ‖
+bytes_to_elems(suite)`, the statement ID and the suite name encoded as in items 1–2 of
+the §2.6 O6 binding, with no secret, attempt counter or entropy. The salts are thus
+fixed by the statement, the suite and the configuration, and a verifier rebuilds the key
+from them alone; its generators are never drawn from while verifying.
 
 **ChaCha12 in the hiding PCS (accepted, project ruling R5 of plan 2c; normative).**
 Prover A runs Plonky3 unpatched, and at the revision of §1.1 its hiding PCS forks a

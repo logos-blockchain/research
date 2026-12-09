@@ -129,6 +129,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "getrandom"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "r-efi",
+ "rand_core",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -662,20 +674,17 @@ dependencies = [
  "p3-batch-stark",
  "p3-challenger",
  "p3-commit",
- "p3-dft",
  "p3-field",
- "p3-fri",
  "p3-goldilocks",
  "p3-koala-bear",
  "p3-lookup",
  "p3-matrix",
- "p3-merkle-tree",
- "p3-symmetric",
  "p3-uni-stark",
  "postcard",
  "pq-air",
  "pq-circuit",
  "pq-primitives",
+ "pq-prover",
  "pq-statements",
  "rand",
  "rayon",
@@ -702,16 +711,21 @@ dependencies = [
 name = "pq-prover"
 version = "0.1.0"
 dependencies = [
+ "p3-air",
  "p3-batch-stark",
  "p3-challenger",
  "p3-commit",
  "p3-dft",
  "p3-field",
  "p3-fri",
+ "p3-goldilocks",
+ "p3-koala-bear",
+ "p3-lookup",
  "p3-maybe-rayon",
  "p3-merkle-tree",
  "p3-symmetric",
  "p3-uni-stark",
+ "postcard",
  "pq-air",
  "pq-circuit",
  "pq-primitives",
@@ -751,12 +765,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "r-efi"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+
+[[package]]
 name = "rand"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
 dependencies = [
  "chacha20",
+ "getrandom",
  "rand_core",
 ]
 

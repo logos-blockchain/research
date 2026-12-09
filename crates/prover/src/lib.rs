@@ -12,14 +12,31 @@
 //! - [`ProofHashTypes`]: these types pinned per suite (review S3: GL width
 //!   12, digest and capacity 4; KB width 24, digest and capacity 9).
 //!
-//! Each type gives the outputs of its native reference in `pq-primitives`
-//! (`proof_leaf_hash`, `proof_compress`, `ProofTranscript`).
+//! - [`ProofRng`]: the random generators of spec §1.5 (*RNG hedge*), the
+//!   `PROOF_RNG_V1` sponge read as a stream.
+//! - [`ZkConfig`]: the zero-knowledge configuration (hiding FRI PCS over
+//!   hiding Merkle trees of the proof hash, `SALT_ELEMS` 3 / 5), with public
+//!   salts for the verifier key's preprocessed commitment (R2), hedged
+//!   randomness per proof and the replay-and-retry loop of [`retry`]
+//!   (review Z1, Z4).
+//!
+//! Each hash type gives the outputs of its native reference in
+//! `pq-primitives` (`proof_leaf_hash`, `proof_compress`, `ProofTranscript`,
+//! `proof_rng_stream`).
 
 mod challenger;
 mod proof_hash;
+pub mod retry;
+mod rng;
+mod zk;
 
 pub use challenger::ProofChallenger;
 pub use proof_hash::{ProofCompression, ProofLeafHasher};
+pub use rng::{ProofRng, os_entropy};
+pub use zk::{
+    GlZkConfig, KbZkConfig, ZkConfig, ZkFriMmcs, ZkKey, ZkMmcs, ZkParams, ZkPcs, ZkProof,
+    ZkProveError, ZkStarkConfig, salt_elems,
+};
 
 use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo, Suite};
 

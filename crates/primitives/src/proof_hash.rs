@@ -8,6 +8,9 @@
 //! constant `1`, so a block carries `R − 1` data elements in lanes
 //! `D..W − 1`; a node permutes `l ‖ r ‖ 1 ‖ 0^{W−2D−1}`.
 //!
+//! The RNG hedge stream ([`proof_rng_stream`]) is the reference of the
+//! prover's random generators.
+//!
 //! The prover's Plonky3 types (crate `pq-prover`) must give the same outputs.
 
 use std::collections::VecDeque;
@@ -51,6 +54,25 @@ fn proof_sponge<S: Suite>(dst: Dst, input: &[S::F]) -> Vec<S::F> {
         S::permute(&mut state);
     }
     state
+}
+
+/// The first `n` elements of the RNG hedge stream of §1.5 over `input`
+/// (*RNG hedge*): the hedge sponge (capacity `[len, tag(PROOF_RNG_V1)]`,
+/// blocks as a leaf's), then lanes `D..W − 1` in order, and, once they are
+/// used up, lane `W − 1` set to `1` and `P` applied to the rest of the state
+/// as it is (a squeeze), lanes `D..W − 1` again.
+pub fn proof_rng_stream<S: Suite>(input: &[S::F], n: usize) -> Vec<S::F> {
+    let (w, d) = (S::WIDTH, S::DIGEST_LEN);
+    let mut state = proof_sponge::<S>(Dst::ProofRngV1, input);
+    let mut out = Vec::with_capacity(n);
+    while out.len() < n {
+        if !out.is_empty() {
+            state[w - 1] = S::F::ONE;
+            S::permute(&mut state);
+        }
+        out.extend(state[d..w - 1].iter().take(n - out.len()));
+    }
+    out
 }
 
 /// The Merkle-node compression of §1.5: Jive_2 (§1.4) on

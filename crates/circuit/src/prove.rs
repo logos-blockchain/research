@@ -1,18 +1,16 @@
 //! Proving and verifying a circuit with Plonky3's batch STARK, as a **single
 //! instance** (one AIR, one LogUp terminal that must be zero: review Z2),
-//! and the configurations.
+//! and the non-ZK configurations.
 //!
 //! The verifier key — the preprocessed commitment, the degree, the AIR and
 //! its packed lookups — is derived from the circuit alone (its AIR and
-//! height) by prover and verifier alike, never from a proof or a witness
-//! (handover 6). **Not under the ZK smoke configuration**: Plonky3's hiding
-//! Merkle tree (`MerkleTreeHidingMmcs::commit`) salts every committed matrix
-//! at random, the preprocessed one included, so a key derived afresh does
-//! not match the prover's; the key must be computed once and shared
-//! ([`Circuit::setup`], [`Circuit::verify_with`], or [`Prepared`], which
-//! also saves the circuit build and the commitment on every proof). Plan 2c must commit the
-//! preprocessed trace without salts (it holds no secret) before handover 6
-//! holds in zero knowledge.
+//! height) and the configuration, by prover and verifier alike, never from
+//! a proof or a witness (handover 6). Under a hiding Merkle tree
+//! (`MerkleTreeHidingMmcs`) the preprocessed commitment carries salts drawn
+//! from the configuration's generator: prover A's zero-knowledge
+//! configuration (`pq_prover::ZkConfig`) draws them from a public stream of
+//! the statement and suite (R2), so that its key configuration derives the
+//! same key on every [`Circuit::setup`] and [`Circuit::verify`] rebuilds it.
 //!
 //! # Configurations
 //!
@@ -20,14 +18,10 @@
 //!   (`pq_air::config::ProofHashSuite`), non-ZK.
 //! - [`test_config`] (feature `test-config`): the Keccak test configuration
 //!   of `pq_air::config`, non-ZK; tests only (handover 8).
-//! - [`zk_smoke_config`] (feature `test-config`): Plonky3's hiding FRI PCS
-//!   over hiding Merkle trees of the suite permutation, with **fixed** RNG
-//!   seeds: it exercises preprocessed columns, the buses and the hiding PCS
-//!   together, and hides nothing (tests only; plan 2c sizes the real one).
 //!
-//! All three use the baseline FRI parameters of `pq_air::config` (`ρ = 1/8`,
-//! 38 queries, 16 bits of query grinding). Preliminary: no security level is
-//! claimed.
+//! Both use the baseline FRI parameters of `pq_air::config` (`ρ = 1/8`, 38
+//! queries, 16 bits of query grinding). Preliminary: no security level is
+//! claimed. The zero-knowledge configuration is prover A's (`pq-prover`).
 
 use core::fmt::Debug;
 
@@ -69,6 +63,14 @@ pub enum VerifyError {
     PublicLength { expected: usize, got: usize },
     /// The proof is not of one instance of this circuit's height.
     Shape,
+    /// The proof has the degree of the other mode: a zero-knowledge proof
+    /// (degree bits `log2 h + 1`) under a non-ZK configuration, or a non-ZK
+    /// proof (`log2 h`) under a zero-knowledge one. Its key is not the
+    /// verifier's.
+    ZkMismatch {
+        /// Whether the verifier's configuration is zero-knowledge.
+        verifier_zk: bool,
+    },
     /// Plonky3's verifier rejected the proof.
     Rejected(String),
 }
@@ -203,10 +205,10 @@ impl<S: AirSuite> Circuit<S> {
     /// the verifier key (preprocessed commitment and packed lookups). Derived
     /// from the AIR and its height alone: with a non-hiding configuration
     /// every call gives the same key, so [`Self::prove`] and [`Self::verify`]
-    /// derive their own. With a hiding Merkle tree (the ZK smoke
-    /// configuration) the preprocessed commitment carries random salts: the
-    /// key must then be computed once and shared ([`Self::prove_with`],
-    /// [`Self::verify_with`]).
+    /// derive their own. With a hiding Merkle tree the preprocessed
+    /// commitment's salts come from `config`'s generator: the same key on
+    /// every call only for a fresh configuration of a public generator
+    /// (`pq_prover::ZkConfig::key_config`).
     pub fn setup<SC: CircuitConfig<S>>(&self, config: &SC) -> Result<ProverData<SC>, ProveError> {
         config
             .setup_air(Token(()), self.air(), self.degree_bits(config))
@@ -300,7 +302,8 @@ impl<S: AirSuite> Circuit<S> {
     }
 
     /// The checks before Plonky3's verifier: the public count, and one
-    /// instance of this circuit's degree.
+    /// instance of this circuit's degree in the configuration's mode (the
+    /// other mode's degree is [`VerifyError::ZkMismatch`]).
     fn check_proof_shape<SC: StarkGenericConfig>(
         &self,
         config: &SC,
@@ -314,7 +317,17 @@ impl<S: AirSuite> Circuit<S> {
                 got: publics.len(),
             });
         }
-        if proof.degree_bits != [self.degree_bits(config)] {
+        let degree_bits = self.degree_bits(config);
+        if proof.degree_bits != [degree_bits] {
+            let verifier_zk = config.is_zk() == 1;
+            let other_mode = if verifier_zk {
+                degree_bits - 1
+            } else {
+                degree_bits + 1
+            };
+            if proof.degree_bits == [other_mode] {
+                return Err(VerifyError::ZkMismatch { verifier_zk });
+            }
             return Err(VerifyError::Shape);
         }
         Ok(())
@@ -324,14 +337,13 @@ impl<S: AirSuite> Circuit<S> {
 /// A circuit with its prover data under one configuration, computed once
 /// ([`Circuit::setup`]) and reused by every proof and verification: the
 /// circuit build and the preprocessed commitment are paid once, not per
-/// proof. The verifier key is the `common` part of that data. With a
-/// non-hiding configuration it is derived from the circuit and the
-/// configuration alone (handover 6): a fresh [`Circuit::setup`] gives the
-/// same key. **Under a hiding configuration it is not**: the preprocessed
-/// commitment carries the prover's random salts, so this key is the
-/// prover's, and a verifier using it trusts the prover's setup. That is
-/// acceptable for tests only (the ZK smoke configuration), until plan 2c
-/// commits the preprocessed trace without salts (R2).
+/// proof. The verifier key is the `common` part of that data, derived from
+/// the circuit and the configuration alone (handover 6): a fresh
+/// [`Circuit::setup`] gives the same key. Meant for non-ZK configurations:
+/// every proof reuses the one configuration (a hiding one would draw the
+/// randomness of all its proofs from one generator); prover A's
+/// zero-knowledge proofs go through `pq_prover::ZkConfig`, which builds a
+/// fresh configuration per proof.
 pub struct Prepared<S: AirSuite, SC: CircuitConfig<S>> {
     circuit: Circuit<S>,
     config: SC,
@@ -384,29 +396,14 @@ impl<S: AirSuite, SC: CircuitConfig<S>> Prepared<S, SC> {
 }
 
 #[cfg(feature = "test-config")]
-pub use test_configs::{
-    GlZkSmokeConfig, KbZkSmokeConfig, TestConfigSuite, ZkSmokeSuite, test_config, zk_smoke_config,
-};
+pub use test_configs::{TestConfigSuite, test_config};
 
 /// The test configurations (feature `test-config`).
 #[cfg(feature = "test-config")]
 mod test_configs {
-    use p3_challenger::DuplexChallenger;
-    use p3_commit::ExtensionMmcs;
-    use p3_dft::Radix2DitParallel;
-    use p3_field::BasedVectorSpace;
-    use p3_fri::{FriParameters, HidingFriPcs};
-    use p3_merkle_tree::MerkleTreeHidingMmcs;
-    use p3_symmetric::{PaddingFreeSponge, TruncatedPermutation};
-    use p3_uni_stark::StarkConfig;
     use pq_air::AirSuite;
-    use pq_air::config::{
-        GlChallenge, GlConfig, KbChallenge, KbConfig, LOG_BLOWUP, NUM_QUERIES, QUERY_POW_BITS,
-        SuitePermutation, test_config_gl, test_config_kb,
-    };
-    use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo, Suite};
-    use rand::SeedableRng;
-    use rand::rngs::StdRng;
+    use pq_air::config::{GlConfig, KbConfig, test_config_gl, test_config_kb};
+    use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo};
 
     /// A suite with a Keccak test configuration.
     pub trait TestConfigSuite: AirSuite {
@@ -422,138 +419,21 @@ mod test_configs {
         S::test_config()
     }
 
-    /// A suite with a zero-knowledge smoke configuration.
-    pub trait ZkSmokeSuite: AirSuite {
-        /// [`GlZkSmokeConfig`] or [`KbZkSmokeConfig`] of the suite.
-        type ZkConfig;
-        /// The configuration.
-        fn zk_smoke_config() -> Self::ZkConfig;
-    }
-
-    /// The zero-knowledge smoke configuration of `S`: Plonky3's hiding FRI
-    /// PCS, fixed seeds, tests only (module documentation).
-    pub fn zk_smoke_config<S: ZkSmokeSuite>() -> S::ZkConfig {
-        S::zk_smoke_config()
-    }
-
-    /// Hiding Merkle trees over the suite field: the suite sponge and
-    /// compression of `pq_air::config`, `D` salt elements per leaf.
-    type HidingMmcs<S, const W: usize, const RATE: usize, const D: usize> = MerkleTreeHidingMmcs<
-        <S as Suite>::F,
-        <S as Suite>::F,
-        PaddingFreeSponge<SuitePermutation<S>, W, RATE, D>,
-        TruncatedPermutation<SuitePermutation<S>, 2, D, W>,
-        StdRng,
-        2,
-        D,
-        D,
-    >;
-
-    /// The zero-knowledge smoke configuration type of suite `S`.
-    pub type ZkSmokeConfig<S, EF, const W: usize, const RATE: usize, const D: usize> = StarkConfig<
-        HidingFriPcs<
-            <S as Suite>::F,
-            Radix2DitParallel<<S as Suite>::F>,
-            HidingMmcs<S, W, RATE, D>,
-            ExtensionMmcs<<S as Suite>::F, EF, HidingMmcs<S, W, RATE, D>>,
-            StdRng,
-        >,
-        EF,
-        DuplexChallenger<<S as Suite>::F, SuitePermutation<S>, W, RATE>,
-    >;
-    /// A Goldilocks suite's smoke configuration.
-    pub type GlZkSmokeConfig<S> = ZkSmokeConfig<S, GlChallenge, 12, 8, 4>;
-    /// A KoalaBear suite's smoke configuration.
-    pub type KbZkSmokeConfig<S> = ZkSmokeConfig<S, KbChallenge, 24, 15, 9>;
-
-    /// The smoke configuration of `$suite` (concrete types: the hiding
-    /// MMCS bounds are per field).
-    macro_rules! zk_config {
-        ($suite:ty, $ef:ty, $w:literal, $rate:literal, $d:literal) => {{
-            let perm = SuitePermutation::<$suite>::new();
-            let mmcs = HidingMmcs::<$suite, $w, $rate, $d>::new(
-                PaddingFreeSponge::new(perm),
-                TruncatedPermutation::new(perm),
-                0,
-                StdRng::seed_from_u64(1),
-            );
-            let fri = FriParameters {
-                log_blowup: LOG_BLOWUP,
-                log_final_poly_len: 0,
-                max_log_arity: 1,
-                num_queries: NUM_QUERIES,
-                batch_proof_of_work_bits: 0,
-                commit_proof_of_work_bits: 0,
-                query_proof_of_work_bits: QUERY_POW_BITS,
-                mmcs: ExtensionMmcs::new(mmcs.clone()),
-            };
-            // One random codeword per extension coordinate, the minimum.
-            let pcs = HidingFriPcs::new::<$ef>(
-                Radix2DitParallel::default(),
-                mmcs,
-                fri,
-                <$ef as BasedVectorSpace<<$suite as Suite>::F>>::DIMENSION,
-                StdRng::seed_from_u64(2),
-            );
-            StarkConfig::new(pcs, DuplexChallenger::new(perm))
-        }};
-    }
-
     macro_rules! configs {
-        ($suite:ty, $test:expr, $test_ty:ty, $zk_ty:ty, $ef:ty, $w:literal, $rate:literal, $d:literal) => {
+        ($($suite:ty, $test:expr, $test_ty:ty;)*) => {$(
             impl TestConfigSuite for $suite {
                 type TestConfig = $test_ty;
                 fn test_config() -> Self::TestConfig {
                     $test
                 }
             }
-            impl ZkSmokeSuite for $suite {
-                type ZkConfig = $zk_ty;
-                fn zk_smoke_config() -> Self::ZkConfig {
-                    zk_config!($suite, $ef, $w, $rate, $d)
-                }
-            }
-        };
+        )*};
     }
 
-    configs!(
-        GlP2,
-        test_config_gl(),
-        GlConfig,
-        GlZkSmokeConfig<GlP2>,
-        GlChallenge,
-        12,
-        8,
-        4
-    );
-    configs!(
-        GlRpo,
-        test_config_gl(),
-        GlConfig,
-        GlZkSmokeConfig<GlRpo>,
-        GlChallenge,
-        12,
-        8,
-        4
-    );
-    configs!(
-        KbP2,
-        test_config_kb(),
-        KbConfig,
-        KbZkSmokeConfig<KbP2>,
-        KbChallenge,
-        24,
-        15,
-        9
-    );
-    configs!(
-        KbRpo,
-        test_config_kb(),
-        KbConfig,
-        KbZkSmokeConfig<KbRpo>,
-        KbChallenge,
-        24,
-        15,
-        9
-    );
+    configs! {
+        GlP2, test_config_gl(), GlConfig;
+        GlRpo, test_config_gl(), GlConfig;
+        KbP2, test_config_kb(), KbConfig;
+        KbRpo, test_config_kb(), KbConfig;
+    }
 }

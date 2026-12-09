@@ -1,0 +1,442 @@
+//! The honest prover's replay-and-retry loop (security review Z1, Z4).
+//!
+//! Plonky3 draws the FRI batching challenge `α` and the out-of-domain point
+//! `ζ` inside its prover, with no check. After each attempt the prover
+//! replays the verifier's transcript on its own proof
+//! ([`replay`]: Plonky3's public transcript drivers `BatchVerifierTranscript`
+//! and `PcsVerifierTranscript`, then the FRI verifier to the end, on the
+//! configuration's own challenger) and recovers `α` and `ζ`. It starts a new
+//! attempt, with fresh randomness, while `α` lies in a proper subfield of
+//! the extension (Z1: the randomizer's base columns are then not uniform in
+//! the extension) or `ζ` in the trace domain `H′` or the LDE coset (Z4); at
+//! most [`MAX_ATTEMPTS`] attempts. The verifier is unchanged.
+//!
+//! The replay's FRI check passes only with the `α` and `ζ` the proof was
+//! made with: a replay that drew other challenges would fail it.
+
+use core::marker::PhantomData;
+use std::panic::{self, AssertUnwindSafe};
+
+use p3_air::BaseAir;
+use p3_air::symbolic::AirLayout;
+use p3_batch_stark::symbolic::get_log_num_quotient_chunks_for_domain;
+use p3_batch_stark::verifier::commitments_with_opening_points;
+use p3_batch_stark::{
+    BatchProof, BatchShape, BatchVerifierTranscript, CommonData, StarkGenericConfig,
+};
+use p3_challenger::{CanObserve, FieldChallenger, GrindingChallenger};
+use p3_commit::{CommitmentWithOpeningPoints, ExtensionMmcs, Mmcs, OpenedValues, Pcs};
+use p3_field::coset::TwoAdicMultiplicativeCoset;
+use p3_field::{ExtensionField, Field, PrimeField64, TwoAdicField};
+use p3_fri::verifier::verify_fri;
+use p3_fri::{
+    BatchMultiOpening, FriParameters, FriProof, PcsShape, PcsVerifierTranscript, TwoAdicFriFolding,
+    TwoAdicFriFoldingForMmcs,
+};
+use p3_lookup::logup::LogUpGadget;
+use pq_air::AirSuite;
+use pq_circuit::{Circuit, CircuitConfig, Proof, ProveError};
+use rand::SeedableRng;
+
+use crate::ProofChallenger;
+use crate::rng::ProofRng;
+use crate::zk::{ZkConfig, ZkFriMmcs, ZkKey, ZkMmcs, ZkProof, ZkProveError, ZkStarkConfig};
+
+/// The most attempts of one proof.
+pub const MAX_ATTEMPTS: usize = 8;
+
+/// The challenges of a proof that the retry loop checks, with the domains
+/// they are checked against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Challenges<F, EF> {
+    /// The FRI batching challenge.
+    pub alpha: EF,
+    /// The out-of-domain point.
+    pub zeta: EF,
+    /// `log2 |H′|`: the trace domain after the zero-knowledge extension
+    /// (the proof's degree bits).
+    pub log_trace_domain: usize,
+    /// `log2` of the LDE coset's size: `log2 |H′|` plus `log2` of the blowup.
+    pub log_lde_domain: usize,
+    /// The LDE coset's shift (Plonky3: the field's generator).
+    pub lde_shift: F,
+}
+
+impl<F: TwoAdicField + PrimeField64, EF: ExtensionField<F>> Challenges<F, EF> {
+    /// `α` lies in a proper subfield of the extension (Z1): fixed by the
+    /// Frobenius `x ↦ x^{p^{k/q}}` for some prime `q` dividing `k`.
+    pub fn alpha_in_proper_subfield(&self) -> bool {
+        let k = EF::DIMENSION;
+        (2..=k)
+            .filter(|&q| k % q == 0 && (2..q).all(|r| q % r != 0))
+            .any(|q| {
+                let frobenius = (0..k / q).fold(self.alpha, |x, _| x.exp_u64(F::ORDER_U64));
+                frobenius == self.alpha
+            })
+    }
+
+    /// `ζ ∈ H′`: `ζ^{|H′|} = 1` (Z4; it contains the trace domain `H` the
+    /// verifier rejects).
+    pub fn zeta_in_trace_domain(&self) -> bool {
+        self.zeta.exp_power_of_2(self.log_trace_domain) == EF::ONE
+    }
+
+    /// `ζ` in the LDE coset `g·K`: `ζ^{|K|} = g^{|K|}` (Z4; Plonky3's prover
+    /// panics there, its verifier fails only if a query hits `ζ`). It
+    /// contains every smaller LDE coset of the proof.
+    pub fn zeta_in_lde_coset(&self) -> bool {
+        self.zeta.exp_power_of_2(self.log_lde_domain)
+            == EF::from(self.lde_shift.exp_power_of_2(self.log_lde_domain))
+    }
+
+    /// None of the three: the proof may be released.
+    pub fn is_good(&self) -> bool {
+        !self.alpha_in_proper_subfield()
+            && !self.zeta_in_trace_domain()
+            && !self.zeta_in_lde_coset()
+    }
+}
+
+/// A zero-knowledge proof of `circuit` (`publics`, `witness`) and its
+/// attempt count: the trace checked once, then, for attempt
+/// `a = 0, 1, …`, a fresh configuration from the root of
+/// `binding ‖ [a] ‖ publics ‖ witness ‖ entropy()` proves it; the proof is
+/// replayed ([`replay`]) and returned if `accept` takes its challenges.
+/// A panic of Plonky3's prover (`ζ` in the LDE coset: "Tried to invert
+/// zero") is caught and counts as a rejected attempt. After
+/// [`MAX_ATTEMPTS`] rejected attempts, [`ZkProveError::TooManyRetries`].
+///
+/// [`ZkConfig::prove_with`] passes operating-system entropy and
+/// [`Challenges::is_good`]; tests inject their own.
+pub fn prove_until_good<S, EF, const W: usize, const D: usize, const SALT: usize>(
+    config: &ZkConfig<S, EF, W, D, SALT>,
+    circuit: &Circuit<S>,
+    key: &ZkKey<S, EF, W, D, SALT>,
+    publics: &[S::F],
+    witness: &[S::F],
+    mut entropy: impl FnMut() -> Result<[u8; 32], String>,
+    mut accept: impl FnMut(&Challenges<S::F, EF>) -> bool,
+) -> Result<(ZkProof<S, EF, W, D, SALT>, usize), ZkProveError>
+where
+    S: AirSuite,
+    ZkStarkConfig<S, EF, W, D, SALT>: CircuitConfig<S> + ReplayConfig<S, EF, W, D, SALT>,
+{
+    let trace = circuit
+        .trace(publics, witness)
+        .map_err(|e| ZkProveError::Prove(ProveError::Witness(e)))?;
+    circuit
+        .check(&trace, publics)
+        .map_err(|e| ZkProveError::Prove(ProveError::Unsatisfied(e)))?;
+    for attempt in 0..MAX_ATTEMPTS {
+        let e = entropy().map_err(ZkProveError::Entropy)?;
+        let mut root =
+            ProofRng::attempt_root(config.binding(), attempt as u64, publics, witness, &e);
+        let attempt_config = ZkStarkConfig::<S, EF, W, D, SALT>::attempt(config, &mut root);
+        // The root serves the two forks only.
+        drop(root);
+        let proven = panic::catch_unwind(AssertUnwindSafe(|| {
+            circuit.prove_trace(&attempt_config, key, publics, &trace)
+        }));
+        let proof = match proven {
+            Ok(Ok(proof)) => proof,
+            Ok(Err(e)) => return Err(ZkProveError::Prove(e)),
+            Err(_) => continue,
+        };
+        let challenges = ZkStarkConfig::<S, EF, W, D, SALT>::replay_proof(
+            config,
+            circuit,
+            &key.common,
+            publics,
+            &proof,
+        )
+        .map_err(ZkProveError::Replay)?;
+        if accept(&challenges) {
+            return Ok((proof, attempt + 1));
+        }
+    }
+    Err(ZkProveError::TooManyRetries {
+        attempts: MAX_ATTEMPTS,
+    })
+}
+
+/// The challenges `α` and `ζ` of `proof`, as the verifier draws them with
+/// the verifier key `key`: the verifier's transcript replayed with the
+/// configuration's challenger ([`ZkConfig::challenger`]), the opening
+/// argument checked to the end. `Err` if the proof is malformed or its
+/// opening argument fails.
+pub fn replay<S, EF, const W: usize, const D: usize, const SALT: usize>(
+    config: &ZkConfig<S, EF, W, D, SALT>,
+    circuit: &Circuit<S>,
+    key: &CommonData<ZkStarkConfig<S, EF, W, D, SALT>>,
+    publics: &[S::F],
+    proof: &ZkProof<S, EF, W, D, SALT>,
+) -> Result<Challenges<S::F, EF>, String>
+where
+    S: AirSuite,
+    ZkStarkConfig<S, EF, W, D, SALT>: ReplayConfig<S, EF, W, D, SALT>,
+{
+    ZkStarkConfig::<S, EF, W, D, SALT>::replay_proof(config, circuit, key, publics, proof)
+}
+
+/// The Plonky3 bounds of the retry loop, on the configuration type
+/// (implemented for every [`ZkStarkConfig`] whose types allow it, the
+/// four suites with their extensions included): the attempt's
+/// configuration and the replay.
+pub trait ReplayConfig<S: AirSuite, EF, const W: usize, const D: usize, const SALT: usize>:
+    StarkGenericConfig + Sized
+{
+    /// The configuration of an attempt, its generators forked from `root`.
+    #[doc(hidden)]
+    fn attempt(config: &ZkConfig<S, EF, W, D, SALT>, root: &mut ProofRng<S>) -> Self;
+
+    /// [`replay`].
+    #[doc(hidden)]
+    fn replay_proof(
+        config: &ZkConfig<S, EF, W, D, SALT>,
+        circuit: &Circuit<S>,
+        key: &CommonData<Self>,
+        publics: &[S::F],
+        proof: &Proof<Self>,
+    ) -> Result<Challenges<S::F, EF>, String>;
+}
+
+impl<S, EF, const W: usize, const D: usize, const SALT: usize> ReplayConfig<S, EF, W, D, SALT>
+    for ZkStarkConfig<S, EF, W, D, SALT>
+where
+    S: AirSuite<F: TwoAdicField>,
+    EF: ExtensionField<S::F> + TwoAdicField,
+    ZkStarkConfig<S, EF, W, D, SALT>: CircuitConfig<S>
+        + StarkGenericConfig<
+            Challenge = EF,
+            Challenger = ProofChallenger<S, W, D>,
+            Pcs = crate::zk::ZkPcs<S, EF, W, D, SALT>,
+        >,
+    crate::zk::ZkPcs<S, EF, W, D, SALT>: Pcs<
+            EF,
+            ProofChallenger<S, W, D>,
+            Domain = TwoAdicMultiplicativeCoset<S::F>,
+            Commitment = <ZkMmcs<S, W, D, SALT> as Mmcs<S::F>>::Commitment,
+            Proof = HidingPcsProof<S::F, EF, ZkMmcs<S, W, D, SALT>, ZkFriMmcs<S, EF, W, D, SALT>>,
+        >,
+    ZkMmcs<S, W, D, SALT>:
+        Mmcs<S::F, Error: Sync, MultiProof: Sync> + p3_commit::HidingMmcs<S::F> + Clone,
+    ZkFriMmcs<S, EF, W, D, SALT>: Mmcs<EF> + p3_commit::HidingMmcs<EF>,
+    ProofChallenger<S, W, D>: FieldChallenger<S::F>
+        + GrindingChallenger<Witness = S::F>
+        + CanObserve<<ZkMmcs<S, W, D, SALT> as Mmcs<S::F>>::Commitment>
+        + CanObserve<<ZkFriMmcs<S, EF, W, D, SALT> as Mmcs<EF>>::Commitment>,
+    StatementAirOf<S>: p3_air::Air<p3_lookup::InteractionSymbolicBuilder<S::F, EF>>,
+    p3_air::symbolic::SymbolicExpressionExt<S::F, EF>: p3_field::Algebra<EF>,
+{
+    fn attempt(config: &ZkConfig<S, EF, W, D, SALT>, root: &mut ProofRng<S>) -> Self {
+        config.stark_config(root)
+    }
+
+    fn replay_proof(
+        config: &ZkConfig<S, EF, W, D, SALT>,
+        circuit: &Circuit<S>,
+        key: &CommonData<Self>,
+        publics: &[S::F],
+        proof: &Proof<Self>,
+    ) -> Result<Challenges<S::F, EF>, String> {
+        let BatchProof {
+            commitments,
+            opened_values,
+            opening_proof,
+            lookup_terminals,
+            degree_bits,
+            lookup_pow_witness,
+            ood_pow_witness,
+        } = proof;
+        let air = circuit.air();
+        let log_h = circuit.height().trailing_zeros() as usize;
+        if degree_bits[..] != [log_h + 1] {
+            return Err(format!(
+                "degree bits {degree_bits:?}: one ZK instance of 2^{log_h} rows"
+            ));
+        }
+        if opened_values.instances.len() != 1
+            || lookup_terminals.len() != 1
+            || key.lookups.len() != 1
+            || publics.len() != BaseAir::<S::F>::num_public_values(air)
+        {
+            return Err("not one instance of this circuit".into());
+        }
+        let preprocessed_width = key
+            .preprocessed
+            .as_ref()
+            .and_then(|g| g.instances.first()?.as_ref().map(|m| m.width))
+            .unwrap_or(0);
+
+        // The verifier's configuration (its generators are never drawn).
+        let sc = config.key_config();
+        let params = config.params();
+        let layout = AirLayout {
+            preprocessed_width,
+            main_width: BaseAir::<S::F>::width(air),
+            num_public_values: BaseAir::<S::F>::num_public_values(air),
+            num_periodic_columns: BaseAir::<S::F>::num_periodic_columns(air),
+            ..Default::default()
+        };
+        let trace_domain = <crate::zk::ZkPcs<S, EF, W, D, SALT> as Pcs<
+            EF,
+            ProofChallenger<S, W, D>,
+        >>::natural_domain_for_degree(sc.pcs(), circuit.height());
+        let log_chunks = get_log_num_quotient_chunks_for_domain::<S::F, EF, _, _>(
+            air,
+            layout,
+            trace_domain,
+            &key.lookups[0],
+            1,
+            &LogUpGadget::new(),
+        );
+
+        let shape = BatchShape {
+            trace_widths: vec![layout.main_width],
+            public_value_counts: vec![layout.num_public_values],
+            preprocessed_widths: vec![preprocessed_width],
+            has_preprocessed_commitment: key.preprocessed.is_some(),
+            num_lookup_instances: usize::from(!key.lookups[0].is_empty()),
+            lookup_pow_bits: params.lookup_pow_bits,
+            has_randomization_commitment: true,
+            ood_pow_bits: params.ood_pow_bits,
+        };
+        let mut challenger = config.challenger();
+        let mut transcript = BatchVerifierTranscript::<
+            _,
+            S::F,
+            EF,
+            <ZkMmcs<S, W, D, SALT> as Mmcs<S::F>>::Commitment,
+        >::new(&mut challenger, shape);
+        transcript.instance_bindings(degree_bits);
+        transcript.main_phase(commitments.main.clone(), &[publics]);
+        transcript.preprocessed_phase(key.preprocessed.as_ref().map(|g| g.commitment.clone()));
+        transcript
+            .lookup_phase(&key.lookups, &LogUpGadget::new(), *lookup_pow_witness)
+            .map_err(|e| format!("lookup phase: {e:?}"))?;
+        let terminals: Vec<EF> = lookup_terminals.iter().flatten().map(|t| t.0).collect();
+        transcript.permutation_phase(commitments.permutation.clone(), &terminals);
+        transcript.quotient_phase(
+            commitments.quotient_chunks.clone(),
+            commitments.random.clone(),
+        );
+        let zeta = transcript
+            .ood_phase(*ood_pow_witness)
+            .map_err(|e| format!("out-of-domain phase: {e:?}"))?;
+
+        let opening = commitments_with_opening_points(
+            &sc,
+            core::slice::from_ref(air),
+            zeta,
+            commitments,
+            opened_values,
+            key,
+            degree_bits,
+            &[preprocessed_width],
+            &[log_chunks],
+        );
+        let (rounds, _, preprocessed_round) = match opening {
+            Ok(opening) => opening,
+            Err(e) => {
+                transcript.abort();
+                return Err(format!("opening argument: {e:?}"));
+            }
+        };
+        let mmcs = config.mmcs(ProofRng::from_rng(&mut config.key_root()));
+        let fri = config.fri_params(ExtensionMmcs::new(mmcs.clone()));
+        let alpha = transcript.delegate(|challenger| {
+            pcs_alpha(
+                &mmcs,
+                &fri,
+                params.num_random_codewords,
+                rounds,
+                opening_proof,
+                challenger,
+                preprocessed_round,
+            )
+        });
+        transcript.finish();
+        Ok(Challenges {
+            alpha: alpha?,
+            zeta,
+            log_trace_domain: log_h + 1,
+            log_lde_domain: log_h + 1 + params.log_blowup,
+            lde_shift: S::F::GENERATOR,
+        })
+    }
+}
+
+/// The statement AIR of suite `S`.
+type StatementAirOf<S> = pq_circuit::StatementAir<S>;
+
+/// The hiding PCS's proof: the random codewords' openings, then the FRI
+/// proof.
+type HidingPcsProof<F, EF, InputMmcs, FriMmcs> = (
+    OpenedValues<EF>,
+    FriProof<EF, FriMmcs, F, Vec<BatchMultiOpening<F, InputMmcs>>>,
+);
+
+/// The hiding PCS's verifier (`HidingFriPcs::verify_with_preprocessing`,
+/// then `TwoAdicFriPcs::verify`) on `rounds`, returning its batching
+/// challenge `α` once the FRI check passes: the random codewords' openings
+/// merged into the claims (none for the preprocessed round), the claims
+/// observed, the batching grind and `α`, then the FRI verifier.
+fn pcs_alpha<F, EF, InputMmcs, FriMmcs, C>(
+    input_mmcs: &InputMmcs,
+    fri: &FriParameters<FriMmcs>,
+    num_random_codewords: usize,
+    mut rounds: Vec<
+        CommitmentWithOpeningPoints<EF, InputMmcs::Commitment, TwoAdicMultiplicativeCoset<F>>,
+    >,
+    proof: &HidingPcsProof<F, EF, InputMmcs, FriMmcs>,
+    challenger: &mut C,
+    preprocessed_round: Option<usize>,
+) -> Result<EF, String>
+where
+    F: TwoAdicField + PrimeField64,
+    EF: ExtensionField<F>,
+    InputMmcs: Mmcs<F, Error: Sync, MultiProof: Sync>,
+    FriMmcs: Mmcs<EF>,
+    C: FieldChallenger<F> + GrindingChallenger<Witness = F> + CanObserve<FriMmcs::Commitment>,
+{
+    let (random_openings, inner) = proof;
+    if random_openings.len() != rounds.len() {
+        return Err("random openings: round count".into());
+    }
+    for (r, (round, random_round)) in rounds.iter_mut().zip(random_openings).enumerate() {
+        if random_round.len() != round.matrices.len() {
+            return Err(format!("random openings: round {r}, matrix count"));
+        }
+        let expected = if preprocessed_round == Some(r) {
+            0
+        } else {
+            num_random_codewords
+        };
+        for (matrix, random_matrix) in round.matrices.iter_mut().zip(random_round) {
+            if random_matrix.len() != matrix.points.len() {
+                return Err(format!("random openings: round {r}, point count"));
+            }
+            for (point, random_point) in matrix.points.iter_mut().zip(random_matrix) {
+                if random_point.len() != expected {
+                    return Err(format!("random openings: round {r}, value count"));
+                }
+                point.values.extend(random_point);
+            }
+        }
+    }
+    let mut transcript =
+        PcsVerifierTranscript::<C, F, EF>::new(challenger, PcsShape::from_claims(fri, &rounds));
+    transcript
+        .claimed_openings(&rounds)
+        .map_err(|e| format!("claimed openings: {e:?}"))?;
+    let alpha = transcript
+        .batch_phase(Some(inner.batch_pow_witness))
+        .map_err(|e| format!("batching phase: {e:?}"))?;
+    let folding: TwoAdicFriFoldingForMmcs<F, InputMmcs> = TwoAdicFriFolding(PhantomData);
+    let checked = transcript.delegate(|challenger| {
+        verify_fri(&folding, fri, inner, challenger, &rounds, input_mmcs, alpha)
+    });
+    transcript.finish();
+    checked.map_err(|e| format!("FRI: {e:?}"))?;
+    Ok(alpha)
+}
