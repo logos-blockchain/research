@@ -666,6 +666,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "pq-bench"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "p3-field",
+ "p3-goldilocks",
+ "p3-koala-bear",
+ "postcard",
+ "pq-air",
+ "pq-circuit",
+ "pq-primitives",
+ "pq-prover",
+ "pq-security",
+ "pq-statements",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pq-circuit"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,240 @@
+//! A progress log for following a long run live (`tail -f`): one line per
+//! finished row, a header per phase, flushed line by line.
+//!
+//! ```text
+//! <UTC time> [<phase>] <done>/<total> (<pct>%) <statement> <suite> <ext> <regime> b=<blowup> q=<queries> → <bytes> B, prove1 <ms> ms, pool <ms> ms | elapsed <h:mm> ETA <h:mm>
+//! ```
+//!
+//! The ETA is the mean time of the rows measured so far in the phase times
+//! the rows left; rows resumed from the CSV, copied or skipped count as done
+//! but not in the mean.
+
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use crate::table::Record;
+
+/// How a row was finished.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Done {
+    /// Proven and measured now, in this many seconds.
+    Measured(f64),
+    /// Its configuration was measured under another key; copied.
+    Copied,
+    /// Already in the CSV: skipped.
+    Resumed,
+    /// Not proven (infeasible), or its proving failed (unbuildable): the
+    /// record carries the reason.
+    Skipped,
+}
+
+/// The progress log.
+pub struct Progress {
+    file: Option<File>,
+    phase: String,
+    total: usize,
+    done: usize,
+    measured: usize,
+    measured_secs: f64,
+    start: Instant,
+}
+
+/// `YYYY-MM-DD HH:MM:SS` UTC of `secs` since the Unix epoch.
+pub fn utc(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    // Civil date from days (H. Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem / 60 % 60,
+        rem % 60
+    )
+}
+
+/// `h:mm` of `secs`.
+pub fn hmm(secs: f64) -> String {
+    let m = (secs.max(0.0) / 60.0).round() as u64;
+    format!("{}:{:02}", m / 60, m % 60)
+}
+
+fn now() -> String {
+    utc(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs()))
+}
+
+impl Progress {
+    /// A log appending to `path` (its directory created); `None` writes
+    /// nothing.
+    pub fn open(path: Option<&Path>) -> Self {
+        let file = path.and_then(|p| {
+            if let Some(dir) = p.parent() {
+                std::fs::create_dir_all(dir).ok()?;
+            }
+            OpenOptions::new().create(true).append(true).open(p).ok()
+        });
+        Self {
+            file,
+            phase: String::new(),
+            total: 0,
+            done: 0,
+            measured: 0,
+            measured_secs: 0.0,
+            start: Instant::now(),
+        }
+    }
+
+    fn write(&mut self, line: &str) {
+        if let Some(f) = &mut self.file {
+            let _ = writeln!(f, "{line}");
+            let _ = f.flush();
+        }
+    }
+
+    /// Starts phase `name` of `total` rows: its header line.
+    pub fn phase(&mut self, name: &str, total: usize) {
+        self.phase = name.to_string();
+        self.total = total;
+        self.done = 0;
+        self.measured = 0;
+        self.measured_secs = 0.0;
+        self.start = Instant::now();
+        let line = format!("{} [{name}] start: {total} rows", now());
+        self.write(&line);
+    }
+
+    /// The ETA of the phase, `?` before any row was measured.
+    pub fn eta(&self) -> String {
+        if self.measured == 0 {
+            return "?".into();
+        }
+        let left = self.total.saturating_sub(self.done) as f64;
+        hmm(self.measured_secs / self.measured as f64 * left)
+    }
+
+    /// The line of a finished row (without the time stamp).
+    pub fn line(&self, rec: &Record, how: Done) -> String {
+        let pct = 100.0 * self.done as f64 / self.total.max(1) as f64;
+        let blowup = rec
+            .get("log_blowup")
+            .parse::<u32>()
+            .map_or("?".to_string(), |lb| (1u64 << lb).to_string());
+        let mut shape = String::new();
+        match rec.get("section").as_str() {
+            "grinding" => {
+                shape = format!(
+                    " qp={} mg={}",
+                    rec.get("query_pow_budget"),
+                    rec.get("max_grinding")
+                );
+            }
+            "fri-shape" => {
+                let pow = |c: &str| {
+                    rec.get(c)
+                        .parse::<u32>()
+                        .map_or("?".to_string(), |x| (1u64 << x).to_string())
+                };
+                shape = format!(
+                    " arity={} final={} cap={}",
+                    pow("log_arity"),
+                    pow("log_final"),
+                    rec.get("cap")
+                );
+            }
+            _ => {}
+        }
+        let q = rec.get("queries");
+        let what = match (how, rec.get("status").as_str()) {
+            (Done::Resumed, _) => format!(
+                "resumed (already done: {}{})",
+                rec.get("status"),
+                if rec.get("bytes_mean").is_empty() {
+                    String::new()
+                } else {
+                    format!(", {} B", rec.get("bytes_mean"))
+                }
+            ),
+            (_, "infeasible" | "unbuildable") => {
+                format!("{}: {}", rec.get("status"), rec.get("reason"))
+            }
+            (how, _) => format!(
+                "{} B, prove1 {} ms, pool {} ms{}",
+                rec.get("bytes_mean"),
+                or_dash(&rec.get("prove_ms_1t")),
+                or_dash(&rec.get("prove_ms_pool")),
+                if how == Done::Copied {
+                    format!(" (as {})", rec.get("measured_as"))
+                } else {
+                    String::new()
+                }
+            ),
+        };
+        format!(
+            "[{}] {}/{} ({pct:.0}%) {} {} {} {} b={blowup} q={}{shape} → {what} | elapsed {} ETA {}",
+            self.phase,
+            self.done,
+            self.total,
+            rec.get("statement"),
+            rec.get("suite"),
+            rec.get("ext"),
+            rec.get("regime"),
+            if q.is_empty() { "-".into() } else { q },
+            hmm(self.start.elapsed().as_secs_f64()),
+            self.eta(),
+        )
+    }
+
+    /// Logs a finished row.
+    pub fn row(&mut self, rec: &Record, how: Done) {
+        self.done += 1;
+        if let Done::Measured(secs) = how {
+            self.measured += 1;
+            self.measured_secs += secs;
+        }
+        let line = format!("{} {}", now(), self.line(rec, how));
+        self.write(&line);
+    }
+}
+
+fn or_dash(s: &str) -> &str {
+    if s.is_empty() { "-" } else { s }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utc_dates() {
+        assert_eq!(utc(0), "1970-01-01 00:00:00Z");
+        assert_eq!(utc(951_782_400), "2000-02-29 00:00:00Z");
+        assert_eq!(utc(1_796_774_400 + 3_661), "2026-12-09 01:01:01Z");
+    }
+
+    #[test]
+    fn eta_from_measured_rows() {
+        let mut p = Progress::open(None);
+        p.phase("main", 4);
+        assert_eq!(p.eta(), "?");
+        let rec = Record::default();
+        p.row(&rec, Done::Resumed);
+        assert_eq!(p.eta(), "?");
+        p.row(&rec, Done::Measured(600.0));
+        // 600 s per measured row, two rows left.
+        assert_eq!(p.eta(), "0:20");
+        assert!(p.line(&rec, Done::Skipped).starts_with("[main] 2/4 (50%)"));
+        assert_eq!(hmm(3600.0 * 2.0 + 59.0 * 60.0), "2:59");
+    }
+}

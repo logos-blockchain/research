@@ -1,0 +1,784 @@
+//! The document's Markdown tables, from the CSV ([`markdown`]).
+//!
+//! "Smallest" ranks by the calculator's expected bytes (`model_bytes`), as
+//! the row sets do; the measured bytes are the mean of the row's proofs.
+
+use std::fmt::Write;
+use std::path::Path;
+
+use crate::table::{self, Record};
+
+/// The extension's name with its degree as a superscript.
+pub fn ext_label(ext: &str) -> &'static str {
+    match ext {
+        "GL3" => "GL³",
+        "GL5" => "GL⁵",
+        "KB5" => "KB⁵",
+        "KB8" => "KB⁸",
+        _ => "?",
+    }
+}
+
+const REGIMES: [&str; 3] = ["proven-UDR", "proven-JB", "conjectured"];
+const STATEMENTS: [&str; 2] = ["ZKTransfer", "PoL"];
+
+/// `n` with a space every three digits.
+pub fn group(n: f64) -> String {
+    if !n.is_finite() {
+        return "—".into();
+    }
+    let s = format!("{:.0}", n.abs());
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    if n < 0.0 { format!("−{out}") } else { out }
+}
+
+fn num(r: &Record, c: &str) -> f64 {
+    r.num(c).unwrap_or(f64::NAN)
+}
+
+fn cell(r: &Record, c: &str) -> String {
+    let v = r.get(c);
+    if v.is_empty() { "—".into() } else { v }
+}
+
+fn bytes(r: &Record, c: &str) -> String {
+    r.num(c).map_or("—".into(), group)
+}
+
+fn table(head: &[&str], rows: &[Vec<String>]) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "| {} |", head.join(" | "));
+    let _ = writeln!(
+        s,
+        "|{}|",
+        head.iter()
+            .enumerate()
+            .map(|(i, _)| if i < 4 { "---" } else { "---:" })
+            .collect::<Vec<_>>()
+            .join("|")
+    );
+    for r in rows {
+        let _ = writeln!(s, "| {} |", r.join(" | "));
+    }
+    s
+}
+
+fn blowup(r: &Record) -> String {
+    pow2(r, "log_blowup")
+}
+
+fn pow2(r: &Record, c: &str) -> String {
+    r.get(c)
+        .parse::<u32>()
+        .map_or("?".into(), |x| (1u64 << x).to_string())
+}
+
+/// Grinding per site: lookup / ood / batch / commit (per round) / query.
+fn grinding(r: &Record) -> String {
+    if r.get("queries").is_empty() {
+        return "—".into();
+    }
+    format!(
+        "{}/{}/{}/{}/{}",
+        r.get("g_lookup"),
+        r.get("g_ood"),
+        r.get("g_batch"),
+        r.get("g_commit"),
+        r.get("g_query")
+    )
+}
+
+fn target_quantum(r: &Record) -> String {
+    match r.get("regime").as_str() {
+        "proven-UDR" => cell(r, "udr_quantum"),
+        "proven-JB" => cell(r, "jb_quantum"),
+        _ => cell(r, "conj_quantum"),
+    }
+}
+
+fn jb(r: &Record) -> String {
+    if r.get("jb_bits").is_empty() {
+        return "—".into();
+    }
+    format!("{} (m = {})", r.get("jb_bits"), cell(r, "jb_m"))
+}
+
+fn salts(r: &Record) -> String {
+    match (r.num("salt_bits"), r.num("log2_leaves")) {
+        (Some(s), Some(l)) => format!("{s:.0} − {l:.2}"),
+        _ => "—".into(),
+    }
+}
+
+fn err(r: &Record) -> String {
+    r.num("model_err_pct")
+        .map_or("—".into(), |e| format!("{e:+.2} %"))
+}
+
+fn measured(r: &Record) -> bool {
+    !r.get("bytes_mean").is_empty()
+}
+
+fn section<'a>(records: &'a [Record], name: &str) -> Vec<&'a Record> {
+    records
+        .iter()
+        .filter(|r| r.get("section") == name)
+        .collect()
+}
+
+/// The feasible measured record with the fewest expected bytes.
+fn smallest<'a>(rows: impl IntoIterator<Item = &'a Record>) -> Option<&'a Record> {
+    rows.into_iter()
+        .filter(|r| r.get("status") == "feasible" && measured(r))
+        .min_by(|a, b| num(a, "model_bytes").total_cmp(&num(b, "model_bytes")))
+}
+
+/// The smallest record per (regime, statement) of `rows`.
+fn smallest_each<'a>(rows: &[&'a Record]) -> Vec<&'a Record> {
+    let mut pick = Vec::new();
+    for regime in REGIMES {
+        for st in STATEMENTS {
+            if let Some(r) = smallest(
+                rows.iter()
+                    .copied()
+                    .filter(|r| r.get("regime") == regime && r.get("statement") == st),
+            ) {
+                pick.push(r);
+            }
+        }
+    }
+    pick
+}
+
+/// The columns of a full row.
+const ROW_HEAD: [&str; 20] = [
+    "statement",
+    "suite",
+    "ext",
+    "regime",
+    "blowup",
+    "queries",
+    "grinding l/o/b/c/q",
+    "proven-UDR",
+    "proven-JB",
+    "conjectured",
+    "quantum",
+    "salts s − log2 L",
+    "bytes",
+    "model error",
+    "prove 1 thr ms",
+    "prove pool ms",
+    "verify ms",
+    "peak MiB 1 thr / pool",
+    "retries / proofs",
+    "status",
+];
+
+fn row_cells(r: &Record) -> Vec<String> {
+    let status = match r.get("status").as_str() {
+        "feasible" | "baseline" => "ok".to_string(),
+        s => format!("{s}: {}", r.get("reason")),
+    };
+    vec![
+        r.get("statement"),
+        r.get("suite"),
+        ext_label(&r.get("ext")).into(),
+        r.get("regime"),
+        blowup(r),
+        cell(r, "queries"),
+        grinding(r),
+        cell(r, "udr_bits"),
+        jb(r),
+        cell(r, "conj_bits"),
+        target_quantum(r),
+        salts(r),
+        bytes(r, "bytes_mean"),
+        err(r),
+        bytes(r, "prove_ms_1t"),
+        bytes(r, "prove_ms_pool"),
+        cell(r, "verify_ms_pool"),
+        format!("{} / {}", cell(r, "rss_1t_mib"), cell(r, "rss_pool_mib")),
+        format!("{}/{}", cell(r, "retries"), cell(r, "proofs")),
+        status,
+    ]
+}
+
+/// The headline: the smallest ZKTransfer and PoL per regime in `rows`.
+fn headline(rows: &[&Record]) -> String {
+    let mut out = Vec::new();
+    for r in smallest_each(rows) {
+        let mut c = row_cells(r);
+        c.truncate(19);
+        c.insert(
+            5,
+            format!(
+                "{}/{}/{}",
+                pow2(r, "log_arity"),
+                pow2(r, "log_final"),
+                r.get("cap")
+            ),
+        );
+        c.insert(14, bytes(r, "model_bytes"));
+        out.push(c);
+    }
+    let mut head: Vec<&str> = ROW_HEAD[..19].to_vec();
+    head.insert(5, "arity / final / cap");
+    head.insert(14, "expected bytes");
+    table(&head, &out)
+}
+
+/// The per-part breakdown of `rows` (columns), with each part's share.
+fn where_bytes_go(rows: &[&Record]) -> String {
+    let parts: [(&str, &str); 20] = [
+        (
+            "commitments (main, permutation, quotient, randomizer caps)",
+            "b_commitments",
+        ),
+        ("OOD values: main", "b_ood_main"),
+        ("OOD values: preprocessed", "b_ood_prep"),
+        ("OOD values: permutation (LogUp)", "b_ood_perm"),
+        ("OOD values: quotient", "b_ood_quotient"),
+        (
+            "OOD values: random (randomizer, random codewords)",
+            "b_ood_random",
+        ),
+        ("opened rows: main", "b_q_main"),
+        ("opened rows: preprocessed", "b_q_prep"),
+        ("opened rows: permutation (LogUp)", "b_q_perm"),
+        ("opened rows: quotient", "b_q_quotient"),
+        (
+            "opened rows: random (randomizer rows, random-codeword columns)",
+            "b_q_random",
+        ),
+        ("salts: input trees", "b_input_salts"),
+        ("Merkle paths: input trees", "b_input_merkle"),
+        ("FRI commit phase: layer commitments", "b_fri_commits"),
+        ("FRI commit phase: sibling values", "b_fri_siblings"),
+        ("FRI commit phase: salts", "b_fri_salts"),
+        ("FRI commit phase: Merkle paths", "b_fri_merkle"),
+        ("final polynomial", "b_final_poly"),
+        ("proof-of-work witnesses", "b_pow"),
+        ("lengths, LogUp terminal, degree bits", "b_other"),
+    ];
+    let mut head = vec!["part".to_string()];
+    for r in rows {
+        head.push(format!(
+            "{} {} {} {} b={} a/f/c={}/{}/{}",
+            r.get("statement"),
+            r.get("regime"),
+            r.get("suite"),
+            ext_label(&r.get("ext")),
+            blowup(r),
+            pow2(r, "log_arity"),
+            pow2(r, "log_final"),
+            r.get("cap")
+        ));
+    }
+    let share = |r: &Record, col: &str| {
+        let v = num(r, col);
+        let t = num(r, "bytes_mean");
+        format!("{} ({:.1} %)", group(v), 100.0 * v / t)
+    };
+    let mut lines: Vec<Vec<String>> = parts
+        .iter()
+        .map(|(name, col)| {
+            let mut l = vec![(*name).to_string()];
+            l.extend(rows.iter().map(|r| share(r, col)));
+            l
+        })
+        .collect();
+    let mut l = vec!["**total (mean of the proofs)**".to_string()];
+    l.extend(
+        rows.iter()
+            .map(|r| format!("**{}**", bytes(r, "bytes_mean"))),
+    );
+    lines.push(l);
+    let mut l = vec!["Merkle digests sent: input / FRI".to_string()];
+    l.extend(
+        rows.iter()
+            .map(|r| format!("{} / {}", r.get("b_input_digests"), r.get("b_fri_digests"))),
+    );
+    lines.push(l);
+    let head: Vec<&str> = head.iter().map(String::as_str).collect();
+    table(&head, &lines)
+}
+
+/// The grinding trade-off: one table per (regime, statement), one line per
+/// distinct configuration.
+fn grinding_tables(rows: &[&Record]) -> String {
+    let mut s = String::new();
+    // One table per swept row, in the order of the CSV.
+    let id = |r: &Record| {
+        (
+            r.get("regime"),
+            r.get("statement"),
+            r.get("suite"),
+            r.get("ext"),
+        )
+    };
+    let mut ids = Vec::new();
+    for r in rows {
+        if !ids.contains(&id(r)) {
+            ids.push(id(r));
+        }
+    }
+    for this in ids {
+        let (regime, st) = (this.0.clone(), this.1.clone());
+        let mine: Vec<&Record> = rows.iter().copied().filter(|r| id(r) == this).collect();
+        let Some(first) = mine.first() else { continue };
+        let _ = writeln!(
+            s,
+            "\n**{st}, {regime}** ({} {}, blowup {}):\n",
+            first.get("suite"),
+            ext_label(&first.get("ext")),
+            blowup(first)
+        );
+        let mut lines = Vec::new();
+        for qp in [0, 8, 12, 16, 20, 24] {
+            // Budgets giving the same configuration share a line.
+            let mut seen: Vec<(String, Vec<String>, &Record)> = Vec::new();
+            for r in mine
+                .iter()
+                .copied()
+                .filter(|r| r.get("query_pow_budget") == qp.to_string())
+            {
+                let key = if r.get("status") == "feasible" {
+                    r.get("params")
+                } else {
+                    format!("{}: {}", r.get("status"), r.get("reason"))
+                };
+                match seen.iter_mut().find(|(k, _, _)| *k == key) {
+                    Some(e) => e.1.push(r.get("max_grinding")),
+                    None => seen.push((key, vec![r.get("max_grinding")], r)),
+                }
+            }
+            for (_, mgs, r) in seen {
+                let ok = r.get("status") == "feasible";
+                let or = |v: String| if ok { v } else { "—".into() };
+                lines.push(vec![
+                    qp.to_string(),
+                    mgs.join(", "),
+                    or(cell(r, "queries")),
+                    or(grinding(r)),
+                    or(match num(r, "expected_hashes") {
+                        h if h > 0.0 => format!("2^{:.1}", h.log2()),
+                        _ => "0".into(),
+                    }),
+                    or(bytes(r, "bytes_mean")),
+                    or(bytes(r, "model_bytes")),
+                    or(err(r)),
+                    or(bytes(r, "prove_ms_pool")),
+                    or(cell(r, "verify_ms_pool")),
+                    if ok {
+                        "ok".into()
+                    } else {
+                        format!("{}: {}", r.get("status"), r.get("reason"))
+                    },
+                ]);
+            }
+        }
+        s += &table(
+            &[
+                "query PoW",
+                "cap on other sites",
+                "queries",
+                "grinding l/o/b/c/q",
+                "expected PoW hashes",
+                "bytes",
+                "expected bytes",
+                "model error",
+                "prove pool ms",
+                "verify ms",
+                "status",
+            ],
+            &lines,
+        );
+    }
+    s
+}
+
+fn fri_table(rows: &[&Record]) -> String {
+    let mut sorted: Vec<&Record> = rows.to_vec();
+    sorted.sort_by(|a, b| {
+        (
+            a.get("statement"),
+            a.get("suite"),
+            a.get("ext"),
+            a.get("regime"),
+        )
+            .cmp(&(
+                b.get("statement"),
+                b.get("suite"),
+                b.get("ext"),
+                b.get("regime"),
+            ))
+            .then(num(a, "model_bytes").total_cmp(&num(b, "model_bytes")))
+    });
+    let lines: Vec<Vec<String>> = sorted
+        .iter()
+        .map(|r| {
+            vec![
+                r.get("statement"),
+                r.get("suite"),
+                ext_label(&r.get("ext")).into(),
+                r.get("regime"),
+                blowup(r),
+                pow2(r, "log_arity"),
+                pow2(r, "log_final"),
+                r.get("cap"),
+                cell(r, "queries"),
+                grinding(r),
+                bytes(r, "model_bytes"),
+                bytes(r, "bytes_mean"),
+                err(r),
+                bytes(r, "prove_ms_1t"),
+                bytes(r, "prove_ms_pool"),
+                cell(r, "verify_ms_pool"),
+                match r.get("status").as_str() {
+                    "feasible" => "ok".into(),
+                    s => format!("{s}: {}", r.get("reason")),
+                },
+            ]
+        })
+        .collect();
+    table(
+        &[
+            "statement",
+            "suite",
+            "ext",
+            "regime",
+            "blowup",
+            "arity",
+            "final",
+            "cap",
+            "queries",
+            "grinding l/o/b/c/q",
+            "expected bytes",
+            "bytes",
+            "model error",
+            "prove 1 thr ms",
+            "prove pool ms",
+            "verify ms",
+            "status",
+        ],
+        &lines,
+    )
+}
+
+/// The model's error over the measured rows of `records` (each
+/// configuration once).
+fn model_errors(records: &[Record]) -> String {
+    let mut lines = Vec::new();
+    for name in [
+        "main",
+        "poq",
+        "baseline",
+        "grinding",
+        "fri-shape",
+        "model-check",
+    ] {
+        let errs: Vec<(f64, &Record)> = section(records, name)
+            .into_iter()
+            .filter(|r| r.get("measured_as").is_empty())
+            .filter_map(|r| r.num("model_err_pct").map(|e| (e, r)))
+            .collect();
+        if errs.is_empty() {
+            continue;
+        }
+        let n = errs.len() as f64;
+        let mean = errs.iter().map(|e| e.0).sum::<f64>() / n;
+        let mean_abs = errs.iter().map(|e| e.0.abs()).sum::<f64>() / n;
+        let worst = errs
+            .iter()
+            .max_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
+            .expect("one");
+        let over = errs.iter().filter(|e| e.0.abs() > 5.0).count();
+        lines.push(vec![
+            name.to_string(),
+            errs.len().to_string(),
+            format!("{mean:+.2} %"),
+            format!("{mean_abs:.2} %"),
+            format!("{:+.2} %", worst.0),
+            worst.1.get("key").replace('|', " "),
+            over.to_string(),
+        ]);
+    }
+    table(
+        &[
+            "section",
+            "rows measured",
+            "mean error",
+            "mean abs. error",
+            "worst",
+            "worst row",
+            "rows beyond ±5 %",
+        ],
+        &lines,
+    )
+}
+
+/// The plan-2b non-ZK proofs (`2026-12-08-statement-air-costs.csv` in
+/// `out`) against the baseline rows in zero knowledge.
+fn cost_of_zk(records: &[Record], out: &Path) -> String {
+    let plan2b = table::read(&out.join("2026-12-08-statement-air-costs.csv")).unwrap_or_default();
+    let mut lines = Vec::new();
+    for b in section(records, "baseline") {
+        let ext = b.get("ext");
+        if ext != "GL3" && ext != "KB5" {
+            continue;
+        }
+        let case = b.get("statement");
+        let find = |threads: &str| {
+            plan2b.iter().find(|r| {
+                r.get("case") == case
+                    && r.get("suite") == b.get("suite")
+                    && r.get("threads") == threads
+            })
+        };
+        let (Some(one), Some(pool)) = (find("1"), find("32")) else {
+            continue;
+        };
+        let ratio = |zk: f64, plain: f64| format!("{:.2}×", zk / plain);
+        lines.push(vec![
+            case,
+            b.get("suite"),
+            ext_label(&ext).into(),
+            bytes(one, "proof_bytes"),
+            bytes(b, "bytes_mean"),
+            ratio(num(b, "bytes_mean"), num(one, "proof_bytes")),
+            bytes(one, "prove_ms"),
+            bytes(b, "prove_ms_1t"),
+            ratio(num(b, "prove_ms_1t"), num(one, "prove_ms")),
+            bytes(pool, "prove_ms"),
+            bytes(b, "prove_ms_pool"),
+            cell(one, "verify_ms"),
+            cell(b, "verify_ms_1t"),
+        ]);
+    }
+    table(
+        &[
+            "statement",
+            "suite",
+            "ext",
+            "non-ZK bytes",
+            "ZK bytes",
+            "bytes ×",
+            "non-ZK prove 1 thr ms",
+            "ZK prove 1 thr ms",
+            "prove ×",
+            "non-ZK prove pool ms",
+            "ZK prove pool ms",
+            "non-ZK verify 1 thr ms",
+            "ZK verify 1 thr ms",
+        ],
+        &lines,
+    )
+}
+
+/// Every table of the matrix document, from `records`; `out` holds the
+/// plan-2b CSV.
+pub fn markdown(records: &[Record], out: &Path) -> String {
+    let mut s = String::new();
+    let main = section(records, "main");
+    let fri = section(records, "fri-shape");
+    let rows_of = |name: &str| -> Vec<Vec<String>> {
+        section(records, name)
+            .iter()
+            .map(|r| row_cells(r))
+            .collect()
+    };
+    let _ = writeln!(
+        s,
+        "## Headline: main matrix (binary folding, final 1, cap 0)\n"
+    );
+    s += &headline(&main);
+    if !fri.is_empty() {
+        let mut both = main.clone();
+        both.extend(fri.iter().copied());
+        let _ = writeln!(s, "\n## Headline: with the FRI shape sweep\n");
+        s += &headline(&both);
+    }
+    for regime in REGIMES {
+        let _ = writeln!(s, "\n## Main matrix: {regime}\n");
+        let rows: Vec<Vec<String>> = main
+            .iter()
+            .filter(|r| r.get("regime") == regime)
+            .map(|r| row_cells(r))
+            .collect();
+        s += &table(&ROW_HEAD, &rows);
+    }
+    let _ = writeln!(s, "\n## PoQ\n");
+    s += &table(&ROW_HEAD, &rows_of("poq"));
+    let _ = writeln!(s, "\n## Baseline (ρ = 1/8, 38 queries, query PoW 16)\n");
+    s += &table(&ROW_HEAD, &rows_of("baseline"));
+    let _ = writeln!(
+        s,
+        "\n## Cost of zero knowledge (plan 2b non-ZK vs baseline ZK)\n"
+    );
+    s += &cost_of_zk(records, out);
+    let _ = writeln!(s, "\n## Where the bytes go: smallest main rows\n");
+    s += &where_bytes_go(&smallest_each(&main));
+    if !fri.is_empty() {
+        let _ = writeln!(s, "\n## Where the bytes go: smallest FRI-shape rows\n");
+        s += &where_bytes_go(&smallest_each(&fri));
+    }
+    let _ = writeln!(s, "\n## Grinding trade-off\n");
+    s += &grinding_tables(&section(records, "grinding"));
+    if !fri.is_empty() {
+        let _ = writeln!(
+            s,
+            "\n## FRI shape sweep (top {} per cell)\n",
+            crate::rows::FRI_TOP
+        );
+        s += &fri_table(&fri);
+    }
+    let check = section(records, "model-check");
+    if !check.is_empty() {
+        let _ = writeln!(s, "\n## Model check shapes\n");
+        s += &fri_table(&check);
+    }
+    let _ = writeln!(s, "\n## Model error\n");
+    s += &model_errors(records);
+    s
+}
+
+/// The expected bytes (the calculator only, nothing proven) of the smallest
+/// main ZKTransfer and PoL configuration per regime over every folding arity
+/// and final length at cap 0, the final length also beyond the sweep's
+/// `2^5` up to `2^8`: where the FRI shape's optimum lies.
+pub fn landscape(instances: &crate::Instances, main: &[crate::Row]) -> String {
+    use crate::rows::{self, LOG_ARITIES, Status};
+    use crate::spec::{Section, Spec, Statement, regime_name};
+    let finals: Vec<usize> = (0..=8).collect();
+    let mut s = String::new();
+    for regime in pq_security::Regime::ALL {
+        for st in [Statement::ZkTransfer, Statement::Pol] {
+            let Some(best) = rows::smallest(main, st, regime) else {
+                continue;
+            };
+            let _ = writeln!(
+                s,
+                "\n**{}, {}** ({} {}, blowup {}), expected bytes (queries):\n",
+                st.name(),
+                regime_name(regime),
+                best.spec.suite_ext.suite(),
+                ext_label(best.spec.suite_ext.ext_name()),
+                1usize << best.spec.log_blowup
+            );
+            let instance = instances.get(best.spec.suite_ext, st);
+            let mut lines = Vec::new();
+            for log_arity in LOG_ARITIES {
+                let mut l = vec![(1usize << log_arity).to_string()];
+                for &log_final in &finals {
+                    let row = crate::evaluate(
+                        &Spec {
+                            section: Section::FriShape,
+                            log_arity,
+                            log_final,
+                            cap: 0,
+                            ..best.spec
+                        },
+                        instance,
+                    );
+                    l.push(if row.status == Status::Feasible {
+                        format!(
+                            "{} ({})",
+                            group(row.model_bytes()),
+                            row.fri.map_or(0, |f| f.num_queries)
+                        )
+                    } else {
+                        "—".into()
+                    });
+                }
+                lines.push(l);
+            }
+            let head: Vec<String> = std::iter::once("arity \\ final".to_string())
+                .chain(finals.iter().map(|f| {
+                    if *f <= 5 {
+                        format!("{}", 1usize << f)
+                    } else {
+                        format!("{} (beyond)", 1usize << f)
+                    }
+                }))
+                .collect();
+            let head: Vec<&str> = head.iter().map(String::as_str).collect();
+            s += &table(&head, &lines);
+        }
+    }
+    s
+}
+
+/// The expected bytes (the calculator only) of the smallest main ZKTransfer
+/// and PoL configuration per regime at every blowup from 2 to 128 (beyond
+/// the matrix's 32), with binary folding to a constant and with arity 8 and
+/// a final polynomial of 32, both at cap 0.
+pub fn blowup_landscape(instances: &crate::Instances, main: &[crate::Row]) -> String {
+    use crate::rows::{self, Status};
+    use crate::spec::{Section, Spec, Statement, regime_name};
+    let mut lines = Vec::new();
+    for regime in pq_security::Regime::ALL {
+        for st in [Statement::ZkTransfer, Statement::Pol] {
+            let Some(best) = rows::smallest(main, st, regime) else {
+                continue;
+            };
+            let instance = instances.get(best.spec.suite_ext, st);
+            for (log_arity, log_final) in [(1, 0), (3, 5)] {
+                let mut l = vec![
+                    st.name().to_string(),
+                    regime_name(regime).to_string(),
+                    format!(
+                        "{} {}",
+                        best.spec.suite_ext.suite(),
+                        ext_label(best.spec.suite_ext.ext_name())
+                    ),
+                    format!("{}/{}", 1usize << log_arity, 1usize << log_final),
+                ];
+                for log_blowup in 1..=7 {
+                    let row = crate::evaluate(
+                        &Spec {
+                            section: Section::FriShape,
+                            log_blowup,
+                            log_arity,
+                            log_final,
+                            cap: 0,
+                            ..best.spec
+                        },
+                        instance,
+                    );
+                    l.push(if row.status == Status::Feasible {
+                        format!(
+                            "{} ({})",
+                            group(row.model_bytes()),
+                            row.fri.map_or(0, |f| f.num_queries)
+                        )
+                    } else {
+                        format!("— ({})", row.status.reason())
+                    });
+                }
+                lines.push(l);
+            }
+        }
+    }
+    table(
+        &[
+            "statement",
+            "regime",
+            "suite",
+            "arity / final",
+            "2",
+            "4",
+            "8",
+            "16",
+            "32",
+            "64 (beyond)",
+            "128 (beyond)",
+        ],
+        &lines,
+    )
+}
