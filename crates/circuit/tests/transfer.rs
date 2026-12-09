@@ -47,8 +47,9 @@ use pq_circuit::statements::encoding::{
     transfer_public_layout, transfer_public_values, transfer_witness,
 };
 use pq_circuit::statements::transfer::{
-    TransferCircuit, TransferProveError, TransferVerifyError, assert_active_nullifiers_distinct,
-    prove_transfer, transfer_circuit_for, transfer_circuit_wires, verify_transfer,
+    PreparedTransfer, TransferCircuit, TransferProveError, TransferVerifyError,
+    assert_active_nullifiers_distinct, prove_transfer, prove_transfer_for, transfer_circuit_for,
+    transfer_circuit_wires, verify_transfer, verify_transfer_for,
 };
 use pq_circuit::{
     CheckError, Circuit, CircuitBuilder, CircuitConfig, Proof, Trace, VerifyError, Wire,
@@ -558,6 +559,169 @@ fn malformed<S: AirSuite>(
     cases
 }
 
+/// A relabelling: its name, the public inputs and outputs, the error.
+type Relabelled<F> = (
+    &'static str,
+    TransferPublic<F>,
+    TransferOutputs<F>,
+    PublicEncodingError,
+);
+
+/// Public inputs and outputs relabelled around a `(4, 8)` instance `(p, o)`,
+/// each with the slot-count error every verifier of the `(4, 8)` circuit
+/// returns:
+/// - the split moved by one (`N_3` presented as a commitment), and the same
+///   with the flags moved too (`a_3` presented as an output flag): the flat
+///   public values are those of `(p, o)`, so only the shape check stands
+///   between them and a ledger that never spends `N_3`;
+/// - one nullifier too many; every slot vector empty; 1000 input slots.
+fn relabelled<S: AirSuite>(
+    p: &TransferPublic<S::F>,
+    o: &TransferOutputs<S::F>,
+) -> Vec<Relabelled<S::F>> {
+    let slot = |field, expected, got| PublicEncodingError::SlotCount {
+        field,
+        expected,
+        got,
+    };
+    let mut split = o.clone();
+    let n3 = split.nullifiers.pop().expect("four nullifiers");
+    split.commitments.insert(0, n3);
+    let mut shifted = p.clone();
+    let a3 = shifted.inputs_active.pop().expect("four flags");
+    shifted.outputs_active.insert(0, a3);
+    assert_eq!(
+        transfer_public_values::<S>(&shifted, &split),
+        transfer_public_values::<S>(p, o),
+        "the flag-shifted split encodes to the same public values"
+    );
+    let mut extra = o.clone();
+    extra.nullifiers.push(o.nullifiers[0].clone());
+    let mut empty_p = p.clone();
+    empty_p.inputs_active.clear();
+    empty_p.outputs_active.clear();
+    let mut empty_o = o.clone();
+    empty_o.nullifiers.clear();
+    empty_o.commitments.clear();
+    let mut big_p = p.clone();
+    big_p.inputs_active = vec![true; 1000];
+    let mut big_o = o.clone();
+    big_o.nullifiers = vec![o.nullifiers[0].clone(); 1000];
+    vec![
+        ("split", p.clone(), split.clone(), slot("nullifiers", 4, 3)),
+        (
+            "flags and split",
+            shifted,
+            split,
+            slot("inputs_active", 4, 3),
+        ),
+        (
+            "extra nullifier",
+            p.clone(),
+            extra,
+            slot("nullifiers", 4, 5),
+        ),
+        ("empty", empty_p, empty_o, slot("inputs_active", 4, 0)),
+        ("1000 inputs", big_p, big_o, slot("inputs_active", 4, 1000)),
+    ]
+}
+
+/// The public-value encoding alone rejects slot vectors that disagree
+/// (one nullifier per input flag, one commitment per output flag) and empty
+/// ones; it cannot see the flag-shifted split, which agrees with itself: the
+/// verifiers' shape check does (`relabelled_outputs_rejected`).
+fn slot_vectors_checked<S: AirSuite>() {
+    let (p, w) = instance::<S>(91, 2, 3);
+    let o = check_transfer::<S>(&p, &w).expect("honest");
+    let slot = |field, expected, got| {
+        Err(PublicEncodingError::SlotCount {
+            field,
+            expected,
+            got,
+        })
+    };
+    let cases = relabelled::<S>(&p, &o);
+    assert_eq!(
+        transfer_public_values::<S>(&cases[0].1, &cases[0].2),
+        slot("nullifiers", 4, 3)
+    );
+    assert!(transfer_public_values::<S>(&cases[1].1, &cases[1].2).is_ok());
+    assert_eq!(
+        transfer_public_values::<S>(&cases[2].1, &cases[2].2),
+        slot("nullifiers", 4, 5)
+    );
+    assert_eq!(
+        transfer_public_values::<S>(&cases[3].1, &cases[3].2),
+        slot("inputs_active", 1, 0)
+    );
+    let mut q = o.clone();
+    q.commitments.pop();
+    assert_eq!(
+        transfer_public_values::<S>(&p, &q),
+        slot("commitments", 8, 7)
+    );
+}
+
+/// C1, I1: every ZKTransfer verifier of the `(4, 8)` circuit — the
+/// one-shot `verify_transfer` and `PreparedTransfer::verify` — rejects every
+/// relabelling of [`relabelled`] with its slot-count error, before any
+/// proof check and without a panic, and an instance of another shape
+/// (`(5, 9)`): the shape is the verifier's, never the input's. That
+/// instance's own proof verifies with `verify_transfer_for` its shape.
+fn relabelled_outputs_rejected<S: AirSuite, SC: CircuitConfig<S> + Clone>(config: &SC) {
+    let v = read_vectors::<S>(&vectors_dir::<S>()).expect("vectors");
+    let case = &v.transfer;
+    let (proof, outputs) =
+        prove_transfer::<S, SC>(config, &case.public, &case.witness).expect("prover");
+    let prepared = PreparedTransfer::<S, SC>::new(config.clone()).expect("prepared");
+    assert_eq!(
+        prepared.verify(&case.public, &outputs, &proof),
+        Ok(()),
+        "honest"
+    );
+    for (what, p, o, error) in relabelled::<S>(&case.public, &outputs) {
+        let expected = Err(TransferVerifyError::Malformed(error));
+        assert_eq!(
+            verify_transfer::<S, SC>(config, &p, &o, &proof),
+            expected,
+            "{}: one-shot, {what}",
+            S::NAME
+        );
+        assert_eq!(
+            prepared.verify(&p, &o, &proof),
+            expected,
+            "{}: prepared, {what}",
+            S::NAME
+        );
+    }
+    let shape = TransferShape {
+        inputs: 5,
+        outputs: 9,
+    };
+    let mut rng = SmallRng::seed_from_u64(92);
+    let (_, p, w) = build_transfer_shaped::<S>(&mut rng, shape, 3, 4);
+    let (proof, o) = prove_transfer_for::<S, SC>(shape, config, &p, &w).expect("prover");
+    let other = Err(TransferVerifyError::Malformed(
+        PublicEncodingError::SlotCount {
+            field: "inputs_active",
+            expected: 4,
+            got: 5,
+        },
+    ));
+    assert_eq!(verify_transfer::<S, SC>(config, &p, &o, &proof), other);
+    assert_eq!(prepared.verify(&p, &o, &proof), other);
+    assert!(matches!(
+        prove_transfer::<S, SC>(config, &p, &w),
+        Err(TransferProveError::Malformed(
+            PublicEncodingError::SlotCount { .. }
+        ))
+    ));
+    assert_eq!(
+        verify_transfer_for::<S, SC>(shape, config, &p, &o, &proof),
+        Ok(())
+    );
+}
+
 // ---------------------------------------------------------------------------
 // O4: N4, (g)
 
@@ -1018,6 +1182,17 @@ macro_rules! suite_tests {
             #[test]
             fn last_carry_rejected() {
                 super::last_carry_rejected::<S>();
+            }
+
+            #[test]
+            fn slot_vectors_checked() {
+                super::slot_vectors_checked::<S>();
+            }
+
+            #[test]
+            #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
+            fn relabelled_outputs_rejected() {
+                super::relabelled_outputs_rejected::<S, _>(&test_config::<S>());
             }
 
             #[test]

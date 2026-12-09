@@ -64,7 +64,7 @@ use pq_statements::transfer::{
 };
 
 use super::encoding::{
-    PublicEncodingError, checked_digest, excess_limb_count, msg_elem_count,
+    PublicEncodingError, check_transfer_shape, checked_digest, excess_limb_count, msg_elem_count,
     transfer_public_layout_for, transfer_public_values, transfer_witness,
 };
 use crate::gadgets::{
@@ -518,39 +518,92 @@ pub enum TransferVerifyError {
 pub type TransferInstance<F> = super::Instance<F, TransferOutputs<F>>;
 
 /// The public values of a ZKTransfer instance and its outputs: the encoding
-/// checks and `check_transfer` before any proof.
+/// checks and `check_transfer` before any proof, for the spec's `(4, 8)`
+/// slots ([`transfer_instance_for`]).
 pub fn transfer_instance<S: AirSuite, P>(
+    public: &TransferPublic<S::F>,
+    witness: &TransferWitness<S::F>,
+) -> Result<TransferInstance<S::F>, TransferProveError<P>> {
+    transfer_instance_for::<S, P>(TransferShape::DEFAULT, public, witness)
+}
+
+/// [`transfer_instance`] for a circuit of `shape`: a public of other slot
+/// counts is [`PublicEncodingError::SlotCount`] (`Err`, before
+/// `check_transfer`, which panics on a witness of other slot counts than the
+/// public's).
+pub fn transfer_instance_for<S: AirSuite, P>(
+    shape: TransferShape,
     public: &TransferPublic<S::F>,
     witness: &TransferWitness<S::F>,
 ) -> Result<TransferInstance<S::F>, TransferProveError<P>> {
     checked_digest::<S>("tx_cm_root", 0, &public.tx_cm_root.0)
         .map_err(TransferProveError::Malformed)?;
+    if public.shape() != shape {
+        let (field, expected, got) = if public.inputs_active.len() != shape.inputs {
+            ("inputs_active", shape.inputs, public.inputs_active.len())
+        } else {
+            ("outputs_active", shape.outputs, public.outputs_active.len())
+        };
+        return Err(TransferProveError::Malformed(
+            PublicEncodingError::SlotCount {
+                field,
+                expected,
+                got,
+            },
+        ));
+    }
     let outputs = check_transfer::<S>(public, witness).map_err(TransferProveError::Statement)?;
     let publics =
         transfer_public_values::<S>(public, &outputs).map_err(TransferProveError::Malformed)?;
     Ok((publics, outputs))
 }
 
+/// The public values a ZKTransfer verifier of a circuit of `shape` checks a
+/// proof against: `public` and `outputs` must have `shape`'s slot counts
+/// ([`check_transfer_shape`]: the shape is the verifier's own, never the
+/// input's), then their encoding ([`transfer_public_values`]). Malformed
+/// input is an `Err`, never a panic.
+pub fn transfer_verifier_publics<S: AirSuite>(
+    shape: TransferShape,
+    public: &TransferPublic<S::F>,
+    outputs: &TransferOutputs<S::F>,
+) -> Result<Vec<S::F>, TransferVerifyError> {
+    check_transfer_shape(shape, public, outputs).map_err(TransferVerifyError::Malformed)?;
+    transfer_public_values::<S>(public, outputs).map_err(TransferVerifyError::Malformed)
+}
+
 /// The ZKTransfer circuit of `S` with its prover data and verifier key under
 /// one configuration, built once ([`Prepared`]): repeated proofs and
-/// verifications pay no circuit build and no preprocessed commitment.
-pub struct PreparedTransfer<S: AirSuite, SC: CircuitConfig<S>>(Prepared<S, SC>);
+/// verifications pay no circuit build and no preprocessed commitment. Its
+/// slot counts are fixed when it is built: an instance or outputs of other
+/// slot counts is an `Err`.
+pub struct PreparedTransfer<S: AirSuite, SC: CircuitConfig<S>> {
+    prepared: Prepared<S, SC>,
+    shape: TransferShape,
+}
 
 impl<S: AirSuite, SC: CircuitConfig<S>> PreparedTransfer<S, SC> {
-    /// The circuit ([`transfer_circuit`]) under `config`.
+    /// The circuit ([`transfer_circuit`], the spec's `(4, 8)` slots) under
+    /// `config`.
     pub fn new(config: SC) -> Result<Self, ProveError> {
-        Prepared::new(transfer_circuit::<S>(), config).map(Self)
+        Self::new_for(TransferShape::DEFAULT, config)
     }
 
     /// The circuit with `shape`'s slot counts ([`transfer_circuit_for`])
-    /// under `config`.
+    /// under `config`. Panics for a shape without input or output slots.
     pub fn new_for(shape: TransferShape, config: SC) -> Result<Self, ProveError> {
-        Prepared::new(transfer_circuit_for::<S>(shape), config).map(Self)
+        let prepared = Prepared::new(transfer_circuit_for::<S>(shape), config)?;
+        Ok(Self { prepared, shape })
     }
 
     /// The prepared circuit.
     pub fn prepared(&self) -> &Prepared<S, SC> {
-        &self.0
+        &self.prepared
+    }
+
+    /// The slot counts of the prepared circuit.
+    pub fn shape(&self) -> TransferShape {
+        self.shape
     }
 
     /// [`prove_transfer`] with the prepared circuit.
@@ -559,24 +612,25 @@ impl<S: AirSuite, SC: CircuitConfig<S>> PreparedTransfer<S, SC> {
         public: &TransferPublic<S::F>,
         witness: &TransferWitness<S::F>,
     ) -> Result<(Proof<SC>, TransferOutputs<S::F>), TransferProveError> {
-        let (publics, outputs) = transfer_instance::<S, _>(public, witness)?;
+        let (publics, outputs) = transfer_instance_for::<S, _>(self.shape, public, witness)?;
         let proof = self
-            .0
+            .prepared
             .prove(&publics, &transfer_witness::<S>(witness))
             .map_err(TransferProveError::Prove)?;
         Ok((proof, outputs))
     }
 
-    /// [`verify_transfer`] with the prepared verifier key.
+    /// [`verify_transfer`] with the prepared verifier key: `public` and
+    /// `outputs` of other slot counts than the prepared circuit's are an
+    /// `Err`.
     pub fn verify(
         &self,
         public: &TransferPublic<S::F>,
         outputs: &TransferOutputs<S::F>,
         proof: &Proof<SC>,
     ) -> Result<(), TransferVerifyError> {
-        let publics =
-            transfer_public_values::<S>(public, outputs).map_err(TransferVerifyError::Malformed)?;
-        self.0
+        let publics = transfer_verifier_publics::<S>(self.shape, public, outputs)?;
+        self.prepared
             .verify(&publics, proof)
             .map_err(TransferVerifyError::Verify)
     }
@@ -584,25 +638,43 @@ impl<S: AirSuite, SC: CircuitConfig<S>> PreparedTransfer<S, SC> {
 
 /// A proof of the ZKTransfer statement for `public` and `witness`, with
 /// its outputs: the outputs are `check_transfer`'s, the public values
-/// [`transfer_public_values`], the witness [`transfer_witness`]. A witness
-/// of another shape panics (spec §6.2: it is not a witness of the
-/// statement). One-shot: it builds the circuit and its prover data on every
-/// call; [`PreparedTransfer`] builds them once.
+/// [`transfer_public_values`], the witness [`transfer_witness`], the circuit
+/// the spec's `(4, 8)` slots ([`prove_transfer_for`] for another shape). A
+/// public of other slot counts is an `Err`; a witness of another shape
+/// panics (spec §6.2: it is not a witness of the statement). One-shot: it
+/// builds the circuit and its prover data on every call;
+/// [`PreparedTransfer`] builds them once.
 pub fn prove_transfer<S: AirSuite, SC: CircuitConfig<S>>(
     config: &SC,
     public: &TransferPublic<S::F>,
     witness: &TransferWitness<S::F>,
 ) -> Result<(Proof<SC>, TransferOutputs<S::F>), TransferProveError> {
-    let (publics, outputs) = transfer_instance::<S, _>(public, witness)?;
-    let proof = transfer_circuit_for::<S>(public.shape())
+    prove_transfer_for::<S, SC>(TransferShape::DEFAULT, config, public, witness)
+}
+
+/// [`prove_transfer`] with the circuit of `shape` (the caller's parameter,
+/// never read from the instance). Panics for a shape without input or
+/// output slots.
+pub fn prove_transfer_for<S: AirSuite, SC: CircuitConfig<S>>(
+    shape: TransferShape,
+    config: &SC,
+    public: &TransferPublic<S::F>,
+    witness: &TransferWitness<S::F>,
+) -> Result<(Proof<SC>, TransferOutputs<S::F>), TransferProveError> {
+    let (publics, outputs) = transfer_instance_for::<S, _>(shape, public, witness)?;
+    let proof = transfer_circuit_for::<S>(shape)
         .prove(config, &publics, &transfer_witness::<S>(witness))
         .map_err(TransferProveError::Prove)?;
     Ok((proof, outputs))
 }
 
-/// Verifies a ZKTransfer proof of `public` with the outputs `outputs`.
-/// Malformed input — a digest of another length, an `excess_value` with no
-/// encoding — is an `Err`, never a panic. One-shot, as [`prove_transfer`]:
+/// Verifies a ZKTransfer proof of `public` with the outputs `outputs`
+/// against the spec's `(4, 8)` circuit ([`verify_transfer_for`] for another
+/// shape): the verifier key comes from the statement, the suite and the
+/// configuration alone. Malformed input — a digest of another length, an
+/// `excess_value` with no encoding, slot vectors of other lengths than the
+/// circuit's (a nullifier presented as a commitment among them) — is an
+/// `Err`, never a panic. One-shot, as [`prove_transfer`]:
 /// [`PreparedTransfer::verify`] reuses the key.
 pub fn verify_transfer<S: AirSuite, SC: CircuitConfig<S>>(
     config: &SC,
@@ -610,9 +682,22 @@ pub fn verify_transfer<S: AirSuite, SC: CircuitConfig<S>>(
     outputs: &TransferOutputs<S::F>,
     proof: &Proof<SC>,
 ) -> Result<(), TransferVerifyError> {
-    let publics =
-        transfer_public_values::<S>(public, outputs).map_err(TransferVerifyError::Malformed)?;
-    transfer_circuit_for::<S>(public.shape())
+    verify_transfer_for::<S, SC>(TransferShape::DEFAULT, config, public, outputs, proof)
+}
+
+/// [`verify_transfer`] against the circuit of `shape` (the verifier's
+/// parameter, never read from the instance): `public` and `outputs` of
+/// other slot counts are an `Err`. Panics for a shape without input or
+/// output slots.
+pub fn verify_transfer_for<S: AirSuite, SC: CircuitConfig<S>>(
+    shape: TransferShape,
+    config: &SC,
+    public: &TransferPublic<S::F>,
+    outputs: &TransferOutputs<S::F>,
+    proof: &Proof<SC>,
+) -> Result<(), TransferVerifyError> {
+    let publics = transfer_verifier_publics::<S>(shape, public, outputs)?;
+    transfer_circuit_for::<S>(shape)
         .verify(config, &publics, proof)
         .map_err(TransferVerifyError::Verify)
 }

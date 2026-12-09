@@ -15,19 +15,19 @@ use p3_dft::Radix2DitParallel;
 use p3_field::{ExtensionField, TwoAdicField};
 use pq_air::AirSuite;
 use pq_circuit::statements::encoding::{
-    pol_public_values, pol_witness, poq_public_values, poq_witness, transfer_public_values,
-    transfer_witness,
+    pol_public_values, pol_witness, poq_public_values, poq_witness, transfer_witness,
 };
 use pq_circuit::statements::pol::{PolProveError, PolVerifyError, pol_circuit, pol_instance};
 use pq_circuit::statements::poq::{PoqProveError, PoqVerifyError, poq_circuit, poq_instance};
 use pq_circuit::statements::transfer::{
     TransferProveError, TransferVerifyError, transfer_circuit, transfer_instance,
+    transfer_verifier_publics,
 };
 use pq_circuit::{Circuit, CircuitConfig, ProveError, VerifyError};
 use pq_primitives::Digest;
 use pq_statements::pol::{PolOutputs, PolPublic, PolWitness};
 use pq_statements::poq::{PoqPublic, PoqWitness};
-use pq_statements::transfer::{TransferOutputs, TransferPublic, TransferWitness};
+use pq_statements::transfer::{TransferOutputs, TransferPublic, TransferShape, TransferWitness};
 
 use crate::binding::StatementId;
 use crate::retry::ReplayConfig;
@@ -194,15 +194,16 @@ where
     }
 
     /// Verifies a ZKTransfer proof of `public` with the outputs `outputs`,
-    /// `msg` bound. Malformed input is an `Err`, never a panic.
+    /// `msg` bound, against the prepared circuit (the spec's `(4, 8)`
+    /// slots: `public` and `outputs` of other slot counts are an `Err`).
+    /// Malformed input is an `Err`, never a panic.
     pub fn verify(
         &self,
         public: &TransferPublic<S::F>,
         outputs: &TransferOutputs<S::F>,
         proof: &ZkProof<S, EF, W, D, SALT>,
     ) -> Result<(), TransferVerifyError> {
-        let publics =
-            transfer_public_values::<S>(public, outputs).map_err(TransferVerifyError::Malformed)?;
+        let publics = transfer_verifier_publics::<S>(TransferShape::DEFAULT, public, outputs)?;
         self.0
             .verify(&publics, &[&public.msg], proof)
             .map_err(TransferVerifyError::Verify)

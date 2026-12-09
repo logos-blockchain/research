@@ -73,6 +73,17 @@ pub enum PublicEncodingError {
     /// A PoQ quota (`field`) `≥ p`: it has no encoding as one element
     /// (§2.5; KoalaBear only, where a `u32` can exceed `p`).
     QuotaOutOfRange { field: &'static str, quota: u32 },
+    /// A ZKTransfer slot vector (`field`: `inputs_active`,
+    /// `outputs_active`, `nullifiers`, `commitments`) of `got` entries where
+    /// the statement's shape has `expected`: the input and output slots of
+    /// the public values, of the outputs and of the circuit must agree (else
+    /// a nullifier could be presented as a commitment, the flat public
+    /// values unchanged).
+    SlotCount {
+        field: &'static str,
+        expected: usize,
+        got: usize,
+    },
 }
 
 impl std::fmt::Display for PublicEncodingError {
@@ -91,6 +102,11 @@ impl std::fmt::Display for PublicEncodingError {
             Self::QuotaOutOfRange { field, quota } => {
                 write!(f, "{field} = {quota} ≥ p has no encoding")
             }
+            Self::SlotCount {
+                field,
+                expected,
+                got,
+            } => write!(f, "{field}: {got} slots, expected {expected}"),
         }
     }
 }
@@ -209,6 +225,33 @@ pub fn transfer_public_layout_for<S: Suite>(shape: TransferShape) -> TransferPub
     }
 }
 
+/// `Ok` if the public inputs `p` and the outputs `o` have exactly `shape`'s
+/// slots: `inputs` input flags and nullifiers, `outputs` output flags and
+/// commitments ([`PublicEncodingError::SlotCount`] for the first that does
+/// not). Every verifier checks its own circuit's shape with it before
+/// encoding anything: the shape is the verifier's, never the input's.
+pub fn check_transfer_shape<F>(
+    shape: TransferShape,
+    p: &TransferPublic<F>,
+    o: &TransferOutputs<F>,
+) -> Result<(), PublicEncodingError> {
+    for (field, expected, got) in [
+        ("inputs_active", shape.inputs, p.inputs_active.len()),
+        ("outputs_active", shape.outputs, p.outputs_active.len()),
+        ("nullifiers", shape.inputs, o.nullifiers.len()),
+        ("commitments", shape.outputs, o.commitments.len()),
+    ] {
+        if got != expected {
+            return Err(PublicEncodingError::SlotCount {
+                field,
+                expected,
+                got,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// The ZKTransfer public values (spec §2.6 O6): the public inputs of §6.1 —
 /// `inputs_active` (4 bits), `outputs_active` (8 bits), `tx_cm_root`, `msg`
 /// — then the outputs of §6.3 — `N_0 … N_3`, `C_0 … C_7`, `excess_value`
@@ -216,12 +259,30 @@ pub fn transfer_public_layout_for<S: Suite>(shape: TransferShape) -> TransferPub
 ///
 /// Malformed input (verifier side: the outputs come with a transaction) is
 /// an `Err`, never a panic: a digest of other than `DIGEST_LEN` elements
-/// ([`PublicEncodingError::DigestLength`]), or an `excess_value` with no
-/// encoding ([`PublicEncodingError::ExcessOutOfRange`]).
+/// ([`PublicEncodingError::DigestLength`]), an `excess_value` with no
+/// encoding ([`PublicEncodingError::ExcessOutOfRange`]), or slot vectors
+/// that disagree — no input or output slot, or other than one nullifier per
+/// input flag and one commitment per output flag
+/// ([`PublicEncodingError::SlotCount`]; the circuit's own shape is the
+/// verifier's to check, [`check_transfer_shape`]).
 pub fn transfer_public_values<S: Suite>(
     p: &TransferPublic<S::F>,
     o: &TransferOutputs<S::F>,
 ) -> Result<Vec<S::F>, PublicEncodingError> {
+    let shape = p.shape();
+    if shape.inputs == 0 || shape.outputs == 0 {
+        let (field, got) = if shape.inputs == 0 {
+            ("inputs_active", 0)
+        } else {
+            ("outputs_active", 0)
+        };
+        return Err(PublicEncodingError::SlotCount {
+            field,
+            expected: 1,
+            got,
+        });
+    }
+    check_transfer_shape(shape, p, o)?;
     let mut v = Vec::with_capacity(transfer_public_layout_for::<S>(p.shape()).len);
     v.extend(p.inputs_active.iter().map(|&a| S::F::from_bool(a)));
     v.extend(p.outputs_active.iter().map(|&b| S::F::from_bool(b)));

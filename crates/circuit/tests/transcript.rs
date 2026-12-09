@@ -52,6 +52,7 @@ use pq_circuit::statements::transfer::transfer_circuit;
 use pq_circuit::{Circuit, VerifyError};
 use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo, Suite, bytes_to_elems};
 use pq_prover::{StatementId, ZkParams, circuit_digest};
+use pq_statements::transfer::{TransferOutputs, TransferPublic};
 use pq_statements::vectors::read_vectors;
 
 fn vectors_dir<S: Suite>() -> PathBuf {
@@ -518,6 +519,65 @@ type Gl5 = BinomialExtensionField<Goldilocks, 5>;
 type Kb5 = QuinticTrinomialExtensionField<KoalaBear>;
 type Kb8 = BinomialExtensionField<KoalaBear, 8>;
 
+/// C1, I1 in zero knowledge: `verify` (`ZkTransfer::verify` of a `(4, 8)`
+/// proof of `public`, `outputs`) rejects the outputs' split moved by one
+/// (`N_3` presented as a commitment), the same with the flags moved (the
+/// flat public values unchanged), an extra nullifier, empty slot vectors and
+/// 1000 input slots, each with its slot-count error and without a panic.
+fn transfer_relabelled_rejected<F: Clone + PartialEq + std::fmt::Debug>(
+    verify: impl Fn(
+        &TransferPublic<F>,
+        &TransferOutputs<F>,
+    ) -> Result<(), pq_circuit::statements::transfer::TransferVerifyError>,
+    public: &TransferPublic<F>,
+    outputs: &TransferOutputs<F>,
+) {
+    use pq_circuit::statements::encoding::PublicEncodingError;
+    use pq_circuit::statements::transfer::TransferVerifyError;
+    let slot = |field, expected, got| {
+        Err(TransferVerifyError::Malformed(
+            PublicEncodingError::SlotCount {
+                field,
+                expected,
+                got,
+            },
+        ))
+    };
+    let mut split = outputs.clone();
+    let n3 = split.nullifiers.pop().expect("four nullifiers");
+    split.commitments.insert(0, n3);
+    assert_eq!(verify(public, &split), slot("nullifiers", 4, 3), "split");
+    let mut shifted = public.clone();
+    let a3 = shifted.inputs_active.pop().expect("four flags");
+    shifted.outputs_active.insert(0, a3);
+    assert_eq!(
+        verify(&shifted, &split),
+        slot("inputs_active", 4, 3),
+        "flags and split"
+    );
+    let mut extra = outputs.clone();
+    extra.nullifiers.push(outputs.nullifiers[0].clone());
+    assert_eq!(
+        verify(public, &extra),
+        slot("nullifiers", 4, 5),
+        "extra nullifier"
+    );
+    let (mut p, mut o) = (public.clone(), outputs.clone());
+    p.inputs_active.clear();
+    p.outputs_active.clear();
+    o.nullifiers.clear();
+    o.commitments.clear();
+    assert_eq!(verify(&p, &o), slot("inputs_active", 4, 0), "empty");
+    let (mut p, mut o) = (public.clone(), outputs.clone());
+    p.inputs_active = vec![true; 1000];
+    o.nullifiers = vec![outputs.nullifiers[0].clone(); 1000];
+    assert_eq!(
+        verify(&p, &o),
+        slot("inputs_active", 4, 1000),
+        "1000 inputs"
+    );
+}
+
 /// The statement-level wrappers of one suite and extension.
 macro_rules! accept_tests {
     ($m:ident, $suite:ty, $ef:ty, $w:literal, $d:literal, $salt:literal) => {
@@ -551,6 +611,11 @@ macro_rules! accept_tests {
                     t.verify(&other, &outputs, &proof),
                     Err(TransferVerifyError::Verify(_))
                 ));
+                transfer_relabelled_rejected(
+                    |p, o| t.verify(p, o, &proof),
+                    &v.transfer.public,
+                    &outputs,
+                );
 
                 let p = ZkPol::<S, EF, $w, $d, $salt>::new(params).expect("setup");
                 let (proof, outputs) = p.prove(&v.pol.public, &v.pol.witness).expect("prover");
