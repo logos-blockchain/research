@@ -110,6 +110,27 @@ impl ZkParams {
             cap_height: 0,
         }
     }
+
+    /// The proof-of-work bit counts, in transcript order: lookup,
+    /// out-of-domain, batch, commit, query.
+    pub const fn pow_bits(&self) -> [usize; 5] {
+        [
+            self.lookup_pow_bits,
+            self.ood_pow_bits,
+            self.batch_pow_bits,
+            self.commit_pow_bits,
+            self.query_pow_bits,
+        ]
+    }
+
+    /// Every proof-of-work bit count `g` has `2^g < p`: the challenger
+    /// samples a `g`-bit value from one element (spec §1.5, "Proof of
+    /// work"), and panics otherwise.
+    pub fn pow_bits_fit<F: PrimeField64>(&self) -> bool {
+        self.pow_bits()
+            .iter()
+            .all(|&g| g < u64::BITS as usize && (1u64 << g) < F::ORDER_U64)
+    }
 }
 
 type Packing<S> = <<S as Suite>::F as Field>::Packing;
@@ -228,7 +249,9 @@ where
     /// length, `SALT` not its salt length, or `EF` not a permitted extension
     /// ([`pq_air::config::permitted_extension`]: GL³ or GL⁵ on Goldilocks,
     /// KB⁵ or KB⁸ on KoalaBear; never GL² or KB⁴). When called, if `params`
-    /// has fewer random codewords than the extension degree, or a parameter
+    /// has fewer random codewords than the extension degree, a proof-of-work
+    /// bit count `g` with `2^g ≥ p` ([`ZkParams::pow_bits_fit`]: the
+    /// prover's and the verifier's challenger would panic), or a parameter
     /// not below `p` (the binding encodes each as one element).
     ///
     /// GL³, GL⁵, KB⁵ and KB⁸ build:
@@ -291,6 +314,10 @@ where
         assert!(
             params.num_random_codewords >= EF::DIMENSION,
             "at least one random codeword per extension coordinate"
+        );
+        assert!(
+            params.pow_bits_fit::<S::F>(),
+            "every proof-of-work bit count g must have 2^g below p"
         );
         let config = Self {
             statement,
@@ -670,5 +697,57 @@ mod tests {
             // BabyBear, 2^31 − 2^27 + 1.
             assert!(!permitted_extension(0x7800_0001, degree));
         }
+    }
+
+    /// A proof-of-work bit count `g` with `2^g ≥ p`, at any site, is refused
+    /// when the configuration is built, not by a panic of the challenger
+    /// inside the prover or the verifier; `2^g < p` builds.
+    #[test]
+    fn pow_bits_checked_at_construction() {
+        type Gl3 = CubicTrinomialExtensionField<Goldilocks>;
+        type Kb5 = QuinticTrinomialExtensionField<KoalaBear>;
+        let with = |degree: usize, site: usize, g: usize| {
+            let mut params = ZkParams::baseline(degree);
+            *[
+                &mut params.lookup_pow_bits,
+                &mut params.ood_pow_bits,
+                &mut params.batch_pow_bits,
+                &mut params.commit_pow_bits,
+                &mut params.query_pow_bits,
+            ][site] = g;
+            params
+        };
+        let gl = |params: ZkParams| {
+            std::panic::catch_unwind(|| {
+                ZkConfig::<GlP2, Gl3, 12, 4, 3>::new(StatementId::POL, params);
+            })
+            .is_ok()
+        };
+        let kb = |params: ZkParams| {
+            std::panic::catch_unwind(|| {
+                ZkConfig::<KbRpo, Kb5, 24, 9, 5>::new(StatementId::POL, params);
+            })
+            .is_ok()
+        };
+        for site in 0..5 {
+            // Goldilocks: 2^63 < p < 2^64; KoalaBear: 2^30 < p < 2^31.
+            assert!(gl(with(3, site, 63)), "GL site {site}");
+            assert!(kb(with(5, site, 30)), "KB site {site}");
+            for g in [64, 65, 200] {
+                assert!(!gl(with(3, site, g)), "GL site {site}, {g} bits");
+            }
+            for g in [31, 32, 64] {
+                assert!(!kb(with(5, site, g)), "KB site {site}, {g} bits");
+            }
+        }
+        let message = std::panic::catch_unwind(|| {
+            ZkConfig::<KbRpo, Kb5, 24, 9, 5>::new(StatementId::POL, with(5, 4, 31))
+        })
+        .err()
+        .and_then(|e| e.downcast_ref::<&str>().map(|m| m.to_string()));
+        assert_eq!(
+            message.as_deref(),
+            Some("every proof-of-work bit count g must have 2^g below p")
+        );
     }
 }
