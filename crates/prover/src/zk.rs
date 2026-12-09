@@ -31,7 +31,7 @@
 
 use core::marker::PhantomData;
 
-use p3_batch_stark::{CommonData, ProverData};
+use p3_batch_stark::{BatchShape, CommonData, ProverData, StarkGenericConfig};
 use p3_commit::{ExtensionMmcs, HidingMmcs};
 use p3_dft::Radix2DitParallel;
 use p3_field::{BasedVectorSpace, ExtensionField, Field, PrimeField64, TwoAdicField};
@@ -392,6 +392,28 @@ where
     ZkFriMmcs<S, EF, W, D, SALT>: HidingMmcs<EF>,
     ZkStarkConfig<S, EF, W, D, SALT>: CircuitConfig<S> + ReplayConfig<S, EF, W, D, SALT>,
 {
+    /// The batch STARK's transcript shape of a proof of `circuit` under this
+    /// configuration, as Plonky3's verifier builds it
+    /// (`batch-stark/src/verifier/mod.rs`): the AIR's widths and public
+    /// count, the preprocessed commitment, one lookup instance, the hiding
+    /// PCS's randomization commitment, and the lookup and out-of-domain
+    /// grinding read from this configuration's own Plonky3 configuration.
+    /// The security calculator's grinding check reads it.
+    pub fn batch_shape(&self, circuit: &Circuit<S>) -> BatchShape {
+        let config = self.key_config(ProofChallenger::new(&[]));
+        let shape = circuit.shape();
+        BatchShape {
+            trace_widths: vec![shape.main],
+            public_value_counts: vec![circuit.num_public()],
+            preprocessed_widths: vec![shape.prep],
+            has_preprocessed_commitment: shape.prep > 0,
+            num_lookup_instances: usize::from(circuit.constraint_shape(true).lookups > 0),
+            lookup_pow_bits: config.lookup_proof_of_work_bits(),
+            has_randomization_commitment: config.is_zk() == 1,
+            ood_pow_bits: config.ood_proof_of_work_bits(),
+        }
+    }
+
     /// The circuit's prover data with the public preprocessed salts (R2);
     /// its `common` part is the verifier key, the same on every call.
     pub fn setup_key(&self, circuit: &Circuit<S>) -> Result<ZkKey<S, EF, W, D, SALT>, ProveError> {

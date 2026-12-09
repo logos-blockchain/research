@@ -315,15 +315,7 @@ pub fn assess(
     hash: &HashConfig,
     zk: &ZkShape,
 ) -> Result<Vec<Report>, Error> {
-    let hash_term = hash.hash_term()?;
-    if hash.field != ext.field {
-        return Err(Error::NoHashTerm(
-            "the hash configuration is over another field",
-        ));
-    }
-    validate_instance(instance)?;
-    fri.validate(instance.log_trace, ext.field)?;
-    let zk_terms = zk::terms(instance, fri, ext, zk)?;
+    let (hash_term, zk_terms) = validate(instance, fri, ext, hash, zk)?;
     let ctx = Ctx::new(instance, fri, ext, zk);
     Ok(Regime::ALL
         .into_iter()
@@ -367,6 +359,29 @@ pub fn assess(
             ),
         })
         .collect())
+}
+
+/// The checks every figure of `pq-security` runs first ([`assess`] and
+/// [`crate::size`] alike): the hash term, the hash over the extension's
+/// field, the instance, the FRI shape, the ZK shape (salts, random
+/// codewords). Returns the hash and ZK terms.
+pub(crate) fn validate(
+    instance: &Instance,
+    fri: &FriShape,
+    ext: Extension,
+    hash: &HashConfig,
+    zk: &ZkShape,
+) -> Result<(HashTerm, ZkTerms), Error> {
+    let hash_term = hash.hash_term()?;
+    if hash.field != ext.field {
+        return Err(Error::NoHashTerm(
+            "the hash configuration is over another field",
+        ));
+    }
+    validate_instance(instance)?;
+    fri.validate(instance.log_trace, ext.field)?;
+    let zk_terms = zk::terms(instance, fri, ext, zk)?;
+    Ok((hash_term, zk_terms))
 }
 
 fn validate_instance(instance: &Instance) -> Result<(), Error> {

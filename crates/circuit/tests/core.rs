@@ -163,7 +163,9 @@ fn shape<S: AirSuite>() {
     assert!(!plain.main_next && !plain.preprocessed_next);
     let zk = m.circuit.constraint_shape(true);
     assert_eq!(zk.quotient_chunks, 8);
-    assert!(zk.lookups <= plain.lookups && zk.max_degree <= 4);
+    // The same three fraction columns; the degree one larger (4).
+    assert_eq!(zk.lookups, plain.lookups);
+    assert_eq!(zk.max_degree, plain.max_degree + 1);
     assert_eq!(zk.interactions, plain.interactions);
     assert!(zk.constraints > 0 && zk.max_message_width > 0);
 }

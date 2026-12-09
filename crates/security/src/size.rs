@@ -103,8 +103,9 @@ pub fn expected_digests(t: usize, q: usize, cap: usize) -> f64 {
 /// # Errors
 ///
 /// [`Error::InvalidShape`] for an instance known only by its batch count
-/// ([`Columns::Batched`]), and [`super::assess`]'s errors for the hash
-/// configuration and the FRI shape.
+/// ([`Columns::Batched`]), and every error of [`super::assess`] (the same
+/// checks: the hash configuration and its field, the instance, the FRI
+/// shape, the salts and random codewords).
 pub fn size(
     instance: &Instance,
     fri: &FriShape,
@@ -112,8 +113,7 @@ pub fn size(
     hash: &HashConfig,
     zk: &ZkShape,
 ) -> Result<ProofSize, Error> {
-    hash.hash_term()?;
-    fri.validate(instance.log_trace, ext.field)?;
+    crate::regimes::validate(instance, fri, ext, hash, zk)?;
     let Columns::Committed {
         main,
         main_next,

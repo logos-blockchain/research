@@ -65,8 +65,21 @@ pub struct Instance {
 impl Instance {
     /// The instance of `circuit` under a configuration with (`zk`) or without
     /// zero knowledge: Plonky3's degree bits (`log2 h + zk`), the constraint
-    /// system as the batch STARK packs and folds it, every committed matrix
-    /// at that one height (the circuit is a single AIR instance).
+    /// system as the batch STARK packs and folds it.
+    ///
+    /// One committed height, by construction: the circuit is one AIR
+    /// instance, and under prover A every committed matrix — the trace and
+    /// the LogUp permutation trace (`2h` rows), the zero-interleaved
+    /// preprocessed trace, the quotient chunks and the randomizer — is
+    /// committed at `2h·blowup`, so `heights` has one entry and the
+    /// multi-height penalty (S9) never applies here. A multi-instance batch
+    /// would need its own constructor.
+    ///
+    /// Only `zk = true` describes a proof [`crate::assess`] and
+    /// [`crate::zk::terms`] can score: both treat every instance as a
+    /// zero-knowledge one (the hiding PCS's batch count, the mask height
+    /// `2^{log_trace − 1}`). `zk = false` gives the non-ZK shape, for
+    /// comparison only.
     pub fn from_circuit<S: AirSuite>(circuit: &Circuit<S>, zk: bool) -> Self {
         let shape = circuit.shape();
         let cs = circuit.constraint_shape(zk);

@@ -120,3 +120,54 @@ fn shape(p: &mut ZkParams) {
 
 pol_size!(gl_p2_gl3_shape, GlP2, Gl3, 12, 4, 3, shape);
 pol_size!(kb_p2_kb5_shape, KbP2, Kb5, 24, 9, 5, shape);
+
+/// The widest corner of the sweep axes: arity 16, final polynomial 32,
+/// cap 4 (the layer and cap-clamp terms there).
+fn wide(p: &mut ZkParams) {
+    p.max_log_arity = 4;
+    p.log_final_poly_len = 5;
+    p.cap_height = 4;
+}
+
+pol_size!(gl_rpo_gl3_wide, GlRpo, Gl3, 12, 4, 3, wide);
+pol_size!(kb_rpo_kb5_wide, KbRpo, Kb5, 24, 9, 5, wide);
+
+/// `size` runs `assess`'s checks: a hash over another field, too few random
+/// codewords, no salt are errors, not a size.
+#[test]
+fn size_validates_as_assess() {
+    use pq_security::{Error, assess};
+    let params = ZkParams::baseline(5);
+    let inst = Instance::from_circuit(&pol_circuit::<KbP2>(), true);
+    let fri = FriShape::from(&params);
+    let ext = Extension::KB5;
+    let zk = ZkShape::of::<KbP2>(&params);
+    let kb = HashConfig::of_suite::<KbP2>();
+    assert!(size::size(&inst, &fri, ext, &kb, &zk).is_ok());
+    let gl = HashConfig::of_suite::<GlP2>();
+    let few = ZkShape {
+        num_random_codewords: ext.degree - 1,
+        ..zk
+    };
+    let unsalted = ZkShape {
+        salt_elems: 0,
+        ..zk
+    };
+    for (what, hash, zk) in [
+        ("another field", &gl, zk),
+        ("random codewords below D", &kb, few),
+        ("no salt", &kb, unsalted),
+    ] {
+        let sized = size::size(&inst, &fri, ext, hash, &zk);
+        let assessed = assess(&inst, &fri, ext, hash, &zk);
+        assert!(
+            matches!(sized, Err(Error::NoHashTerm(_) | Error::InvalidShape(_))),
+            "{what}: {sized:?}"
+        );
+        assert_eq!(
+            format!("{:?}", sized.err()),
+            format!("{:?}", assessed.err()),
+            "{what}"
+        );
+    }
+}

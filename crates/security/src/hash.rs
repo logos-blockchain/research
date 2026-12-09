@@ -28,6 +28,7 @@
 //! reported as 128).
 
 use pq_primitives::Suite;
+use pq_prover::{ProofChallenger, ProofLeafHasher};
 
 use crate::{BaseField, Error};
 
@@ -71,21 +72,46 @@ pub struct HashTerm {
 
 impl HashConfig {
     /// The proof hash of suite `S` as prover A runs it (spec §1.5, review
-    /// S3): width `S::WIDTH`, digest `S::DIGEST_LEN`, both capacities `D`,
-    /// compression input `l ‖ r ‖ 1 ‖ 0^{W−2D−1}` (`W − 2D` fixed lanes).
-    /// Prover A's configuration checks these sizes against the suite when it
-    /// is built.
+    /// S3): [`Self::of_config`] at the suite's width and digest (prover A's
+    /// two shapes, 12 / 4 on Goldilocks and 24 / 9 on KoalaBear).
+    ///
+    /// # Panics
+    ///
+    /// For a suite of another width and digest.
     pub fn of_suite<S: Suite>() -> Self {
+        match (S::WIDTH, S::DIGEST_LEN) {
+            (12, 4) => Self::of_config::<S, 12, 4>(),
+            (24, 9) => Self::of_config::<S, 24, 9>(),
+            (w, d) => panic!("no proof hash of prover A at width {w}, digest {d}"),
+        }
+    }
+
+    /// The proof hash of prover A's configuration `W`, `D` of suite `S`,
+    /// its sizes read from the prover's own types: the leaf sponge's and the
+    /// transcript's capacities (`ProofLeafHasher::CAPACITY`,
+    /// `ProofChallenger::CAPACITY`), digest `D`, compression input
+    /// `l ‖ r ‖ 1 ‖ 0^{W−2D−1}` (`W − 2D` fixed lanes; none if `2D > W`,
+    /// which [`Self::hash_term`] then refuses).
+    ///
+    /// # Panics
+    ///
+    /// If `W`, `D` are not the suite's width and digest.
+    pub fn of_config<S: Suite, const W: usize, const D: usize>() -> Self {
         use p3_field::PrimeField64;
+        assert!(
+            W == S::WIDTH && D == S::DIGEST_LEN,
+            "{}: width {W} / digest {D} are not the suite's",
+            S::NAME
+        );
         let field = BaseField::from_order(<S::F as PrimeField64>::ORDER_U64)
             .expect("every suite is over Goldilocks or KoalaBear");
         Self {
             field,
-            width: S::WIDTH,
-            digest: S::DIGEST_LEN,
-            sponge_capacity: S::DIGEST_LEN,
-            duplex_capacity: S::DIGEST_LEN,
-            compression_fixed_lanes: S::WIDTH - 2 * S::DIGEST_LEN,
+            width: W,
+            digest: ProofLeafHasher::<S, W, D>::DIGEST,
+            sponge_capacity: ProofLeafHasher::<S, W, D>::CAPACITY,
+            duplex_capacity: ProofChallenger::<S, W, D>::CAPACITY,
+            compression_fixed_lanes: W.saturating_sub(2 * D),
         }
     }
 
@@ -150,5 +176,49 @@ impl HashConfig {
             digest_bits: self.digest as f64 * lp,
             capacity_bits: self.sponge_capacity.min(self.duplex_capacity) as f64 * lp,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo};
+
+    use super::*;
+
+    /// Prover A's proof hash per suite: both capacities `D` (from the
+    /// prover's types), `W − 2D` fixed compression lanes.
+    #[test]
+    fn of_suite_reads_the_prover() {
+        for (h, w, d) in [
+            (HashConfig::of_suite::<GlP2>(), 12, 4),
+            (HashConfig::of_suite::<GlRpo>(), 12, 4),
+            (HashConfig::of_suite::<KbP2>(), 24, 9),
+            (HashConfig::of_suite::<KbRpo>(), 24, 9),
+        ] {
+            assert_eq!(
+                (h.width, h.digest, h.sponge_capacity, h.duplex_capacity),
+                (w, d, d, d)
+            );
+            assert_eq!(h.compression_fixed_lanes, w - 2 * d);
+        }
+    }
+
+    /// A shape whose two digests do not fit the width has no hash term
+    /// (fails closed), never a wrapped lane count.
+    #[test]
+    fn digests_wider_than_the_width_fail_closed() {
+        let h = HashConfig {
+            width: 16,
+            digest: 9,
+            compression_fixed_lanes: 16usize.saturating_sub(18),
+            ..HashConfig::of_suite::<KbP2>()
+        };
+        assert!(matches!(h.hash_term(), Err(Error::NoHashTerm(_))));
+    }
+
+    #[test]
+    #[should_panic(expected = "not the suite's")]
+    fn of_config_checks_the_suite() {
+        HashConfig::of_config::<GlP2, 24, 9>();
     }
 }

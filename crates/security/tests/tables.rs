@@ -584,6 +584,10 @@ fn salts_cover_the_leaf_count() {
     assert!(z.salts_ok && z.budget_ok && z.passes_128, "{z:?}");
     assert!((z.alpha_subfield - 4.0 * BaseField::KoalaBear.log2_order()).abs() < 1e-9);
     assert!(z.zeta_domain > 128.0, "{}", z.zeta_domain);
+    // Z4 on the floored `log2 |EF|`: `⌊5·log2 p⌋ − log2(|H′| + |K|)`.
+    let (lt, lb) = (inst.log_trace as f64, baseline(5).log_blowup as f64);
+    let domains = (lt.exp2() + (lt + lb).exp2()).log2();
+    assert_eq!(z.zeta_domain + domains, ext.modulus_bits() as f64);
     assert!(z.retry_mitigated && z.hvzk.is_infinite());
     assert!(z.chacha12.contains("ChaCha12"));
     // Not mitigated by the retry, Z1 is in the statistical total and KB⁵ fails D4.
