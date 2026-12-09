@@ -48,7 +48,7 @@ use pq_circuit::statements::encoding::{
 };
 use pq_circuit::statements::transfer::{
     TransferCircuit, TransferProveError, TransferVerifyError, assert_active_nullifiers_distinct,
-    prove_transfer, transfer_circuit_wires, verify_transfer,
+    prove_transfer, transfer_circuit_for, transfer_circuit_wires, verify_transfer,
 };
 use pq_circuit::{
     CheckError, Circuit, CircuitBuilder, CircuitConfig, Proof, Trace, VerifyError, Wire,
@@ -61,8 +61,8 @@ use pq_statements::notes::{
 };
 use pq_statements::random::{random_digest, random_elems};
 use pq_statements::transfer::{
-    MAX_INPUTS, MAX_OUTPUTS, TransferOutputs, TransferPublic, TransferViolation, TransferWitness,
-    build_transfer, check_transfer,
+    MAX_INPUTS, MAX_OUTPUTS, TransferOutputs, TransferPublic, TransferShape, TransferViolation,
+    TransferWitness, build_transfer, build_transfer_shaped, check_transfer,
 };
 use pq_statements::vectors::read_vectors;
 use rand::rngs::SmallRng;
@@ -105,27 +105,36 @@ fn outputs_unchecked<S: AirSuite>(
     excess_value: u128,
 ) -> TransferOutputs<S::F> {
     let zero = Digest(vec![S::F::ZERO; S::DIGEST_LEN]);
-    let nullifiers: [Digest<S::F>; MAX_INPUTS] = std::array::from_fn(|i| {
-        let input = &w.inputs[i];
-        let nf_key = nullifier_key::<S>(&input.spending_sk);
-        let pk = public_key::<S>(&nf_key);
-        let cm = note_commitment::<S>(input.value, &input.nonce, &pk, &input.stake_pk);
-        if p.inputs_active[i] {
-            note_nullifier::<S>(&cm, &nf_key)
-        } else {
-            zero.clone()
-        }
-    });
+    let nullifiers: Vec<Digest<S::F>> = w
+        .inputs
+        .iter()
+        .zip(&p.inputs_active)
+        .map(|(input, &active)| {
+            let nf_key = nullifier_key::<S>(&input.spending_sk);
+            let pk = public_key::<S>(&nf_key);
+            let cm = note_commitment::<S>(input.value, &input.nonce, &pk, &input.stake_pk);
+            if active {
+                note_nullifier::<S>(&cm, &nf_key)
+            } else {
+                zero.clone()
+            }
+        })
+        .collect();
     let seed = nonce_seed::<S>(&nullifiers, &w.nonce_randomness);
-    let commitments = std::array::from_fn(|j| {
-        let out = &w.outputs[j];
-        let nonce = output_nonce::<S>(&seed, j as u32);
-        if p.outputs_active[j] {
-            note_commitment::<S>(out.value, &nonce, &out.pk, &out.stake_pk)
-        } else {
-            zero.clone()
-        }
-    });
+    let commitments = w
+        .outputs
+        .iter()
+        .zip(&p.outputs_active)
+        .enumerate()
+        .map(|(j, (out, &active))| {
+            let nonce = output_nonce::<S>(&seed, j as u32);
+            if active {
+                note_commitment::<S>(out.value, &nonce, &out.pk, &out.stake_pk)
+            } else {
+                zero.clone()
+            }
+        })
+        .collect();
     TransferOutputs {
         nullifiers,
         commitments,
@@ -909,6 +918,61 @@ fn public_values_bound<S: AirSuite, SC: CircuitConfig<S>>(config: &SC) {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Slot counts (capacity at equal proof size)
+
+/// The largest slot counts whose circuit keeps the spec shape's height, per
+/// field (the trace holds 256 permutations at that height in every suite):
+/// Goldilocks `(5, 9)` and `(4, 24)`, KoalaBear `(4, 17)`; each with one more
+/// output (Goldilocks `(5, 10)`, `(4, 25)`; KoalaBear `(4, 18)`) doubles the
+/// height. `(4, 8)` is the spec's `zkTransfer(4, 8, 40)`: another shape is a
+/// spec proposal.
+fn capacity_shapes<S: AirSuite>() -> Vec<(TransferShape, TransferShape)> {
+    let shape = |inputs, outputs| TransferShape { inputs, outputs };
+    if S::WIDTH == 12 {
+        vec![(shape(5, 9), shape(5, 10)), (shape(4, 24), shape(4, 25))]
+    } else {
+        vec![(shape(4, 17), shape(4, 18))]
+    }
+}
+
+/// At the largest capacity of its field, an honest instance with every slot
+/// active (C5's carries in `[−O, I − 1]`, wider than the spec shape's) has a
+/// trace that satisfies every constraint and both buses, at the spec
+/// shape's height; one more output doubles the height. The default shape is
+/// the spec's.
+fn capacity_at_equal_height<S: AirSuite>() {
+    assert_eq!(
+        TransferShape::default(),
+        TransferShape {
+            inputs: MAX_INPUTS,
+            outputs: MAX_OUTPUTS
+        }
+    );
+    let height = transfer_circuit_wires::<S>().circuit.height();
+    for (fits, over) in capacity_shapes::<S>() {
+        let circuit = transfer_circuit_for::<S>(fits);
+        assert_eq!(circuit.height(), height, "{} {fits:?}", S::NAME);
+        assert_eq!(
+            transfer_circuit_for::<S>(over).height(),
+            2 * height,
+            "{} {over:?}",
+            S::NAME
+        );
+        let mut rng = SmallRng::seed_from_u64(0xca9 + fits.outputs as u64);
+        let (_, p, w) = build_transfer_shaped::<S>(&mut rng, fits, fits.inputs, fits.outputs);
+        assert_eq!(p.shape(), fits);
+        let [publics, witness] = honest_io::<S>(&p, &w);
+        assert_eq!(publics.len(), circuit.num_public(), "{} {fits:?}", S::NAME);
+        assert_eq!(
+            check_with(&circuit, &publics, &witness, &[]),
+            Ok(()),
+            "{} {fits:?}",
+            S::NAME
+        );
+    }
+}
+
 macro_rules! suite_tests {
     ($module:ident, $suite:ty) => {
         mod $module {
@@ -919,6 +983,11 @@ macro_rules! suite_tests {
             #[test]
             fn vectors_check() {
                 super::vectors_check::<S>();
+            }
+
+            #[test]
+            fn capacity_at_equal_height() {
+                super::capacity_at_equal_height::<S>();
             }
 
             #[test]

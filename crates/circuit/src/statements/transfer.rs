@@ -5,7 +5,7 @@
 //!
 //! # Public values (O6)
 //!
-//! [`transfer_public_layout`]: `inputs_active` (4), `outputs_active` (8),
+//! `encoding::transfer_public_layout`: `inputs_active` (4), `outputs_active` (8),
 //! `tx_cm_root` (`D`), `msg` (5 / 11, bound by the transcript only), then
 //! `N_0 … N_3`, `C_0 … C_7` (`D` each) and `excess_value` (`K` = 3 / 5
 //! limbs of `b` = 32 / 16 bits).
@@ -35,12 +35,23 @@
 //!   value'_{j,k} = 0` for every limb `k` (O2).
 //! - C5 (O2): for `k < K`, `Σ_i value_{i,k} + c_{k−1} = Σ_j value'_{j,k} +
 //!   e_k + 2^b · c_k` (value limbs 0 for `k ≥ L`), `c_{−1} = c_{K−1} = 0`
-//!   (constants: no wire), every other `c_k ∈ [−8, 7]` (`range_signed`).
-//!   A column holds at most 4 input limbs and a carry on one side, 8 output
-//!   limbs, an excess limb and a carry on the other: at the enforced bounds
-//!   its sides differ by less than `2^{b+4} < p`, so each column holds over
-//!   the integers and `Σ_i value_i = Σ_j value'_j + excess_value` exactly.
-//!   No value or sum is one field element.
+//!   (constants: no wire), every other `c_k ∈ [−O, −O + 2^w)` with
+//!   `w = ⌈log2(I + O)⌉` (`range_signed`; the honest carries lie in
+//!   `[−O, I − 1]`; `[−8, 7]` at the spec's `(I, O) = (4, 8)`). A column
+//!   holds at most `I` input limbs and a carry on one side, `O` output limbs,
+//!   an excess limb and a carry on the other: at the enforced bounds its
+//!   sides differ by less than `(3(I + O) + 3)·2^b < p` (asserted when the
+//!   circuit is built; `2^{b+6}` at `(4, 8)`), so each column holds over the
+//!   integers and `Σ_i value_i = Σ_j value'_j + excess_value` exactly. No
+//!   value or sum is one field element.
+//!
+//! # Slot counts
+//!
+//! `I = MAX_INPUTS = 4` and `O = MAX_OUTPUTS = 8` by default: the spec's
+//! `zkTransfer(4, 8, 40)` (logos-lips). [`transfer_circuit_for`] builds the
+//! circuit of any [`TransferShape`], for sizing a spec proposal; the
+//! circuit of an instance is that of its shape
+//! (`TransferPublic::shape`).
 //!
 //! `msg` is a public value with no constraint (`public_unconstrained`).
 
@@ -48,13 +59,13 @@ use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use pq_air::AirSuite;
 use pq_primitives::{Dst, limb_layout};
 use pq_statements::transfer::{
-    DEPTH, MAX_INPUTS, MAX_OUTPUTS, TransferOutputs, TransferPublic, TransferViolation,
-    TransferWitness, check_transfer,
+    DEPTH, TransferOutputs, TransferPublic, TransferShape, TransferViolation, TransferWitness,
+    check_transfer,
 };
 
 use super::encoding::{
-    PublicEncodingError, checked_digest, excess_limb_count, msg_elem_count, transfer_public_layout,
-    transfer_public_values, transfer_witness,
+    PublicEncodingError, checked_digest, excess_limb_count, msg_elem_count,
+    transfer_public_layout_for, transfer_public_values, transfer_witness,
 };
 use crate::gadgets::{
     DistinctWires, assert_distinct_when, assert_lin, from_i64, gate, range_limbs, range_signed,
@@ -234,9 +245,11 @@ fn signed<F: PrimeField64>(x: F) -> i128 {
 }
 
 /// C5 (spec §2.6 O2): the `K` column equations with signed carries in
-/// `[−8, 7]` and the last carry 0. `ins[i]`, `outs[j]`: the `L` value limbs
-/// of each slot; `excess`: the `K` limbs of `excess_value`. The limbs must
-/// be range-checked to `bits` bits (the caller's).
+/// `[−O, −O + 2^w)`, `w = ⌈log2(I + O)⌉` (module documentation), and the
+/// last carry 0. `ins[i]`, `outs[j]`: the `L` value limbs of each of the
+/// `I` and `O` slots; `excess`: the `K` limbs of `excess_value`. The limbs
+/// must be range-checked to `bits` bits (the caller's). Panics if a column's
+/// two sides could differ by `p` or more.
 fn balance<S: AirSuite>(
     b: &mut CircuitBuilder<S>,
     ins: &[Vec<Wire>],
@@ -246,6 +259,14 @@ fn balance<S: AirSuite>(
 ) -> C5Wires {
     let (one, zero) = (S::F::ONE, S::F::ZERO);
     let k = excess.len();
+    let (n_in, n_out) = (ins.len() as i64, outs.len() as i64);
+    let bound = (3 * (ins.len() + outs.len()) as u128 + 3) << bits;
+    assert!(
+        bound < u128::from(S::F::ORDER_U64),
+        "C5: {} inputs and {} outputs overflow a column",
+        ins.len(),
+        outs.len()
+    );
     let mut c5 = C5Wires {
         carries: Vec::with_capacity(k - 1),
         rows: Vec::with_capacity(k),
@@ -284,7 +305,7 @@ fn balance<S: AirSuite>(
         assert_lin(b, &terms, zero);
         c5.rows.push(b.num_gate_rows() - 1);
         if let Some(c) = carry {
-            range_signed(b, c, -8, 7);
+            range_signed(b, c, -n_out, n_in - 1);
             c5.carries.push(c);
         }
         carry_in = carry;
@@ -292,8 +313,28 @@ fn balance<S: AirSuite>(
     c5
 }
 
-/// The ZKTransfer circuit of `S`, with its wires (module documentation).
+/// The ZKTransfer circuit of `S`, with its wires (module documentation), at
+/// the spec's `(4, 8)` slots.
 pub fn transfer_circuit_wires<S: AirSuite>() -> TransferCircuit<S> {
+    transfer_circuit_wires_for::<S>(TransferShape::DEFAULT)
+}
+
+/// The ZKTransfer circuit of `S` with `shape`'s slot counts.
+pub fn transfer_circuit_for<S: AirSuite>(shape: TransferShape) -> Circuit<S> {
+    transfer_circuit_wires_for::<S>(shape).circuit
+}
+
+/// The ZKTransfer circuit of `S` with `shape`'s slot counts, with its wires.
+/// Panics for no input or output slot.
+pub fn transfer_circuit_wires_for<S: AirSuite>(shape: TransferShape) -> TransferCircuit<S> {
+    assert!(
+        shape.inputs > 0 && shape.outputs > 0,
+        "a ZKTransfer has input and output slots"
+    );
+    let TransferShape {
+        inputs: max_inputs,
+        outputs: max_outputs,
+    } = shape;
     let (d, se) = (S::DIGEST_LEN, S::SECRET_LEN);
     let (l, bits) = limb_layout::<S::F>();
     let bits = bits as usize;
@@ -301,16 +342,16 @@ pub fn transfer_circuit_wires<S: AirSuite>() -> TransferCircuit<S> {
     let mut b = CircuitBuilder::<S>::new();
 
     // Public values (O6): §6.1, then §6.3, in the encodings of §2.5.
-    let inputs_active = b.public(MAX_INPUTS);
-    let outputs_active = b.public(MAX_OUTPUTS);
+    let inputs_active = b.public(max_inputs);
+    let outputs_active = b.public(max_outputs);
     let tx_cm_root = b.public(d);
     let msg = b.public_unconstrained(msg_elem_count::<S::F>());
-    let nullifiers: Vec<Vec<Wire>> = (0..MAX_INPUTS).map(|_| b.public(d)).collect();
-    let commitments: Vec<Vec<Wire>> = (0..MAX_OUTPUTS).map(|_| b.public(d)).collect();
+    let nullifiers: Vec<Vec<Wire>> = (0..max_inputs).map(|_| b.public(d)).collect();
+    let commitments: Vec<Vec<Wire>> = (0..max_outputs).map(|_| b.public(d)).collect();
     let excess = b.public(k);
     debug_assert_eq!(
         b.program.n_public,
-        transfer_public_layout::<S>().len,
+        transfer_public_layout_for::<S>(shape).len,
         "the public layout"
     );
 
@@ -321,7 +362,7 @@ pub fn transfer_circuit_wires<S: AirSuite>() -> TransferCircuit<S> {
     range_limbs(&mut b, &excess, bits);
 
     // Inputs (§6.4), active or not.
-    let mut inputs = Vec::with_capacity(MAX_INPUTS);
+    let mut inputs = Vec::with_capacity(max_inputs);
     for (i, &a) in inputs_active.iter().enumerate() {
         let spending_sk = witnesses(&mut b, se);
         let stake_pk = witnesses(&mut b, d);
@@ -378,7 +419,7 @@ pub fn transfer_circuit_wires<S: AirSuite>() -> TransferCircuit<S> {
     let c2 = assert_active_nullifiers_distinct(&mut b, &inputs_active, &nullifiers);
 
     // Output witnesses, then the nonce randomness (witness order of §6.2).
-    let out_witness: Vec<[Vec<Wire>; 3]> = (0..MAX_OUTPUTS)
+    let out_witness: Vec<[Vec<Wire>; 3]> = (0..max_outputs)
         .map(|_| {
             [
                 witnesses(&mut b, d),
@@ -398,7 +439,7 @@ pub fn transfer_circuit_wires<S: AirSuite>() -> TransferCircuit<S> {
         .collect();
     let seed = b.hash(Dst::NonceSeedV1, &seed_input);
 
-    let mut outputs = Vec::with_capacity(MAX_OUTPUTS);
+    let mut outputs = Vec::with_capacity(max_outputs);
     for (j, ([pk, stake_pk, value], &flag)) in
         out_witness.into_iter().zip(&outputs_active).enumerate()
     {
@@ -501,6 +542,12 @@ impl<S: AirSuite, SC: CircuitConfig<S>> PreparedTransfer<S, SC> {
         Prepared::new(transfer_circuit::<S>(), config).map(Self)
     }
 
+    /// The circuit with `shape`'s slot counts ([`transfer_circuit_for`])
+    /// under `config`.
+    pub fn new_for(shape: TransferShape, config: SC) -> Result<Self, ProveError> {
+        Prepared::new(transfer_circuit_for::<S>(shape), config).map(Self)
+    }
+
     /// The prepared circuit.
     pub fn prepared(&self) -> &Prepared<S, SC> {
         &self.0
@@ -547,7 +594,7 @@ pub fn prove_transfer<S: AirSuite, SC: CircuitConfig<S>>(
     witness: &TransferWitness<S::F>,
 ) -> Result<(Proof<SC>, TransferOutputs<S::F>), TransferProveError> {
     let (publics, outputs) = transfer_instance::<S, _>(public, witness)?;
-    let proof = transfer_circuit::<S>()
+    let proof = transfer_circuit_for::<S>(public.shape())
         .prove(config, &publics, &transfer_witness::<S>(witness))
         .map_err(TransferProveError::Prove)?;
     Ok((proof, outputs))
@@ -565,7 +612,7 @@ pub fn verify_transfer<S: AirSuite, SC: CircuitConfig<S>>(
 ) -> Result<(), TransferVerifyError> {
     let publics =
         transfer_public_values::<S>(public, outputs).map_err(TransferVerifyError::Malformed)?;
-    transfer_circuit::<S>()
+    transfer_circuit_for::<S>(public.shape())
         .verify(config, &publics, proof)
         .map_err(TransferVerifyError::Verify)
 }

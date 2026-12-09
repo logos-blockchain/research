@@ -64,7 +64,7 @@ fn recompute<S: Suite>(p: &Public<S>, w: &Witness<S>) -> TransferOutputs<S::F> {
         }
     });
     let seed = nonce_seed::<S>(&nullifiers, &w.nonce_randomness);
-    let commitments = std::array::from_fn(|i| {
+    let commitments: [Digest<S::F>; MAX_OUTPUTS] = std::array::from_fn(|i| {
         let out = &w.outputs[i];
         let nonce = output_nonce::<S>(&seed, i as u32);
         if p.outputs_active[i] {
@@ -75,8 +75,8 @@ fn recompute<S: Suite>(p: &Public<S>, w: &Witness<S>) -> TransferOutputs<S::F> {
     });
     let out_sum: u128 = w.outputs.iter().map(|o| u128::from(o.value)).sum();
     TransferOutputs {
-        nullifiers,
-        commitments,
+        nullifiers: nullifiers.to_vec(),
+        commitments: commitments.to_vec(),
         excess_value: input_sum::<S>(w) - out_sum,
     }
 }
@@ -88,10 +88,13 @@ fn honest_transfers_pass<S: Suite>() {
         let (ledger, p, w) = build_transfer::<S>(&mut rng(), n_in, n_out);
         assert_eq!(
             p.inputs_active,
-            std::array::from_fn(|i| i < n_in),
+            std::array::from_fn::<bool, MAX_INPUTS, _>(|i| i < n_in),
             "({n_in}, {n_out})"
         );
-        assert_eq!(p.outputs_active, std::array::from_fn(|i| i < n_out));
+        assert_eq!(
+            p.outputs_active,
+            std::array::from_fn::<bool, MAX_OUTPUTS, _>(|i| i < n_out)
+        );
         assert_eq!(ledger.num_sets(), 1);
         assert_eq!(p.tx_cm_root, ledger.set(0).cm_root());
         // The set holds decoys besides the inputs.

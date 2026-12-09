@@ -20,8 +20,8 @@ use pq_statements::notes::{
 use pq_statements::pol::{PolPublic, PolWitness, check_pol};
 use pq_statements::poq::{PoqPolBranch, QuotaRole, build_poq, check_poq};
 use pq_statements::transfer::{
-    DEPTH, TransferInput, TransferOutput, TransferPublic, TransferWitness, build_transfer,
-    check_transfer,
+    DEPTH, MAX_INPUTS, MAX_OUTPUTS, TransferInput, TransferOutput, TransferPublic, TransferWitness,
+    build_transfer, check_transfer,
 };
 use rand::rngs::SmallRng;
 use rand::{Rng, RngExt, SeedableRng};
@@ -80,7 +80,7 @@ fn transfer<S: Suite>(
     notes: &[&Note<S::F>],
     outputs: &[TransferOutput<S::F>],
 ) -> Vec<Note<S::F>> {
-    let inputs = std::array::from_fn(|i| match notes.get(i) {
+    let inputs: [TransferInput<S::F>; MAX_INPUTS] = std::array::from_fn(|i| match notes.get(i) {
         Some(note) => TransferInput {
             spending_sk: wallet.spending_sk.clone(),
             stake_pk: wallet.pk.clone(),
@@ -96,7 +96,7 @@ fn transfer<S: Suite>(
             path: random_path::<S>(rng),
         },
     });
-    let outs = std::array::from_fn(|j| match outputs.get(j) {
+    let outs: [TransferOutput<S::F>; MAX_OUTPUTS] = std::array::from_fn(|j| match outputs.get(j) {
         Some(output) => output.clone(),
         None => TransferOutput {
             pk: random_digest::<S>(rng),
@@ -105,14 +105,14 @@ fn transfer<S: Suite>(
         },
     });
     let public = TransferPublic {
-        inputs_active: std::array::from_fn(|i| i < notes.len()),
-        outputs_active: std::array::from_fn(|j| j < outputs.len()),
+        inputs_active: (0..MAX_INPUTS).map(|i| i < notes.len()).collect(),
+        outputs_active: (0..MAX_OUTPUTS).map(|j| j < outputs.len()).collect(),
         tx_cm_root: ledger.set(SET).cm_root(),
         msg: [7; 32],
     };
     let witness = TransferWitness {
-        inputs,
-        outputs: outs,
+        inputs: inputs.to_vec(),
+        outputs: outs.to_vec(),
         nonce_randomness: random_secret::<S>(rng),
     };
     let out = check_transfer::<S>(&public, &witness).expect("honest transfer");

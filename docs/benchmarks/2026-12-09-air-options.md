@@ -202,9 +202,9 @@ One more tree could go, but not through the AIR. In the hiding PCS, the randomiz
 
 ## Capacity at equal proof size
 
-`(MAX_INPUTS, MAX_OUTPUTS) = (4, 8)` is fixed by the logos-lips spec `zkTransfer(4, 8, 40)`, so any change here is a spec proposal. The implementation this memo asks for makes them circuit parameters with `(4, 8)` as the default. The default changes only if the spec does.
+`(MAX_INPUTS, MAX_OUTPUTS) = (4, 8)` is fixed by the logos-lips spec `zkTransfer(4, 8, 40)`, so any change here is a spec proposal. The slot counts are now circuit parameters (`TransferShape`, `transfer_circuit_for`) with `(4, 8)` as the default, and the default changes only if the spec does.
 
-**The budget.** The hash part sets the height. Under A, every RPO suite has 8 rows per permutation and height 2048; the Poseidon2 suites keep 32 rows and 8192. In every case the height holds 256 permutations, as today, so the permutation budget does not move with A. The gate budget halves, to 2048 on the RPO suites, and stays far above ZKTransfer's gate rows. Options D, F and E change neither the permutations nor the gate rows. The figures below come from the circuit built at each `(I, O)`, with C5's carry range generalized as described below. They are the same for Poseidon2 and RPO within a field.
+**Measured on the final shape.** The figures below are measured on the circuits after A, D and F, built at each `(I, O)`; C5's carry range is `[−O, −O + 2^w)`, `w = ⌈log2(I + O)⌉` (below). The hash part sets the height. Every RPO suite now has 8 rows per permutation and height 2048; the Poseidon2 suites keep 32 rows and 8192. In every case the height holds 256 permutations, as before A, so the permutation budget did not move. The gate budget halved, to 2048 on the RPO suites, and stays far above ZKTransfer's gate rows. D and F changed neither the permutations nor the gate rows. The permutations and gate rows are the same for Poseidon2 and RPO within a field.
 
 **Permutations per input and output.**
 
@@ -215,39 +215,40 @@ One more tree could go, but not through the AIR. In the hiding PCS, the randomiz
 | nonce seed, `⌈(I·D + SE) / R⌉` | `I = 4`: 19 elements, 3; `I = 5`: 23, 3; `I = 6`: 27, 4 | `I = 4`: 42 elements, 3; `I = 5`: 51, 4 |
 | `(4, 8)` | 207 of 256 (49 spare) | 219 of 256 (37 spare) |
 
-**The largest shapes at the same height.** Inputs ≥ 4, outputs ≥ 8. The last column of each table is `Σ count weight · height`, the LogUp budget, at height 2048.
+**The largest shapes at the same height.** Inputs ≥ 4, outputs ≥ 8. The last column is the LogUp multiplicity budget `Σ count weight · 2h` at the zero-knowledge height `2h = 4096` (it must stay below `p`; the circuit build checks it), on gl-rpo and kb-rpo.
 
-Goldilocks (gl-rpo after A, gl-p2):
+Goldilocks (gl-rpo, gl-p2):
 
-| `(I, O)` | permutations | fits | gate rows | C2 pairs | C5 carry range, bits | LogUp weight × height |
-|---|---:|---|---:|---:|---|---:|
-| (4, 8) | 207 | yes | 360 | 6 | `[−8, 3]`, 4 | 0.63 · 10⁶ |
-| (5, 8) | 252 | yes | 428 | 10 | `[−8, 4]`, 4 | 0.76 · 10⁶ |
-| **(5, 9)** | 255 | yes | 448 | 10 | `[−9, 4]`, 4 | 0.80 · 10⁶ |
-| (5, 10) | 258 | no | 468 | 10 | | |
-| (6, 8) | 298 | no | 506 | 15 | | |
-| **(4, 24)** | 255 | yes | 680 | 6 | `[−24, 3]`, 5 | 1.19 · 10⁶ |
-| (4, 25) | 258 | no | 700 | 6 | | |
+| `(I, O)` | permutations | height (gl-rpo) | gate rows | C2 pairs | C5 carry range, bits | LogUp weight × 2h |
+|---|---:|---:|---:|---:|---|---:|
+| (4, 8) | 207 | 2048 | 360 | 6 | `[−8, 8)`, 4 | 1.27 · 10⁶ |
+| (5, 8) | 252 | 2048 | 428 | 10 | `[−8, 8)`, 4 | 1.53 · 10⁶ |
+| **(5, 9)** | 255 | 2048 | 448 | 10 | `[−9, 7)`, 4 | 1.60 · 10⁶ |
+| (5, 10) | 258 | 4096 | 468 | 10 | | |
+| (6, 8) | 298 | 4096 | 506 | 15 | | |
+| **(4, 24)** | 255 | 2048 | 680 | 6 | `[−24, 8)`, 5 | 2.38 · 10⁶ |
+| (4, 25) | 258 | 4096 | 700 | 6 | | |
 
-KoalaBear (kb-rpo after A, kb-p2):
+KoalaBear (kb-rpo, kb-p2):
 
-| `(I, O)` | permutations | fits | gate rows | C2 pairs | C5 carry range, bits | LogUp weight × height |
-|---|---:|---|---:|---:|---|---:|
-| (4, 8) | 219 | yes | 563 | 6 | `[−8, 3]`, 4 | 1.26 · 10⁶ (10.7 bits of margin) |
-| (5, 8) | 266 | no | 688 | 10 | | |
-| (4, 16) | 251 | yes | 787 | 6 | `[−16, 3]`, 5 | 1.82 · 10⁶ |
-| **(4, 17)** | 255 | yes | 814 | 6 | `[−17, 3]`, 5 | 1.89 · 10⁶ (10.1 bits of margin) |
-| (4, 18) | 259 | no | 843 | 6 | | |
+| `(I, O)` | permutations | height (kb-rpo) | gate rows | C2 pairs | C5 carry range, bits | LogUp weight × 2h |
+|---|---:|---:|---:|---:|---|---:|
+| (4, 8) | 219 | 2048 | 563 | 6 | `[−8, 8)`, 4 | 2.56 · 10⁶ (9.7 bits of margin) |
+| (5, 8) | 266 | 4096 | 688 | 10 | | |
+| (4, 16) | 251 | 2048 | 787 | 6 | `[−16, 16)`, 5 | 3.71 · 10⁶ |
+| **(4, 17)** | 255 | 2048 | 814 | 6 | `[−17, 15)`, 5 | 3.85 · 10⁶ (9.1 bits of margin) |
+| (4, 18) | 259 | 4096 | 843 | 6 | | |
 
 - **Goldilocks.** Up to (5, 9), or up to (4, 24). One more input takes 45 of the 49 spare permutations and leaves room for one more output.
 - **KoalaBear.** Up to (4, 17). An input costs 47 permutations at `I = 5`, the seed taking a fourth, which is more than the 37 spare.
 - **C2.** The pairs grow as `I(I − 1)/2`, each one distinctness gadget of gate rows.
 - **C5.**
-  - Each column's honest carry lies in `[−O, I − 1]`. Today the range is fixed at `[−8, 7]`, which covers `(4, 8)` (`[−8, 3]`) but not `O ≥ 9`. As parameters, the range becomes `range_signed(c, −O, I − 1)`. That costs the same rows up to 8 bits of width, i.e. `I + O ≤ 256`.
-  - The column bound: the two sides of a column differ by less than `(I + O + 2) · 2^b`. That is under `2^37` on Goldilocks (`b = 32`) and under `2^21` on KoalaBear (`b = 16`) for every shape above, far below `p`. The circuit's documented bound `2^{b+4}` becomes `2^{b+5}` past 16 terms.
-- **LogUp.** The KoalaBear multiplicity budget keeps at least 10 bits of margin, since halving the height gives back the bit the larger counts take.
+  - Each column's honest carry lies in `[−O, I − 1]`. The circuit now enforces `[−O, −O + 2^w)` with `w = ⌈log2(I + O)⌉`: at `(4, 8)` exactly the former `[−8, 7]` (the default circuit is unchanged), at `O ≥ 9` the wider range the honest carries need. It costs the same rows up to `w = 8`, i.e. `I + O ≤ 256`.
+  - The column bound: the two sides of a column differ by less than `(3(I + O) + 3) · 2^b`, asserted when the circuit is built. That is under `2^39` on Goldilocks (`b = 32`) and under `2^23` on KoalaBear (`b = 16`) for every shape above, far below `p`.
+- **LogUp.** The KoalaBear multiplicity budget keeps at least 9 bits of margin at the largest shape.
+- **Tests.** An honest instance with every slot active passes the constraint and bus checks at the largest shape of each field in every suite, at the spec shape's height; one more output doubles the height. One non-default instance per field, (5, 9) on gl-rpo GL³ and (4, 17) on kb-rpo KB⁵, is proven in zero knowledge and verified with a key rebuilt from the circuit.
 
-**Against the next-lower power of two.** Height 1024 under A, or today's layout at 2048, holds 128 permutations. `(4, 8)` needs 207 or 219, so no shape with at least 4 inputs reaches it. The largest that would fit are (2, 12) on Goldilocks (128) and (2, 8) on KoalaBear (126): a spec change in the other direction. At the same columns, that height would save:
+**Against the next-lower power of two.** Height 1024 under A holds 128 permutations. `(4, 8)` needs 207 or 219, so no shape with at least 4 inputs reaches it. The largest that fit, measured, are (2, 12) on Goldilocks (128 permutations, 334 gate rows) and (2, 8) on KoalaBear (126, 371): a spec change in the other direction. At the same columns, that height would save (the memo's estimate, on A's columns before D and F):
 
 | suite | proven-UDR | proven-JB | conjectured |
 |---|---:|---:|---:|

@@ -37,7 +37,7 @@ use pq_primitives::{Digest, Limbs, Suite, bytes_to_elems, limb_layout, vrf_order
 use pq_statements::pol::{DEPTH as POL_DEPTH, PolOutputs, PolPublic, PolWitness};
 use pq_statements::poq::{CORE_DEPTH, DEPTH as POQ_DEPTH, PoqPublic, PoqWitness, QuotaRole};
 use pq_statements::transfer::{
-    DEPTH, MAX_INPUTS, MAX_OUTPUTS, TransferOutputs, TransferPublic, TransferWitness,
+    DEPTH, TransferOutputs, TransferPublic, TransferShape, TransferWitness,
 };
 
 /// The bytes of `msg` (spec §6.1).
@@ -177,20 +177,25 @@ pub struct TransferPublicLayout {
 }
 
 /// The ZKTransfer public-value layout of `S`: 72 values on Goldilocks, 145
-/// on KoalaBear.
+/// on KoalaBear (the spec's `(4, 8)` slots).
 pub fn transfer_public_layout<S: Suite>() -> TransferPublicLayout {
+    transfer_public_layout_for::<S>(TransferShape::DEFAULT)
+}
+
+/// The ZKTransfer public-value layout of `S` with `shape`'s slot counts.
+pub fn transfer_public_layout_for<S: Suite>(shape: TransferShape) -> TransferPublicLayout {
     let d = S::DIGEST_LEN;
     let mut at = 0;
     let mut take = |n: usize| {
         at += n;
         at - n..at
     };
-    let inputs_active = take(MAX_INPUTS);
-    let outputs_active = take(MAX_OUTPUTS);
+    let inputs_active = take(shape.inputs);
+    let outputs_active = take(shape.outputs);
     let tx_cm_root = take(d);
     let msg = take(msg_elem_count::<S::F>());
-    let nullifiers = (0..MAX_INPUTS).map(|_| take(d)).collect();
-    let commitments = (0..MAX_OUTPUTS).map(|_| take(d)).collect();
+    let nullifiers = (0..shape.inputs).map(|_| take(d)).collect();
+    let commitments = (0..shape.outputs).map(|_| take(d)).collect();
     let excess = take(excess_limb_count::<S::F>());
     TransferPublicLayout {
         inputs_active,
@@ -217,7 +222,7 @@ pub fn transfer_public_values<S: Suite>(
     p: &TransferPublic<S::F>,
     o: &TransferOutputs<S::F>,
 ) -> Result<Vec<S::F>, PublicEncodingError> {
-    let mut v = Vec::with_capacity(transfer_public_layout::<S>().len);
+    let mut v = Vec::with_capacity(transfer_public_layout_for::<S>(p.shape()).len);
     v.extend(p.inputs_active.iter().map(|&a| S::F::from_bool(a)));
     v.extend(p.outputs_active.iter().map(|&b| S::F::from_bool(b)));
     v.extend(checked_digest::<S>("tx_cm_root", 0, &p.tx_cm_root.0)?);

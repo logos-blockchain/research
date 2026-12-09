@@ -61,7 +61,7 @@ use pq_circuit::statements::encoding::{
 };
 use pq_circuit::statements::pol::pol_circuit;
 use pq_circuit::statements::poq::poq_circuit;
-use pq_circuit::statements::transfer::transfer_circuit;
+use pq_circuit::statements::transfer::{transfer_circuit, transfer_circuit_for};
 use pq_circuit::{Circuit, CircuitBuilder, VerifyError, Wire, suite_config};
 use pq_primitives::{
     Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, MerklePath, Suite, bytes_to_elems, path_root,
@@ -74,6 +74,7 @@ use pq_prover::{
     GlZkConfig, KbZkConfig, ProofRng, StatementId, ZkConfig, ZkParams, ZkProof, ZkProveError,
     os_entropy, salt_elems,
 };
+use pq_statements::transfer::{TransferShape, build_transfer_shaped, check_transfer};
 use pq_statements::vectors::read_vectors;
 use rand::rngs::{SmallRng, StdRng};
 use rand::{Rng, RngExt, SeedableRng};
@@ -437,6 +438,44 @@ macro_rules! zk_tests {
                     zk.verify(circuit, &tampered, &bytes, &proof),
                     Err(VerifyError::Rejected(_))
                 ));
+            }
+
+            /// A ZKTransfer of non-default slot counts, the largest of its
+            /// field at the spec shape's height (Goldilocks `(5, 9)`,
+            /// KoalaBear `(4, 17)`; a spec proposal, the spec fixes
+            /// `(4, 8)`), every slot active: proven in zero knowledge and
+            /// verified with a fresh key, one suite and extension per field.
+            #[test]
+            #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
+            fn capacity_shape_proves_in_zk() {
+                if !["gl_rpo_gl3", "kb_rpo_kb5"].contains(&stringify!($m)) {
+                    return;
+                }
+                let shape = if S::WIDTH == 12 {
+                    TransferShape {
+                        inputs: 5,
+                        outputs: 9,
+                    }
+                } else {
+                    TransferShape {
+                        inputs: 4,
+                        outputs: 17,
+                    }
+                };
+                let mut rng = SmallRng::seed_from_u64(0xca9);
+                let (_, public, witness) =
+                    build_transfer_shaped::<S>(&mut rng, shape, shape.inputs, shape.outputs);
+                let outputs = check_transfer::<S>(&public, &witness).expect("honest");
+                let circuit = transfer_circuit_for::<S>(shape);
+                assert_eq!(circuit.height(), transfer_circuit::<S>().height());
+                let publics = transfer_public_values::<S>(&public, &outputs).expect("publics");
+                fresh_key(
+                    StatementId::ZK_TRANSFER,
+                    &circuit,
+                    &publics,
+                    &transfer_witness::<S>(&witness),
+                    &[public.msg.to_vec()],
+                );
             }
 
             #[test]
