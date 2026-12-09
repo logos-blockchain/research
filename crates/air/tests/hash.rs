@@ -1043,13 +1043,13 @@ fn digest_window_held<S: AirSuite>() {
     }
 }
 
-/// Plonky3's symbolic evaluation reports degree 3 (kb-rpo: 4, its round
-/// checks and the entry of round 0 into First and Absorb).
+/// Plonky3's symbolic evaluation reports degree 3 (RPO: 4, its round checks
+/// and, on kb-rpo, the entry of round 0 into First and Absorb).
 fn max_degree<S: AirSuite>() {
     let (air, _) = table_instance::<S>(13);
     let degree =
         get_max_constraint_degree::<S::F, _>(&air, AirLayout::from_air(&air), air.height());
-    let expected = if PermutationAir::<S>::folded() { 4 } else { 3 };
+    let expected = if S::INITIAL_LAYER.is_none() { 4 } else { 3 };
     assert_eq!(degree, expected, "{}", S::NAME);
 }
 

@@ -1,7 +1,6 @@
 //! The permutation AIR: a column of independent permutations of one suite,
-//! a few trace rows per permutation (a Poseidon2 round, an RPO half-round or
-//! a whole RPO round per row), checked against the native permutation
-//! `S::permute`. All four suites: gl-p2, kb-p2 (Poseidon2), gl-rpo, kb-rpo
+//! a few trace rows per permutation (a Poseidon2 round or a whole RPO round
+//! per row), checked against the native permutation `S::permute`. All four suites: gl-p2, kb-p2 (Poseidon2), gl-rpo, kb-rpo
 //! (RPO).
 //!
 //! # Degree and periodic columns
@@ -11,8 +10,8 @@
 //! permutation, so the verifier evaluates them itself (Plonky3's
 //! `BaseAir::periodic_columns`, one period per permutation) and nothing of
 //! them is committed or opened. A periodic column counts as a trace
-//! polynomial of degree at most 1 here. Poseidon2 and gl-rpo rows have
-//! degree 3; kb-rpo's degree 4, which costs nothing under zero knowledge:
+//! polynomial of degree at most 1 here. Poseidon2 rows have degree 3; RPO
+//! rows degree 4, which costs nothing under zero knowledge:
 //! Plonky3 sizes the quotient as `log2_ceil(degree + 1 − 1)` chunks there,
 //! the same for degree 3 and 4, and the LogUp columns of a statement AIR are
 //! packed to degree 4 already.
@@ -39,14 +38,12 @@
 //! `x^{1/α}`: it checks `t^α = M·y + c_inv` for the inverse half-round's
 //! output `t`, whose root is unique because `gcd(α, p − 1) = 1`.
 //!
-//! - **gl-rpo (`α = 7`), one half-round per row ([`Layout::RpoHalf`]).**
-//!   With `u = M·s + c` and `t` the next row's state, the forward half-round
-//!   is `t = u^α` and the inverse one `t^α = u`: one S-box relation `v^α = w`,
-//!   `(v, w) = (u, t)` forward and `(t, u)` inverse. Each lane commits the
-//!   chain `p₂ = v²`, `p₃ = p₂·v`, `p₆ = p₃²`, then `w = p₆·v`, every step
-//!   selected by the row's kind (degree 3), and zero off round rows
-//!   (`(1 − sel_fwd − sel_inv)·p = 0`). 14 half-rounds, one idle row and the
-//!   output row: 16 rows of `4W = 48` columns.
+//! - **gl-rpo (`α = 7`), one round per row ([`Layout::RpoRound`]).** The
+//!   state `x`, `p = u³` and `q = x³` (`3W = 36` columns), `u = M·x +
+//!   c_fwd`. `p − u³` and `q − x³` hold on every row (degree 3); on a round
+//!   row `sel·(q'²·x' − M·(p²·u) − c_inv) = 0` (degree 4), primes the next
+//!   row's: `x'^7 = M·u^7 + c_inv`. Row `r < 7` holds round `r`'s input and
+//!   checks it, row 7 the output: 8 rows.
 //! - **kb-rpo (`α = 3`), one round per row, round 0 folded
 //!   ([`Layout::RpoFolded`]).** The state only (`W = 24` columns). Row `r`
 //!   holds the output `s_{r+1}` of round `r`; on rows `r < 7`,
@@ -60,12 +57,11 @@
 //!   is that expression of the last row ([`PermutationAir::output_expr`]).
 //!   8 rounds in 8 rows.
 //!
-//! **Idle rows** (gl-p2, gl-rpo): a periodic column's period must divide the
-//! trace height, so a permutation takes a power-of-two number of rows; the
-//! rows between the last round and the output row are idle, `sel_idle·(next −
-//! s) = 0` (degree 2): the state is carried unchanged to the output row.
-//! Their constants are zero; the Poseidon2 S-box cells hold `s^α` there, the
-//! gl-rpo chain cells zero.
+//! **Idle rows** (gl-p2): a periodic column's period must divide the trace
+//! height, so a permutation takes a power-of-two number of rows; the rows
+//! between the last round and the output row are idle, `sel_idle·(next − s)
+//! = 0` (degree 2): the state is carried unchanged to the output row. Their
+//! constants are zero; the Poseidon2 S-box cells hold `s^α` there.
 //!
 //! # Layout
 //!
@@ -73,7 +69,7 @@
 //! |--------|-----:|----------------------------------|------------------|
 //! | gl-p2  | 32   | `s`, `x3 = u³`, `y = x3²·u` (36) | `c`, full, partial, idle (15) |
 //! | kb-p2  | 32   | `s`, `y = u³` (48)               | `c`, full, partial (26) |
-//! | gl-rpo | 16   | `s`, `p₂`, `p₃`, `p₆` (48)       | `c`, forward, inverse, idle (15) |
+//! | gl-rpo | 8    | `x`, `p = u³`, `q = x³` (36)     | `c_fwd`, `c_inv`, round (25) |
 //! | kb-rpo | 8    | `s` (24)                         | `c_fwd`, `c_inv`, round, first (50) |
 //!
 //! Preprocessed columns: none. Rows: permutation `p` occupies rows
@@ -84,7 +80,7 @@
 //! | layout | row 0 state | row `r` constants | output |
 //! |--------|-------------|-------------------|--------|
 //! | Poseidon2 | `E(x)`, the input after the initial layer | round `r`'s | the state of row `n − 1` |
-//! | gl-rpo | `x` | half-round `r`'s | the state of row `n − 1` |
+//! | gl-rpo | `x` | round `r`'s forward and inverse ones | the state of row `n − 1` |
 //! | kb-rpo | `s_1`, round 0's output | round `r + 1`'s forward and inverse ones | `M·s_8 + c_fin` on row `n − 1` |
 //!
 //! Poseidon2's initial external layer `E` is linear, so the AIR stores its
@@ -124,8 +120,8 @@ use crate::rounds::{AirSuite, RoundKind, apply_round_with, inverse_exponent};
 pub enum Layout {
     /// One Poseidon2 round per row (gl-p2, kb-p2).
     Poseidon2,
-    /// One RPO half-round per row (gl-rpo, `α = 7`).
-    RpoHalf,
+    /// One RPO round per row, the input on row 0 (gl-rpo, `α = 7`).
+    RpoRound,
     /// One RPO round per row, round 0 folded into the host's entry
     /// constraint and the concluding step into the output (kb-rpo, `α = 3`).
     RpoFolded,
@@ -186,7 +182,7 @@ impl<S: AirSuite> PermutationAir<S> {
                     S::NAME
                 );
             }
-            Layout::Poseidon2 | Layout::RpoHalf => assert!(
+            Layout::Poseidon2 | Layout::RpoRound => assert!(
                 S::concluding_constants().is_none(),
                 "{}: no concluding step in this layout",
                 S::NAME
@@ -200,11 +196,11 @@ impl<S: AirSuite> PermutationAir<S> {
     }
 
     /// The suite's layout: Poseidon2, or RPO by its S-box exponent (`α = 7`
-    /// one half-round per row, `α = 3` folded). Panics for another exponent.
+    /// one round per row, `α = 3` folded). Panics for another exponent.
     pub fn layout() -> Layout {
         match (S::ROUND_KINDS[0], S::ALPHA) {
             (RoundKind::Full | RoundKind::Partial, 3 | 7) => Layout::Poseidon2,
-            (RoundKind::RpoForward | RoundKind::RpoInverse, 7) => Layout::RpoHalf,
+            (RoundKind::RpoForward | RoundKind::RpoInverse, 7) => Layout::RpoRound,
             (RoundKind::RpoForward | RoundKind::RpoInverse, 3) => Layout::RpoFolded,
             (_, alpha) => panic!("{}: no layout for x^{alpha}", S::NAME),
         }
@@ -221,11 +217,12 @@ impl<S: AirSuite> PermutationAir<S> {
         S::ROUND_KINDS.len() / 2
     }
 
-    /// The rows a permutation needs: one per round (half-round) and the
-    /// output row; folded, one per round, the last one the output row.
+    /// The rows a permutation needs: one per round and the output row;
+    /// folded, one per round, the last one the output row.
     fn needed_rows() -> usize {
         match Self::layout() {
-            Layout::Poseidon2 | Layout::RpoHalf => S::ROUND_KINDS.len() + 1,
+            Layout::Poseidon2 => S::ROUND_KINDS.len() + 1,
+            Layout::RpoRound => Self::rpo_rounds() + 1,
             Layout::RpoFolded => Self::rpo_rounds(),
         }
     }
@@ -233,7 +230,8 @@ impl<S: AirSuite> PermutationAir<S> {
     /// The rows checking a round (their transition into the next row).
     pub fn round_rows() -> Range<usize> {
         match Self::layout() {
-            Layout::Poseidon2 | Layout::RpoHalf => 0..S::ROUND_KINDS.len(),
+            Layout::Poseidon2 => 0..S::ROUND_KINDS.len(),
+            Layout::RpoRound => 0..Self::rpo_rounds(),
             Layout::RpoFolded => 0..Self::rpo_rounds() - 1,
         }
     }
@@ -258,12 +256,12 @@ impl<S: AirSuite> PermutationAir<S> {
     }
 
     /// Auxiliary columns per lane: Poseidon2 `y` (`α = 3`) or `x3`, `y`
-    /// (`α = 7`); gl-rpo `p₂`, `p₃`, `p₆`; kb-rpo none.
+    /// (`α = 7`); gl-rpo `p`, `q`; kb-rpo none.
     pub fn sbox_columns_per_lane() -> usize {
         match (Self::layout(), S::ALPHA) {
             (Layout::Poseidon2, 3) => 1,
             (Layout::Poseidon2, _) => 2,
-            (Layout::RpoHalf, _) => 3,
+            (Layout::RpoRound, _) => 2,
             (Layout::RpoFolded, _) => 0,
         }
     }
@@ -300,22 +298,23 @@ impl<S: AirSuite> PermutationAir<S> {
         0
     }
 
-    /// The constants each row carries: `W`; folded `2W` (the forward and
-    /// inverse constants of the round the row checks).
+    /// The constants each row carries: Poseidon2 `W`; RPO `2W` (the
+    /// forward and inverse constants of the round the row checks).
     pub fn constants_per_row() -> usize {
         match Self::layout() {
-            Layout::Poseidon2 | Layout::RpoHalf => S::WIDTH,
-            Layout::RpoFolded => 2 * S::WIDTH,
+            Layout::Poseidon2 => S::WIDTH,
+            Layout::RpoRound | Layout::RpoFolded => 2 * S::WIDTH,
         }
     }
 
-    /// Periodic columns: the row constants, then the selectors — one per
-    /// round kind and the idle selector (suites with idle rows); folded, the
-    /// round selector and the first-row selector.
+    /// Periodic columns: the row constants, then the selectors — Poseidon2
+    /// one per round kind and the idle selector (suites with idle rows); RPO
+    /// the round selector and (folded) the first-row selector.
     pub fn periodic_width() -> usize {
         Self::constants_per_row()
             + match Self::layout() {
-                Layout::Poseidon2 | Layout::RpoHalf => Self::selector_kinds().len(),
+                Layout::Poseidon2 => Self::selector_kinds().len(),
+                Layout::RpoRound => 1,
                 Layout::RpoFolded => 2,
             }
             + usize::from(!Self::idle_rows().is_empty())
@@ -330,15 +329,15 @@ impl<S: AirSuite> PermutationAir<S> {
         .concat()
     }
 
-    /// The constants `c` of row `row` of a permutation: round (half-round)
-    /// `row`'s; folded, round `row + 1`'s; zero on the rows checking no
-    /// round.
+    /// The constants `c` of row `row` of a permutation: round `row`'s;
+    /// folded, round `row + 1`'s; zero on the rows checking no round.
     fn row_constant(row: usize) -> Vec<S::F> {
         if !Self::round_rows().contains(&row) {
             return vec![S::F::ZERO; Self::constants_per_row()];
         }
         match Self::layout() {
-            Layout::Poseidon2 | Layout::RpoHalf => S::round_constants(row).to_vec(),
+            Layout::Poseidon2 => S::round_constants(row).to_vec(),
+            Layout::RpoRound => Self::rpo_round_constants(row),
             Layout::RpoFolded => Self::rpo_round_constants(row + 1),
         }
     }
@@ -377,11 +376,12 @@ impl<S: AirSuite> PermutationAir<S> {
             (0..rpp).map(|r| S::F::from_bool(set(r))).collect()
         };
         match Self::layout() {
-            Layout::Poseidon2 | Layout::RpoHalf => {
+            Layout::Poseidon2 => {
                 for kind in Self::selector_kinds() {
                     columns.push(selector(&|r| S::ROUND_KINDS.get(r) == Some(&kind)));
                 }
             }
+            Layout::RpoRound => columns.push(selector(&|r| Self::round_rows().contains(&r))),
             Layout::RpoFolded => {
                 columns.push(selector(&|r| Self::round_rows().contains(&r)));
                 columns.push(selector(&|r| r == 0));
@@ -466,7 +466,7 @@ impl<S: AirSuite> PermutationAir<S> {
                     S::linear_layer(kind, &mut state);
                 }
             }
-            Layout::RpoHalf => {}
+            Layout::RpoRound => {}
             Layout::RpoFolded => Self::rpo_round(&mut state, &Self::rpo_round_constants(0)),
         }
         state
@@ -490,10 +490,8 @@ impl<S: AirSuite> PermutationAir<S> {
     fn next_state_with(row: usize, state: &mut [S::F], c: &[S::F]) {
         if Self::round_rows().contains(&row) {
             match Self::layout() {
-                Layout::Poseidon2 | Layout::RpoHalf => {
-                    apply_round_with::<S>(S::ROUND_KINDS[row], c, state);
-                }
-                Layout::RpoFolded => Self::rpo_round(state, c),
+                Layout::Poseidon2 => apply_round_with::<S>(S::ROUND_KINDS[row], c, state),
+                Layout::RpoRound | Layout::RpoFolded => Self::rpo_round(state, c),
             }
         } else {
             assert!(
@@ -535,16 +533,16 @@ impl<S: AirSuite> PermutationAir<S> {
                         _ => vec![u.cube(), u.cube().square() * u],
                     });
                 }
-                Layout::RpoHalf => match S::ROUND_KINDS.get(r) {
-                    Some(RoundKind::RpoForward) => {
-                        let mut u = states[r].clone();
-                        S::linear_layer(RoundKind::RpoForward, &mut u);
-                        u.iter_mut().zip(c).for_each(|(u, &c)| *u += c);
-                        Self::write_lanes(aux, &u, Self::rpo_chain);
+                Layout::RpoRound => {
+                    // p = (M·x + c_fwd)³, q = x³.
+                    let mut u = states[r].clone();
+                    S::linear_layer(RoundKind::RpoForward, &mut u);
+                    u.iter_mut().zip(&c[..w]).for_each(|(u, &c)| *u += c);
+                    for i in 0..w {
+                        aux[i] = u[i].cube();
+                        aux[w + i] = states[r][i].cube();
                     }
-                    Some(_) => Self::write_lanes(aux, &states[r + 1], Self::rpo_chain),
-                    None => aux.fill(S::F::ZERO),
-                },
+                }
                 Layout::RpoFolded => {}
             }
         }
@@ -560,15 +558,14 @@ impl<S: AirSuite> PermutationAir<S> {
         }
     }
 
-    /// The gl-rpo chain cells of `v`: `[v², v³, v⁶]`.
-    fn rpo_chain(v: S::F) -> Vec<S::F> {
-        let p2 = v.square();
-        vec![p2, p2 * v, (p2 * v).square()]
-    }
-
-    /// The main columns the constraints read on the next row: the state.
+    /// The main columns the constraints read on the next row: the state;
+    /// gl-rpo also `q` (the round check reads `q'`).
     pub fn next_row_columns() -> Vec<usize> {
-        (0..S::WIDTH).collect()
+        let w = S::WIDTH;
+        match Self::layout() {
+            Layout::RpoRound => (0..w).chain(2 * w..3 * w).collect(),
+            Layout::Poseidon2 | Layout::RpoFolded => (0..w).collect(),
+        }
     }
 
     /// The permutation output from the state of its output row: the state
@@ -601,7 +598,7 @@ impl<S: AirSuite> PermutationAir<S> {
                     .map(|row| row.iter().zip(state).map(|(&a, &s)| a * s).sum())
                     .collect()
             }
-            Layout::RpoHalf => state.to_vec(),
+            Layout::RpoRound => state.to_vec(),
             Layout::RpoFolded => {
                 let w = S::WIDTH;
                 let m_inv = S::concluding_inverse().expect("the folded layout has M⁻¹");
@@ -688,7 +685,7 @@ impl<S: AirSuite> PermutationAir<S> {
                     when.assert_eq(s.clone(), x);
                 }
             }
-            Layout::RpoHalf => {
+            Layout::RpoRound => {
                 for (s, x) in state.iter().zip(input) {
                     when.assert_eq(s.clone(), x);
                 }
@@ -748,7 +745,7 @@ impl<S: AirSuite> PermutationAir<S> {
         let (c, selectors) = periodic.split_at(Self::constants_per_row());
         match Self::layout() {
             Layout::Poseidon2 => Self::eval_poseidon2(builder, local, next, c, selectors),
-            Layout::RpoHalf => Self::eval_rpo_half(builder, local, next, c, selectors),
+            Layout::RpoRound => Self::eval_rpo_round(builder, local, next, c, &selectors[0]),
             Layout::RpoFolded => Self::eval_rpo_folded(builder, local, next, c, &selectors[0]),
         }
         // Idle rows: the identity transition (degree 2).
@@ -811,50 +808,43 @@ impl<S: AirSuite> PermutationAir<S> {
         }
     }
 
-    /// gl-rpo rows: the selected S-box chain `v^α = w` of each half-round,
-    /// zero chain cells off round rows.
-    fn eval_rpo_half<AB: AirBuilder<F = S::F>>(
+    /// gl-rpo rows: `p = u³`, `q = x³` on every row (degree 3), and on a
+    /// round row `q'²·x' = M·(p²·u) + c_inv` (degree 4), primes the next
+    /// row's: `x'^7 = M·u^7 + c_inv`.
+    fn eval_rpo_round<AB: AirBuilder<F = S::F>>(
         builder: &mut AB,
         local: &[AB::Var],
         next: &[AB::Var],
         c: &[AB::Expr],
-        selectors: &[AB::Expr],
+        round: &AB::Expr,
     ) {
         let w = S::WIDTH;
-        let (state, chain) = local.split_at(w);
-        let kinds = Self::selector_kinds();
-        let next = &next[..w];
+        let (c_fwd, c_inv) = c.split_at(w);
+        let state = &local[..w];
+        let (p, q) = (&local[w..2 * w], &local[2 * w..3 * w]);
+        let (next_state, next_q) = (&next[..w], &next[2 * w..3 * w]);
 
-        // u = M·s + c (degree 1).
+        // u = M·x + c_fwd (degree 1).
         let mut u: Vec<AB::Expr> = state.iter().map(|&s| s.into()).collect();
         S::linear_layer(RoundKind::RpoForward, &mut u);
-        for (u, c) in u.iter_mut().zip(c) {
+        for (u, c) in u.iter_mut().zip(c_fwd) {
             *u += c.clone();
         }
-
-        // The half-rounds: v^α = w through the chain, selected (degree 3).
-        for (&kind, selector) in kinds.iter().zip(selectors) {
-            let mut when = builder.when(selector.clone());
-            for (i, u) in u.iter().enumerate() {
-                let (v, target): (AB::Expr, AB::Expr) = match kind {
-                    RoundKind::RpoForward => (u.clone(), next[i].into()),
-                    RoundKind::RpoInverse => (next[i].into(), u.clone()),
-                    RoundKind::Full | RoundKind::Partial => {
-                        unreachable!("PermutationAir::new rejects mixed suites")
-                    }
-                };
-                let cell = |j: usize| -> AB::Expr { chain[j * w + i].into() };
-                when.assert_eq(cell(0), v.square());
-                when.assert_eq(cell(1), cell(0) * v.clone());
-                when.assert_eq(cell(2), cell(1).square());
-                when.assert_eq(target, cell(2) * v);
-            }
+        for i in 0..w {
+            builder.assert_eq(p[i], u[i].cube());
+            builder.assert_eq(q[i], state[i].into().cube());
         }
-
-        // Chain cells are zero off round rows (degree 2).
-        let off_round = AB::Expr::ONE - selectors[..kinds.len()].iter().cloned().sum::<AB::Expr>();
-        for &p in chain {
-            builder.when(off_round.clone()).assert_zero(p);
+        // u^7 = p²·u (degree 3), then M·u^7 + c_inv.
+        let mut v: Vec<AB::Expr> = p
+            .iter()
+            .zip(&u)
+            .map(|(&p, u)| p.into().square() * u.clone())
+            .collect();
+        S::linear_layer(RoundKind::RpoForward, &mut v);
+        let mut when = builder.when(round.clone());
+        for i in 0..w {
+            let target = v[i].clone() + c_inv[i].clone();
+            when.assert_eq(next_q[i].into().square() * next_state[i], target);
         }
     }
 

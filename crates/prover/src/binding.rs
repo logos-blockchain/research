@@ -37,11 +37,11 @@ pub struct StatementId {
 
 impl StatementId {
     /// ZKTransfer (spec §6): `msg`, 32 bytes.
-    pub const ZK_TRANSFER: Self = Self::new("logos-pq/ZKTransfer/v2", &[MSG_BYTES]);
+    pub const ZK_TRANSFER: Self = Self::new("logos-pq/ZKTransfer/v3", &[MSG_BYTES]);
     /// PoL (spec §7): `msg`, 32 bytes.
-    pub const POL: Self = Self::new("logos-pq/PoL/v2", &[MSG_BYTES]);
+    pub const POL: Self = Self::new("logos-pq/PoL/v3", &[MSG_BYTES]);
     /// PoQ (spec §8): `k_part_one`, then `k_part_two`, 16 bytes each.
-    pub const POQ: Self = Self::new("logos-pq/PoQ/v2", &[K_PART_BYTES, K_PART_BYTES]);
+    pub const POQ: Self = Self::new("logos-pq/PoQ/v3", &[K_PART_BYTES, K_PART_BYTES]);
 
     /// The statement `name` with byte inputs of the lengths `byte_lengths`,
     /// in order.

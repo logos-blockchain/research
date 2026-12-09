@@ -33,7 +33,7 @@
 //! 2. bus `"wire"`: `(id_k, w_k)` with count `cnt_k`, `k = 0..4`.
 //! 3. bus `"wire"` (hash part): each input port `(pin_id_p, Σ_l
 //!    pin_sel_{p,l} · a_l + pin_sel_{p,W} · bit)` with count `pin_cnt_p` (one
-//!    port, four on kb-rpo: layout module), then each output port
+//!    port, two on gl-rpo, four on kb-rpo: layout module), then each output port
 //!    `(pout_id_q, Σ_e pout_sel_{q,e} · h_e)` with count `pout_cnt_q` (one,
 //!    two on kb-rpo). The selectors
 //!    are periodic, the ids and counts preprocessed. Their values have

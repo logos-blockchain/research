@@ -163,7 +163,9 @@ fn proof_bytes_unchanged() {
     // a build without and a build with `-C target-cpu=native` (same bytes).
     let expected: [(&str, usize, u64); 4] = [
         ("gl-p2", 48607, 0x64a9_78d0_5999_8ef4),
-        ("gl-rpo", 45021, 0x8826_d3c1_d04b_a2be),
+        // gl-rpo re-pinned with one round per row (8 rows per permutation;
+        // 45 021 bytes with one half-round per row).
+        ("gl-rpo", 35800, 0x41b9_8f0f_2496_2d30),
         ("kb-p2", 46999, 0xf7b0_ad78_d772_54e4),
         // kb-rpo re-pinned with its folded layout (8 rows per permutation;
         // 37 301 bytes with the paired layout).

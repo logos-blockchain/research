@@ -140,9 +140,10 @@
 //! and port may read any input lane on any row of its permutation and any
 //! digest element on any row of the window (`pq-circuit`: lane `(D + s) mod
 //! W` at slot `s`, with as many input ports per row as `W + 1` slots need,
-//! one on gl-p2, kb-p2 and gl-rpo, four on kb-rpo, whose permutations have 8
-//! rows for `W + 1 = 25` slots; [`HashAir::digest_ports`] output ports, two
-//! on kb-rpo over a 5-row window). The host must keep this contract:
+//! one on gl-p2 and kb-p2, two on gl-rpo and four on kb-rpo, whose
+//! permutations have 8 rows for `W + 1 = 13` and 25 slots;
+//! [`HashAir::digest_ports`] output ports, two on kb-rpo over a 5-row
+//! window). The host must keep this contract:
 //!
 //! - **Bind every lane it relies on.** Every absorbed data cell (the mask's
 //!   lanes) and every Jive input lane is a free hash input by design, and a

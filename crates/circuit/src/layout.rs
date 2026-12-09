@@ -53,8 +53,9 @@
 //!
 //! # Hash ports
 //!
-//! Each row of the hash part has [`pin_ports`] input ports (one, or four
-//! on kb-rpo, whose permutations have 8 rows for `W + 1 = 25` slots) and
+//! Each row of the hash part has [`pin_ports`] input ports (one on gl-p2
+//! and kb-p2; two on gl-rpo and four on kb-rpo, whose permutations have 8
+//! rows for `W + 1 = 13` and 25 slots) and
 //! [`HashAir::digest_ports`] output ports (one, two on kb-rpo), all on the
 //! wire bus, with one-hot **periodic** selectors (the same pattern in every
 //! permutation) and preprocessed ids and counts (the schedule):
@@ -67,9 +68,10 @@
 //!   `j·R + r` (its permutation `j`'s rate lane `D + r`) is slot `r`; a
 //!   Jive input lane `l ∈ D..2D` slot `l − D`, `l ∈ 0..D` slot `W − D + l`;
 //!   a Merkle level's bit slot `W` (held across the permutation, read by
-//!   Link on row 0). With `n > W` (gl-p2, gl-rpo, kb-p2) every slot is on
-//!   port 0, row `s`; kb-rpo (`n = 8`, `W = 24`) has slots `8p..8p + 8` on
-//!   port `p < 3` and its bit alone on port 3, row 0.
+//!   Link on row 0). With `n > W` (gl-p2, kb-p2) every slot is on port 0,
+//!   row `s`; gl-rpo (`n = 8`, `W = 12`) has slots `0..8` on port 0 and
+//!   `8..13` on port 1 (its bit on row 4); kb-rpo (`n = 8`, `W = 24`) slots
+//!   `8p..8p + 8` on port `p < 3` and its bit alone on port 3, row 0.
 //! - output port `q`: `(pout_id_q, Σ_e pout_sel_{q,e} · h_e)` with count
 //!   `pout_cnt_q`: with `L` the rows of a call's digest window
 //!   ([`HashAir::window_len`]: `D`, 5 on kb-rpo), the window's row `j`
@@ -284,8 +286,8 @@ impl HashCols {
 
 /// The input ports per row: the `W` lanes and the bit take `W + 1` slots,
 /// `rows_per_permutation()` per port (module documentation). One on every
-/// suite whose permutations have more than `W` rows; four on kb-rpo (8
-/// rows, 25 slots).
+/// suite whose permutations have more than `W` rows; two on gl-rpo (8 rows,
+/// 13 slots), four on kb-rpo (8 rows, 25 slots).
 pub(crate) fn pin_ports<S: AirSuite>() -> usize {
     (S::WIDTH + 1).div_ceil(PermutationAir::<S>::rows_per_permutation())
 }

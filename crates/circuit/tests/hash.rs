@@ -781,17 +781,19 @@ fn statement_lanes_bound<S: AirSuite>() {
 /// column and one per port beyond the first input port).
 fn degree_and_aux<S: AirSuite>() {
     let t = table_circuit::<S>(2);
-    // Without zero knowledge, kb-rpo's degree-4 AIR has a quotient bucket of
-    // 4 chunks, and Plonky3 packs its LogUp columns up to degree 5 in it.
-    let degree = if PermutationAir::<S>::folded() { 5 } else { 3 };
+    // Without zero knowledge, the RPO suites' degree-4 AIR has a quotient
+    // bucket of 4 chunks, and Plonky3 packs its LogUp columns up to degree 5
+    // in it.
+    let rpo = S::INITIAL_LAYER.is_none();
+    let degree = if rpo { 5 } else { 3 };
     assert_eq!(t.circuit.max_constraint_degree(), degree);
     let shape = t.circuit.shape();
     let ports = input_ports::<S>() + HashAir::<S>::digest_ports();
-    // Without zero knowledge (packing budget 3, kb-rpo 5): the accumulator,
-    // two gate columns, one per port, the byte column; kb-rpo packs the four
-    // gate tuples with the row-0 tuples and its six ports two by two.
-    let plain = if PermutationAir::<S>::folded() {
-        6
+    // Without zero knowledge (packing budget 3, RPO 5): the accumulator,
+    // two gate columns, one per port, the byte column; RPO packs the four
+    // gate tuples with the row-0 tuples and its ports two by two.
+    let plain = if rpo {
+        3 + ports.div_ceil(2)
     } else {
         4 + ports
     };

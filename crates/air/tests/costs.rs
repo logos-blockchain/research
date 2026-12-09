@@ -21,8 +21,8 @@ fn generator_runs_on_all_suites() {
     ];
     for (shape, rpp) in shapes.iter().zip(rpp) {
         assert_eq!(shape.rows_per_permutation, rpp, "{}", shape.suite);
-        // kb-rpo's folded rounds have degree 4.
-        let degree = if shape.suite == "kb-rpo" { 4 } else { 3 };
+        // The RPO rounds (one per row) have degree 4.
+        let degree = if shape.suite.ends_with("rpo") { 4 } else { 3 };
         assert_eq!(shape.max_degree, degree, "{}", shape.suite);
         // The round constants and selectors are periodic: no preprocessed
         // column.
@@ -51,7 +51,7 @@ fn generator_runs_on_all_suites() {
             "{}",
             shape.suite
         );
-        let degree = if shape.suite == "kb-rpo" { 4 } else { 3 };
+        let degree = if shape.suite.ends_with("rpo") { 4 } else { 3 };
         assert_eq!(shape.hash_max_degree, degree, "{}", shape.suite);
         assert_eq!(
             main,

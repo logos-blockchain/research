@@ -61,7 +61,9 @@ fn pol_proof_bytes_unchanged() {
     // `-C target-cpu=native` build (the same bytes).
     let expected: [(&str, usize, u64); 4] = [
         ("gl-p2", 160345, 0xebf7_65cd_af01_249c),
-        ("gl-rpo", 149591, 0x0886_ec0a_f368_80fb),
+        // gl-rpo re-pinned with one round per row (height 4096 → 2048):
+        // 149 591 bytes, 0x0886_ec0a_f368_80fb before.
+        ("gl-rpo", 129699, 0x6f1d_9afa_4c66_3376),
         ("kb-p2", 166897, 0x25c0_a5a5_25e2_f4e9),
         // kb-rpo re-pinned with its folded layout (one round per row, height
         // 4096 → 2048): 139 531 bytes, 0x6503_d5a2_cd70_7a6a before.
