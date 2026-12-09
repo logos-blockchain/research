@@ -12,13 +12,14 @@ Research redesign of the Logos blockchain circuits (Proof of Leadership, ZKTrans
 - `crates/security`: the calculator of prover A — soundness in three regimes (proven-UDR, proven-JB, conjectured random words) from Plonky3's `p3-security` terms with `log2|F|` floored, the hash term derived from the proof-hash configuration, per-site grinding, the quantum estimate and the zero-knowledge terms (`assess`); the fewest queries and least grinding reaching 128 bits (`tune`); the expected proof bytes (`size::size`).
 - `crates/bench`: the benchmark matrix of prover A in zero knowledge (`pq-bench`, binary `matrix`): every statement, suite, extension, regime and FRI shape sized to 128 classical bits by `pq-security`, then proven, verified with a rebuilt key and measured, one child process per row; resumable CSV, progress log in `target/pq-bench/progress.log`.
 
-Preliminary cost tables (non-ZK, untuned FRI parameters, no security claim): [`docs/benchmarks/2026-12-07-hash-air-costs.md`](docs/benchmarks/2026-12-07-hash-air-costs.md) (hash AIRs), [`docs/benchmarks/2026-12-08-statement-air-costs.md`](docs/benchmarks/2026-12-08-statement-air-costs.md) (statement AIRs). Prover A in zero knowledge, every row sized to 128 classical bits: [`docs/benchmarks/2026-12-09-prover-a-matrix.md`](docs/benchmarks/2026-12-09-prover-a-matrix.md). Security review: the internal security review of 2026-12-07 (not published); open items for plan 2c: the internal plan 2c handover (not published).
+Preliminary cost tables (non-ZK, untuned FRI parameters, no security claim): [`docs/benchmarks/2026-12-07-hash-air-costs.md`](docs/benchmarks/2026-12-07-hash-air-costs.md) (hash AIRs), [`docs/benchmarks/2026-12-08-statement-air-costs.md`](docs/benchmarks/2026-12-08-statement-air-costs.md) (statement AIRs). Prover A in zero knowledge, every row sized to 128 classical bits: [`docs/benchmarks/2026-12-09-prover-a-matrix.md`](docs/benchmarks/2026-12-09-prover-a-matrix.md). The security review of the statement layer is internal and not published; the code and the documents cite it as "security review §x".
 
 ## Verification
 
 ```sh
 cargo test --workspace
 cargo test --release -p pq-circuit       # the proving tests (ignored in debug builds)
+cargo test --release -p pq-bench         # proves a sample of the matrix, verifies with a rebuilt key
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 python3 scripts/lottery_constants.py   # lottery constants and error tables (spec §4.1, §4.3)

@@ -82,7 +82,7 @@ Each figure below is the mean measured size. The configuration ranked smallest i
 - **The regime decides the size.** It matters far more than the suite. Between the smallest rows of the regimes, the proven-JB proof is 1.8× the conjectured one and the proven-UDR proof is 3.7× it (main matrix; 1.8× and 4.0× after the FRI shape sweep).
 - **The FRI shape is worth 21–28 %.** Folding by 8 or 16 to a final polynomial of 32 cuts the smallest proofs by 21 % (proven-UDR), 25 % (proven-JB) and 28 % (conjectured). The queries stay the same, and the FRI layers' Merkle paths shrink ([FRI shape](#fri-shape)). After the sweep, kb-rpo KB⁵ is the smallest in all three regimes; in proven-JB it pays KB⁵'s grinding, which GL³ does not need.
 - **The minimum often lies at the matrix's edge.** In proven-JB and conjectured it sits at the largest blowup measured (ρ = 1/32). The calculator puts ρ = 1/64 and 1/128 lower still ([blowup landscape](#the-calculators-landscape-blowup)): the queries keep falling while the LDE, and with it the one-thread prove time, doubles. Proven-UDR bottoms out at ρ = 1/8 to 1/16, because its per-query bound `(1 + ρ)/2` stops improving.
-- **The plan-2b baseline.** Plan 2b's non-ZK PoL was 139.5–166.9 kB (`docs/benchmarks/2026-12-08-statement-air-costs.md`), at ρ = 1/8 and 38 queries with no level claimed. The same parameters in zero knowledge give 211.5–237.5 kB, 1.41–1.53× ([the cost of zero knowledge](#the-cost-of-zero-knowledge)). Those parameters reach 128 bits only in the conjectured regime.
+- **The plan-2b baseline.** Plan 2b's non-ZK PoL was 139.5–166.9 kB (`docs/benchmarks/2026-12-08-statement-air-costs.md`), at ρ = 1/8 and 38 queries with no level claimed. The same parameters in zero knowledge give 213.5–235.9 kB for PoL (211.5–237.5 kB over all five statements), 1.41–1.53× ([the cost of zero knowledge](#the-cost-of-zero-knowledge)). Those parameters reach 128 bits only in the conjectured regime.
 
 Main matrix (binary folding to a constant, cap 0):
 
@@ -116,7 +116,7 @@ Findings:
 - **Grinding.**
   - GL³, GL⁵ and KB⁸ need no grinding beyond the query proof of work in any regime.
   - KB⁵ needs more in proven-JB, and it is the only extension that does: batch 15–16 bits, commit 7–8 bits per fold round and lookup 1–3 bits, plus 2–3 more queries than the other extensions.
-  - Under proven-UDR and conjectured, KB⁵ at ρ = 1/16 and 1/32 needs 1–2 bits of batch grinding.
+  - Under proven-UDR and conjectured, KB⁵ needs a little batch grinding at the largest blowups: kb-p2 1 bit at ρ = 1/16 and 2 bits at ρ = 1/32, kb-rpo 1 bit at ρ = 1/32 only.
   - This matches security review §4.4: KB⁵ is fragile, and its proven figure depends on the preprints.
 - **Blowup.** In proven-JB and conjectured, every doubling of the blowup cuts the queries enough to shrink the proof all the way to ρ = 1/32. In proven-UDR, the per-query bound `(1 + ρ)/2` saturates. Queries go from 135 at ρ = 1/8 to 118 at ρ = 1/32, so the proof grows again past ρ = 1/8–1/16.
 - **Suites.**
@@ -500,22 +500,22 @@ Every byte of each proof is assigned to one part. The figures are means over the
 - **Salts.** The hiding trees' per-leaf salts, opened with every row.
 - **Merkle paths.** Plonky3's pruned multi-proofs, one per tree, shared by the queries. There are 5 input trees (randomizer, main, quotient, preprocessed, permutation) and one tree per FRI layer.
 
-What the breakdown shows:
+What the breakdown shows, for the six smallest main rows (shares computed from the CSV):
 
-- **Merkle paths are 52–64 % of every proof.**
-  - Input trees: 28–32 %.
-  - FRI layers: 24–33 %.
+- **Merkle paths are 55.5–61.2 % of the smallest main rows' proofs.** Over all 240 main rows they are 27.1–70.7 %, and 47.9–53.4 % of the smallest FRI-sweep rows ([FRI shape](#fri-shape)).
+  - Input trees: 27.9–31.8 % (smallest main rows).
+  - FRI layers: 23.8–33.3 % (smallest main rows).
   - Each input tree pays its own multi-proof: five trees, about `q·(log2 N − log2 q)` digests each.
   - With binary folding, the FRI side pays one tree per halving.
 - **The rest is mostly opened values and salts.**
   - Opened main rows: 7.6–8.5 %.
-  - Opened preprocessed rows: 5–5.6 %.
-  - Random-codeword and randomizer values: 4–5 %.
+  - Opened preprocessed rows: 4.9–5.6 %.
+  - Random-codeword and randomizer values: 3.9–5.3 %.
   - Quotient rows: 2.6–3.5 %.
   - Permutation rows: 1.6–2.6 %.
-  - Salts: 9–12 %, input and FRI together.
+  - Salts: 8.8–11.9 %, input and FRI together.
   - FRI sibling values: 4.5–6 %.
-- **Commitments, out-of-domain values, the final polynomial and the proof-of-work witnesses** are under 5 % together.
+- **Commitments, out-of-domain values, the final polynomial and the proof-of-work witnesses** are 1.4–4.3 % together.
 
 Levers for the AIR, in bytes per query at the smallest PoL rows:
 - **Columns.** Each main or preprocessed column costs one base element per query, 8 B on Goldilocks and 4 B on KoalaBear.
@@ -724,7 +724,7 @@ No row was marked unbuildable.
   - The top 3 of every cell fold by 8 to a final polynomial of 32. Folding by 16 wins for kb-rpo KB⁵ in conjectured and proven-JB, whose 4-byte elements make the 15 sibling values per layer cheap.
   - The top 3 differ only in the cap (0, 1 or 2), and for kb-rpo KB⁵ in proven-JB in the arity (8 or 16), by under 0.6 % in expected bytes. Plonky3's pruned multi-proofs already share the top levels, so a cap of height `c` saves almost nothing and costs `2^c` digests per commitment.
 - **Queries do not change with the shape.** The fold term never binds at these extension sizes. The one exception is KB⁵ in proven-JB, which needs 10–11 bits of commit grinding per round at arity 8 or 16, against 7 at arity 2. With fewer rounds, the total stays at 2^17.0 expected hashes.
-- **Size and speed.** The FRI layers' Merkle paths fall from 24–33 % of the proof to 8–9 %, and the input trees' Merkle paths become the largest part (40–44 %). The verifier gets faster: gl-p2 conjectured verifies in 2.9 ms instead of 5 ms.
+- **Size and speed.** In the smallest rows, the FRI layers' Merkle paths fall from 23.8–33.3 % of the proof to 8.0–9.4 %, and the input trees' Merkle paths become the largest part (39.9–44.1 %). The verifier gets faster: gl-p2 conjectured verifies in 2.9 ms instead of 5 ms.
 - **The optimum lies at the sweep's edge.** 32 is the longest final polynomial swept. The calculator puts 128 or 256 another 3–4 % lower ([landscape](#the-calculators-landscape-arity--final-length); not measured).
 - **Model check.** The top ranks never use arity 4, final lengths 8 and 16, or caps 3 and 4, so ten more PoL proofs (gl-p2 GL³ and kb-p2 KB⁵, conjectured, ρ = 1/8) check `pq_security::size` there ([model accuracy](#model-accuracy)).
 
@@ -956,7 +956,7 @@ Expected bytes (queries) of the same configurations at every blowup from 2 to 12
 
 ## Comparison with the earlier Winterfell exploration
 
-The user's earlier exploration predates the private-UTXO transition. It proved PoL with Winterfell over Goldilocks with RPO and reported **≈45 kB non-ZK** and **≈47 kB estimated in zero knowledge**. The smallest PoL here is 120 420 B in the conjectured regime and ZKTransfer **222 127 B**, PoL **221 758 B**: kb-rpo KB⁵, ρ = 1/32, arity 16, final 32, cap 0, 47 queries; grinding lookup 1–2, batch 16, commit 11 per round, query 16 (2^17.0 expected hashes, m = 6). KB⁵ is flagged fragile, its proven figure preprint-dependent (security review §4.8). Without KB⁵'s grinding, gl-rpo GL³ at arity 8 is within 0.6 %: 222 638 / 223 142 B, 45 queries, query PoW only_POL proven (JB).
+An earlier, pre-private-UTXO exploration proved PoL with Winterfell over Goldilocks with RPO. It reported **≈45 kB non-ZK** and **≈47 kB estimated in zero knowledge**. The smallest PoL proofs here are 120 420 B in the conjectured regime and 221 758 B in proven-JB (both kb-rpo KB⁵; gl-rpo GL³ gives 123 475 B and 223 142 B).
 
 **The comparison is not like-for-like.** The differences, as that exploration describes its setup:
 
@@ -971,7 +971,7 @@ The user's earlier exploration predates the private-UTXO transition. It proved P
   - It hides the out-of-domain values with a small composition-blinding polynomial and the trace by randomizing its padding rows (which needs an AIR change).
   - Plonky3's hiding PCS instead adds a randomizer tree and random-codeword columns to every private matrix, doubles the trace domain and doubles the quotient chunks.
 - **Proof system.** Winterfell's prover is a different STARK implementation with its own proof layout, and its proof is not broken down here. Its ZK estimate counts 5 committed trees, as prover A has.
-- **Provenance.** The exploration's benchmark table was generated with AI assistance and marked as needing a double check.
+- **Provenance.** The exploration marks its own benchmark table as needing a double check.
 
 The gap of 2.6× (conjectured, 120 420 B against ≈47 kB) to 4.7× (proven-JB, 221 758 B) is therefore not a defect in one place, and it does not measure what an optimized prover A could recover. The levers this matrix points to:
 - fewer committed trees and fewer columns (the AIR, next);

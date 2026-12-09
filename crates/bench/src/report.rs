@@ -125,10 +125,20 @@ fn measured(r: &Record) -> bool {
     !r.get("bytes_mean").is_empty()
 }
 
+/// The records of section `name`. Every section but the baseline and the
+/// grinding trade-off keeps only the main table's budgets (query proof of
+/// work 16, every other site at most 16): a run with other `--query-pow` or
+/// `--max-grinding` appends its rows to the same CSV under other keys, and
+/// they are not mixed into these tables.
 fn section<'a>(records: &'a [Record], name: &str) -> Vec<&'a Record> {
+    let default_budgets = |r: &Record| {
+        r.get("query_pow_budget") == crate::rows::QUERY_POW.to_string()
+            && r.get("max_grinding") == crate::rows::MAX_GRINDING.to_string()
+    };
     records
         .iter()
         .filter(|r| r.get("section") == name)
+        .filter(|r| matches!(name, "baseline" | "grinding") || default_budgets(r))
         .collect()
 }
 
@@ -534,14 +544,16 @@ fn cost_of_zk(records: &[Record], out: &Path) -> String {
             continue;
         }
         let case = b.get("statement");
-        let find = |threads: &str| {
+        // Plan 2b's one-thread row, and its default-pool row whatever the
+        // machine's thread count.
+        let find = |one: bool| {
             plan2b.iter().find(|r| {
                 r.get("case") == case
                     && r.get("suite") == b.get("suite")
-                    && r.get("threads") == threads
+                    && (r.get("threads") == "1") == one
             })
         };
-        let (Some(one), Some(pool)) = (find("1"), find("32")) else {
+        let (Some(one), Some(pool)) = (find(true), find(false)) else {
             continue;
         };
         let ratio = |zk: f64, plain: f64| format!("{:.2}×", zk / plain);
