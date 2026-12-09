@@ -1015,8 +1015,8 @@ string `b` as `[|b|] ‖ bytes_to_elems(b)` (its byte length as one element, the
 the encoding of Plonky3's `observe_seed`), a list of elements as its element count
 followed by the elements.
 
-1. The statement ID, a byte string (ASCII): `"logos-pq/ZKTransfer/v5"`,
-   `"logos-pq/PoL/v5"` or `"logos-pq/PoQ/v5"`.
+1. The statement ID, a byte string (ASCII): `"logos-pq/ZKTransfer/v2"`,
+   `"logos-pq/PoL/v2"` or `"logos-pq/PoQ/v2"`.
 2. The suite name, a byte string (ASCII): `"gl-p2"`, `"gl-rpo"`, `"kb-p2"` or
    `"kb-rpo"` (§1.1).
 3. The configuration, a list of 13 elements in this order: the extension degree `k`;
