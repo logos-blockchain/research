@@ -25,3 +25,48 @@ pub mod transfer;
 
 /// The public values of an instance (inputs, then outputs) and its outputs.
 pub type Instance<F, O> = (Vec<F>, O);
+
+/// The components of the statement circuits: the first part of every gate
+/// row's and hash call's label (`CircuitBuilder::scoped`), the categories
+/// the trace maps color, in a fixed order shared by every statement and
+/// suite (the order of the maps' categorical palette).
+///
+/// - `Merkle paths`: every path's levels, the set and IMT leaves they start
+///   from, and the comparisons of their roots (ZKTransfer C3, PoL P1 / P3,
+///   PoQ Q3's `registered`, Q4's `aged`).
+/// - `note commitments`: `cm` of every note read or created, and the masked
+///   output commitments `C_j`.
+/// - `keys and nullifiers`: the key derivations, the nullifiers, their
+///   masking, distinctness (C2) and non-membership (P4–P5, PoQ's
+///   `unspent`), PoQ's selection randomness and key nullifier.
+/// - `bits, flags and ranges`: activity flags, limb ranges and the slot
+///   conditions on them (C1, C4), PoQ's role flags, mux and role check,
+///   its slot window (Q1) and quota ranges (Q2).
+/// - `lottery and ticket`: the ticket derivation, P0 (`t0`, `t1` below the
+///   VRF order), the threshold and the winning comparison.
+/// - `nonces`: ZKTransfer's nonce seed and output nonces, PoL's entropy
+///   contribution and reward nonce.
+/// - `balance`: ZKTransfer's C5 column equations and carries.
+/// - `PoW`: PoQ's Q5 (the PoW ticket, the difficulty and the comparison).
+pub const COMPONENTS: [&str; 8] = [
+    "Merkle paths",
+    "note commitments",
+    "keys and nullifiers",
+    "bits, flags and ranges",
+    "lottery and ticket",
+    "nonces",
+    "balance",
+    "PoW",
+];
+
+/// Component labels of the statement circuits (`COMPONENTS`).
+pub(crate) mod component {
+    pub(crate) const MERKLE: &str = "Merkle paths";
+    pub(crate) const COMMITMENTS: &str = "note commitments";
+    pub(crate) const KEYS: &str = "keys and nullifiers";
+    pub(crate) const RANGES: &str = "bits, flags and ranges";
+    pub(crate) const LOTTERY: &str = "lottery and ticket";
+    pub(crate) const NONCES: &str = "nonces";
+    pub(crate) const BALANCE: &str = "balance";
+    pub(crate) const POW: &str = "PoW";
+}

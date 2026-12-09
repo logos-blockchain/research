@@ -131,6 +131,7 @@ impl<S: AirSuite> CircuitBuilder<S> {
         } else {
             Vec::new()
         };
+        self.program.labels.call();
         self.program.calls.push(HashCallRec {
             kind,
             link_next: false,
@@ -215,6 +216,7 @@ impl<S: AirSuite> CircuitBuilder<S> {
         for (level, (sibling, &bit)) in siblings.iter().zip(bits).enumerate() {
             let previous = self.program.calls.len() - 1;
             self.program.calls[previous].link_next = true;
+            let n = self.program.labels.push(&format!("level {level}"));
             out = Some(self.push_call(
                 CallKind::MerkleLevel {
                     sibling: sibling.clone(),
@@ -222,6 +224,7 @@ impl<S: AirSuite> CircuitBuilder<S> {
                 },
                 level + 1 == depth,
             ));
+            self.program.labels.pop(n);
         }
         out.expect("a non-empty path")
     }

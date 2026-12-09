@@ -20,6 +20,7 @@ mod builder;
 pub mod costs;
 pub mod gadgets;
 mod hash;
+mod labels;
 mod layout;
 mod prove;
 pub mod statements;
@@ -30,6 +31,7 @@ pub use air::StatementAir;
 pub use builder::LayoutFault;
 pub use builder::{CircuitBuilder, Gate, HintFn, Wire};
 pub use hash::{HashOut, LaneBinding};
+pub use labels::{Part, Segment, TraceMap};
 pub use layout::{CellRole, WireCell};
 pub use prove::{CircuitConfig, Prepared, Proof, ProveError, VerifyError, suite_config};
 #[cfg(feature = "test-config")]

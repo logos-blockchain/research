@@ -68,6 +68,7 @@ use pq_air::AirSuite;
 use pq_primitives::{Dst, limb_layout};
 use pq_statements::pol::{DEPTH, PolOutputs, PolPublic, PolViolation, PolWitness, check_pol};
 
+use super::component::{COMMITMENTS, KEYS, LOTTERY, MERKLE, NONCES, RANGES};
 use super::encoding::{
     PublicEncodingError, check_pol_public_digests, msg_elem_count, pol_public_layout,
     pol_public_values, pol_witness, vrf_limb_count,
@@ -114,6 +115,9 @@ pub(crate) struct AgedNoteInputs<'a> {
     pub set_aged_siblings: &'a [Vec<Wire>],
     /// `set_selectors`, the selectors of that path.
     pub set_selectors: &'a [Wire],
+    /// The statement's section of the branch, in its rows' labels (the
+    /// component comes first: `Merkle paths / <section> / cm path`).
+    pub section: &'a str,
 }
 
 /// The hash calls of the aged branch.
@@ -141,14 +145,27 @@ pub(crate) fn aged_note<S: AirSuite>(
     b: &mut CircuitBuilder<S>,
     i: &AgedNoteInputs<'_>,
 ) -> AgedNoteWires {
-    let pk = b.hash(Dst::Kdf, i.nf_key);
-    let stake_pk = b.hash(Dst::Kdf, i.staking_sk);
+    let section = i.section;
+    let pk = b.scoped(&format!("{KEYS} / {section} / pk"), |b| {
+        b.hash(Dst::Kdf, i.nf_key)
+    });
+    let stake_pk = b.scoped(&format!("{KEYS} / {section} / stake_pk"), |b| {
+        b.hash(Dst::Kdf, i.staking_sk)
+    });
     let cm_input = [i.value, i.nonce, &pk.digest, &stake_pk.digest].concat();
-    let cm = b.hash(Dst::NoteCmV1, &cm_input);
-    let cm_root_aged = b.merkle_root(&cm, i.cm_aged_siblings, i.cm_aged_bits);
+    let cm = b.scoped(&format!("{COMMITMENTS} / {section} / cm"), |b| {
+        b.hash(Dst::NoteCmV1, &cm_input)
+    });
+    let cm_root_aged = b.scoped(&format!("{MERKLE} / {section} / cm_aged path"), |b| {
+        b.merkle_root(&cm, i.cm_aged_siblings, i.cm_aged_bits)
+    });
     let leaf_input = [&cm_root_aged.digest[..], i.nf_root_aged].concat();
-    let leaf = b.hash(Dst::EligibleSetLeafV1, &leaf_input);
-    let root = b.merkle_root(&leaf, i.set_aged_siblings, i.set_selectors);
+    let leaf = b.scoped(&format!("{MERKLE} / {section} / aged set leaf"), |b| {
+        b.hash(Dst::EligibleSetLeafV1, &leaf_input)
+    });
+    let root = b.scoped(&format!("{MERKLE} / {section} / set_aged path"), |b| {
+        b.merkle_root(&leaf, i.set_aged_siblings, i.set_selectors)
+    });
     AgedNoteWires {
         pk,
         stake_pk,
@@ -195,13 +212,13 @@ pub(crate) fn pol_lottery<S: AirSuite>(
 ) -> LotteryWires {
     let (_, bits) = limb_layout::<S::F>();
     let bits = bits as usize;
-    let t0 = from_encoding(b, t0_enc, bits);
-    let t1 = from_encoding(b, t1_enc, bits);
-    let below_t0 = assert_below_vrf_order(b, &t0);
-    let below_t1 = assert_below_vrf_order(b, &t1);
-    let value = from_encoding(b, value_enc, bits);
-    let threshold = threshold_wires(b, &value, &t0, &t1);
-    let ticket = ticket_int_wires(b, ticket_digest);
+    let t0 = b.scoped("P0 / t0 limbs", |b| from_encoding(b, t0_enc, bits));
+    let t1 = b.scoped("P0 / t1 limbs", |b| from_encoding(b, t1_enc, bits));
+    let below_t0 = b.scoped("P0 / t0 < VRF order", |b| assert_below_vrf_order(b, &t0));
+    let below_t1 = b.scoped("P0 / t1 < VRF order", |b| assert_below_vrf_order(b, &t1));
+    let value = b.scoped("value limbs", |b| from_encoding(b, value_enc, bits));
+    let threshold = b.scoped("threshold", |b| threshold_wires(b, &value, &t0, &t1));
+    let ticket = b.scoped("ticket integer", |b| ticket_int_wires(b, ticket_digest));
     LotteryWires {
         value,
         t0,
@@ -258,29 +275,37 @@ pub fn assert_unspent<S: AirSuite>(
 ) -> UnspentWires {
     let (one, zero) = (S::F::ONE, S::F::ZERO);
     let p4_start = b.num_gate_rows();
-    let p4 = assert_digest_lt(b, low_nf, nf);
+    let p4 = b.scoped("P4 low_nf < nf", |b| assert_digest_lt(b, low_nf, nf));
     let p4_rows = p4_start..b.num_gate_rows();
 
     let p5_start = b.num_gate_rows();
-    let nf_limbs: Vec<Vec<Wire>> = nf.iter().map(|&x| canonical_limbs(b, x)).collect();
+    let nf_limbs: Vec<Vec<Wire>> = b.scoped("P5 / nf canonical limbs", |b| {
+        nf.iter().map(|&x| canonical_limbs(b, x)).collect()
+    });
     let mut next_limbs = Vec::with_capacity(next_nf.len());
     let mut next_canonical_rows = Vec::with_capacity(next_nf.len());
-    for &x in next_nf {
-        let start = b.num_gate_rows();
-        next_limbs.push(canonical_limbs(b, x));
-        next_canonical_rows.push(start..b.num_gate_rows());
-    }
-    let lt = digest_lt_bit_canonical(b, nf, &nf_limbs, next_nf, &next_limbs);
-    let is_zero = digest_is_zero_bit(b, next_nf);
+    b.scoped("P5 / next_nf canonical limbs", |b| {
+        for &x in next_nf {
+            let start = b.num_gate_rows();
+            next_limbs.push(canonical_limbs(b, x));
+            next_canonical_rows.push(start..b.num_gate_rows());
+        }
+    });
+    let lt = b.scoped("P5 / nf < next_nf", |b| {
+        digest_lt_bit_canonical(b, nf, &nf_limbs, next_nf, &next_limbs)
+    });
+    let is_zero = b.scoped("P5 / next_nf = 0", |b| digest_is_zero_bit(b, next_nf));
     // −z·lt + z + lt − 1 = 0.
     let row = b.num_gate_rows();
-    gate(
-        b,
-        -one,
-        [one, one, zero, zero],
-        -one,
-        [is_zero, lt, is_zero, is_zero],
-    );
+    b.scoped("P5 / disjunction", |b| {
+        gate(
+            b,
+            -one,
+            [one, one, zero, zero],
+            -one,
+            [is_zero, lt, is_zero, is_zero],
+        );
+    });
     UnspentWires {
         p4,
         p4_rows,
@@ -454,8 +479,12 @@ pub fn pol_circuit_wires<S: AirSuite>() -> PolCircuit<S> {
 
     // Range (§7.5): slot and reward_value limbs below 2^b (value's in
     // pol_lottery's split).
-    range_limbs(&mut b, &slot, bits);
-    range_limbs(&mut b, &reward_value, bits);
+    b.scoped(&format!("{RANGES} / Range / slot"), |b| {
+        range_limbs(b, &slot, bits)
+    });
+    b.scoped(&format!("{RANGES} / Range / reward_value"), |b| {
+        range_limbs(b, &reward_value, bits);
+    });
 
     // The aged branch and the ticket.
     let aged = aged_note(
@@ -470,40 +499,72 @@ pub fn pol_circuit_wires<S: AirSuite>() -> PolCircuit<S> {
             nf_root_aged: &nf_root_aged,
             set_aged_siblings: &set_aged_siblings,
             set_selectors: &set_selectors,
+            section: "aged branch",
         },
     );
     let ticket_input = [&epoch_nonce[..], &slot, &aged.cm.digest, &staking_sk].concat();
-    let ticket = b.hash(Dst::LeadV1, &ticket_input);
+    let ticket = b.scoped(&format!("{LOTTERY} / ticket"), |b| {
+        b.hash(Dst::LeadV1, &ticket_input)
+    });
 
     // P0, the lottery, P2.
     let lottery_start = b.num_gate_rows();
-    let lottery = pol_lottery(&mut b, &value, &t0, &t1, &ticket.digest);
-    let wins = assert_wins(&mut b, &lottery.ticket.ticket, &lottery.threshold.r);
+    let (lottery, wins) = b.scoped(LOTTERY, |b| {
+        let lottery = pol_lottery(b, &value, &t0, &t1, &ticket.digest);
+        let wins = b.scoped("P2 ticket < threshold", |b| {
+            assert_wins(b, &lottery.ticket.ticket, &lottery.threshold.r)
+        });
+        (lottery, wins)
+    });
     let lottery_rows = lottery_start..b.num_gate_rows();
 
     // P1.
-    let p1_rows = digest_eq_rows(&mut b, &aged.root.digest, &eligible_aged);
+    let p1_rows = b.scoped(&format!("{MERKLE} / P1 aged root check"), |b| {
+        digest_eq_rows(b, &aged.root.digest, &eligible_aged)
+    });
 
     // The nullifier and the latest branch (same set_selectors).
-    let nf = b.hash(Dst::NoteNfV1, &[&aged.cm.digest[..], &nf_key].concat());
-    let imt_leaf = b.hash(Dst::NullifierImtLeafV1, &[&low_nf[..], &next_nf].concat());
-    let nf_root_latest = b.merkle_root(&imt_leaf, &low_leaf_siblings, &low_leaf_bits);
+    let nf = b.scoped(&format!("{KEYS} / nf"), |b| {
+        b.hash(Dst::NoteNfV1, &[&aged.cm.digest[..], &nf_key].concat())
+    });
+    let latest = format!("{MERKLE} / latest branch");
+    let imt_leaf = b.scoped(&format!("{latest} / IMT low leaf"), |b| {
+        b.hash(Dst::NullifierImtLeafV1, &[&low_nf[..], &next_nf].concat())
+    });
+    let nf_root_latest = b.scoped(&format!("{latest} / low_leaf path"), |b| {
+        b.merkle_root(&imt_leaf, &low_leaf_siblings, &low_leaf_bits)
+    });
     let latest_input = [&cm_root_latest[..], &nf_root_latest.digest].concat();
-    let latest_leaf = b.hash(Dst::EligibleSetLeafV1, &latest_input);
-    let latest_root = b.merkle_root(&latest_leaf, &set_latest_siblings, &set_selectors);
+    let latest_leaf = b.scoped(&format!("{latest} / latest set leaf"), |b| {
+        b.hash(Dst::EligibleSetLeafV1, &latest_input)
+    });
+    let latest_root = b.scoped(&format!("{latest} / set_latest path"), |b| {
+        b.merkle_root(&latest_leaf, &set_latest_siblings, &set_selectors)
+    });
 
     // P3, then P4–P5.
-    let p3_rows = digest_eq_rows(&mut b, &latest_root.digest, &eligible_latest);
-    let unspent = assert_unspent(&mut b, &low_nf, &nf.digest, &next_nf);
+    let p3_rows = b.scoped(&format!("{MERKLE} / P3 latest root check"), |b| {
+        digest_eq_rows(b, &latest_root.digest, &eligible_latest)
+    });
+    let unspent = b.scoped(&format!("{KEYS} / P4–P5 unspent"), |b| {
+        assert_unspent(b, &low_nf, &nf.digest, &next_nf)
+    });
 
     // Outputs (§7.4): the entropy contribution and the reward note.
     let entropy_input = [&slot[..], &aged.cm.digest, &staking_sk].concat();
-    let entropy = b.hash(Dst::NonceContribV1, &entropy_input);
-    digest_eq_rows(&mut b, &entropy.digest, &entropy_contribution);
-    let reward_nonce = b.hash(
-        Dst::RewardNonceV1,
-        &[&slot[..], &reward_randomness].concat(),
-    );
+    let entropy = b.scoped(&format!("{NONCES} / entropy contribution"), |b| {
+        let entropy = b.hash(Dst::NonceContribV1, &entropy_input);
+        b.scoped("output check", |b| {
+            digest_eq_rows(b, &entropy.digest, &entropy_contribution)
+        });
+        entropy
+    });
+    let reward_nonce = b.scoped(&format!("{NONCES} / reward nonce"), |b| {
+        b.hash(
+            Dst::RewardNonceV1,
+            &[&slot[..], &reward_randomness].concat(),
+        )
+    });
     let reward_input = [
         &reward_value[..],
         &reward_nonce.digest,
@@ -511,8 +572,13 @@ pub fn pol_circuit_wires<S: AirSuite>() -> PolCircuit<S> {
         &reward_public_key,
     ]
     .concat();
-    let reward_commitment_out = b.hash(Dst::NoteCmV1, &reward_input);
-    digest_eq_rows(&mut b, &reward_commitment_out.digest, &reward_commitment);
+    let reward_commitment_out = b.scoped(&format!("{COMMITMENTS} / reward commitment"), |b| {
+        let out = b.hash(Dst::NoteCmV1, &reward_input);
+        b.scoped("output check", |b| {
+            digest_eq_rows(b, &out.digest, &reward_commitment)
+        });
+        out
+    });
 
     PolCircuit {
         circuit: b.build(),

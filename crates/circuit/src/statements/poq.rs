@@ -93,6 +93,7 @@ use pq_statements::poq::{
     CORE_DEPTH, DEPTH, PoqPublic, PoqViolation, PoqWitness, QUOTA_BITS, check_poq,
 };
 
+use super::component::{KEYS, LOTTERY, MERKLE, POW, RANGES};
 use super::encoding::{
     PublicEncodingError, check_poq_public_digests, k_part_elem_count, poq_public_layout,
     poq_public_values, poq_witness, vrf_limb_count,
@@ -448,43 +449,76 @@ pub fn poq_circuit_wires<S: AirSuite>() -> PoqCircuit<S> {
     let pow_nonce = witnesses(&mut b, se);
 
     // The role flags: bits, one-hot.
-    let flag_rows = role.map(|r| {
-        let row = b.num_gate_rows();
-        b.assert_bool(r);
-        row
+    let (flag_rows, flag_sum_row) = b.scoped(&format!("{RANGES} / role flags"), |b| {
+        let flag_rows = role.map(|r| {
+            let row = b.num_gate_rows();
+            b.assert_bool(r);
+            row
+        });
+        let flag_sum_row = b.num_gate_rows();
+        b.assert_lin(&[(one, role[0]), (one, role[1]), (one, role[2])], -one);
+        (flag_rows, flag_sum_row)
     });
-    let flag_sum_row = b.num_gate_rows();
-    b.assert_lin(&[(one, role[0]), (one, role[1]), (one, role[2])], -one);
 
     // Q1: the slots' limbs below 2^b (L5, O1), first ≤ pol_sl ≤ last.
-    let slot_range_rows = range_rows(&mut b, &pol_sl, bits);
-    let first_range_rows = range_rows(&mut b, &window_first, bits);
-    let last_range_rows = range_rows(&mut b, &window_last, bits);
-    let first_le = assert_le(&mut b, &window_first, &pol_sl, bits);
-    let last_le = assert_le(&mut b, &pol_sl, &window_last, bits);
+    let q1 = format!("{RANGES} / Q1");
+    let slot_range_rows = b.scoped(&format!("{q1} / pol_sl range"), |b| {
+        range_rows(b, &pol_sl, bits)
+    });
+    let first_range_rows = b.scoped(&format!("{q1} / first slot range"), |b| {
+        range_rows(b, &window_first, bits)
+    });
+    let last_range_rows = b.scoped(&format!("{q1} / last slot range"), |b| {
+        range_rows(b, &window_last, bits)
+    });
+    let first_le = b.scoped(&format!("{q1} / first ≤ pol_sl"), |b| {
+        assert_le(b, &window_first, &pol_sl, bits)
+    });
+    let last_le = b.scoped(&format!("{q1} / pol_sl ≤ last"), |b| {
+        assert_le(b, &pol_sl, &window_last, bits)
+    });
 
     // Q2: index, quota < 2^20, index < quota.
+    let q2 = format!("{RANGES} / Q2");
     let start = b.num_gate_rows();
-    b.range_bits(index, quota_bits);
+    b.scoped(&format!("{q2} / index < 2^20"), |b| {
+        b.range_bits(index, quota_bits);
+    });
     let index_rows = start..b.num_gate_rows();
-    let quota = mux3(&mut b, role, [core_quota, leader_quota, pow_quota]);
+    let quota = b.scoped(&format!("{q2} / quota mux"), |b| {
+        mux3(b, role, [core_quota, leader_quota, pow_quota])
+    });
     let start = b.num_gate_rows();
-    b.range_bits(quota, quota_bits);
+    b.scoped(&format!("{q2} / quota < 2^20"), |b| {
+        b.range_bits(quota, quota_bits);
+    });
     let quota_rows = start..b.num_gate_rows();
     let start = b.num_gate_rows();
-    let diff = b.lin(&[(one, quota), (-one, index)], -one);
-    b.range_bits(diff, quota_bits);
+    b.scoped(&format!("{q2} / index < quota"), |b| {
+        let diff = b.lin(&[(one, quota), (-one, index)], -one);
+        b.range_bits(diff, quota_bits);
+    });
     let diff_rows = start..b.num_gate_rows();
 
     // Q3: registered.
-    let zk_id = b.hash(Dst::Kdf, &core_sk);
-    let core_root_out = b.merkle_root(&zk_id, &core_siblings, &core_bits);
-    let registered = digest_eq_bit_wires(&mut b, &core_root_out.digest, &core_root);
+    let zk_id = b.scoped(&format!("{KEYS} / Q3 / zk_id"), |b| {
+        b.hash(Dst::Kdf, &core_sk)
+    });
+    let core_root_out = b.scoped(&format!("{MERKLE} / Q3 / core path"), |b| {
+        b.merkle_root(&zk_id, &core_siblings, &core_bits)
+    });
+    let registered = b.scoped(&format!("{MERKLE} / Q3 / registered"), |b| {
+        digest_eq_bit_wires(b, &core_root_out.digest, &core_root)
+    });
 
     // Q4: the aged nullifier root (a path follows its leaf: first), the
     // aged branch, the lottery, the unspent part.
-    let imt_leaf = b.hash(Dst::NullifierImtLeafV1, &[&low_nf[..], &next_nf].concat());
-    let nf_root_aged = b.merkle_root(&imt_leaf, &low_leaf_siblings, &low_leaf_bits);
+    let imt_leaf = b.scoped(&format!("{MERKLE} / Q4 / IMT low leaf"), |b| {
+        b.hash(Dst::NullifierImtLeafV1, &[&low_nf[..], &next_nf].concat())
+    });
+    let nf_root_aged = b.scoped(&format!("{MERKLE} / Q4 / low_leaf path"), |b| {
+        b.merkle_root(&imt_leaf, &low_leaf_siblings, &low_leaf_bits)
+    });
     let aged = aged_note(
         &mut b,
         &AgedNoteInputs {
@@ -497,33 +531,66 @@ pub fn poq_circuit_wires<S: AirSuite>() -> PoqCircuit<S> {
             nf_root_aged: &nf_root_aged.digest,
             set_aged_siblings: &set_aged_siblings,
             set_selectors: &set_selectors,
+            section: "Q4 aged branch",
         },
     );
-    let aged_eq = digest_eq_bit_wires(&mut b, &aged.root.digest, &pol_eligible_aged);
+    let aged_eq = b.scoped(
+        &format!("{MERKLE} / Q4 aged branch / aged root check"),
+        |b| digest_eq_bit_wires(b, &aged.root.digest, &pol_eligible_aged),
+    );
     let ticket_input = [&pol_epoch_nonce[..], &pol_sl, &aged.cm.digest, &staking_sk].concat();
-    let ticket = b.hash(Dst::LeadV1, &ticket_input);
+    let ticket = b.scoped(&format!("{LOTTERY} / Q4 / ticket"), |b| {
+        b.hash(Dst::LeadV1, &ticket_input)
+    });
     let lottery_start = b.num_gate_rows();
-    let lottery = pol_lottery(&mut b, &value, &pol_t0, &pol_t1, &ticket.digest);
-    let wins = wins_bit(&mut b, &lottery.ticket.ticket, &lottery.threshold.r);
+    let (lottery, wins) = b.scoped(&format!("{LOTTERY} / Q4"), |b| {
+        let lottery = pol_lottery(b, &value, &pol_t0, &pol_t1, &ticket.digest);
+        let wins = b.scoped("wins", |b| {
+            wins_bit(b, &lottery.ticket.ticket, &lottery.threshold.r)
+        });
+        (lottery, wins)
+    });
     let lottery_rows = lottery_start..b.num_gate_rows();
-    let nf = b.hash(Dst::NoteNfV1, &[&aged.cm.digest[..], &nf_key].concat());
-    let unspent = unspent_bit(&mut b, &low_nf, &nf.digest, &next_nf);
-    let aged_wins = b.mul(aged_eq.bit, wins);
-    let leader = b.mul(aged_wins, unspent.bit);
+    let nf = b.scoped(&format!("{KEYS} / Q4 / nf"), |b| {
+        b.hash(Dst::NoteNfV1, &[&aged.cm.digest[..], &nf_key].concat())
+    });
+    let unspent = b.scoped(&format!("{KEYS} / Q4 / unspent"), |b| {
+        unspent_bit(b, &low_nf, &nf.digest, &next_nf)
+    });
+    let leader = b.scoped(
+        &format!("{RANGES} / Q4 / leader = aged·wins·unspent"),
+        |b| {
+            let aged_wins = b.mul(aged_eq.bit, wins);
+            b.mul(aged_wins, unspent.bit)
+        },
+    );
 
     // Q0 (pow_blend_difficulty) and Q5.
     let pow_start = b.num_gate_rows();
-    let difficulty = from_encoding(&mut b, &pow_blend_difficulty, bits);
-    let below_difficulty = assert_below_vrf_order(&mut b, &difficulty);
-    let pow_ticket = b.hash(Dst::Empty, &[&pow_nonce[..], &pol_epoch_nonce].concat());
-    let pow_int = ticket_int_wires(&mut b, &pow_ticket.digest);
-    let pow_wins = wins_bit(&mut b, &pow_int.ticket, &difficulty);
+    let q5 = format!("{POW} / Q5");
+    let difficulty = b.scoped(&format!("{q5} / difficulty limbs"), |b| {
+        from_encoding(b, &pow_blend_difficulty, bits)
+    });
+    let below_difficulty = b.scoped(&format!("{q5} / difficulty < VRF order"), |b| {
+        assert_below_vrf_order(b, &difficulty)
+    });
+    let pow_ticket = b.scoped(&format!("{q5} / PoW ticket"), |b| {
+        b.hash(Dst::Empty, &[&pow_nonce[..], &pol_epoch_nonce].concat())
+    });
+    let pow_int = b.scoped(&format!("{q5} / ticket integer"), |b| {
+        ticket_int_wires(b, &pow_ticket.digest)
+    });
+    let pow_wins = b.scoped(&format!("{q5} / wins"), |b| {
+        wins_bit(b, &pow_int.ticket, &difficulty)
+    });
     let pow_rows = pow_start..b.num_gate_rows();
 
     // The mux: key and x (the Leader padding the constant 0, O4 (f)).
-    let key: Vec<Wire> = (0..se)
-        .map(|j| mux3(&mut b, role, [core_sk[j], staking_sk[j], pow_nonce[j]]))
-        .collect();
+    let key: Vec<Wire> = b.scoped(&format!("{RANGES} / mux / key"), |b| {
+        (0..se)
+            .map(|j| mux3(b, role, [core_sk[j], staking_sk[j], pow_nonce[j]]))
+            .collect()
+    });
     let zero_wire = b.constant(zero);
     let leader_x: Vec<Wire> = pol_sl
         .iter()
@@ -532,39 +599,51 @@ pub fn poq_circuit_wires<S: AirSuite>() -> PoqCircuit<S> {
         .collect();
     let mut x = Vec::with_capacity(d);
     let mut x_rows = Vec::with_capacity(d);
-    for e in 0..d {
-        let start = b.num_gate_rows();
-        x.push(select(&mut b, role[1], leader_x[e], pol_epoch_nonce[e]));
-        x_rows.push(start..b.num_gate_rows());
-    }
+    b.scoped(&format!("{RANGES} / mux / x"), |b| {
+        for e in 0..d {
+            let start = b.num_gate_rows();
+            x.push(select(b, role[1], leader_x[e], pol_epoch_nonce[e]));
+            x_rows.push(start..b.num_gate_rows());
+        }
+    });
 
     // The role check: r_c·registered + r_l·leader + r_p·pow_wins = 1.
-    let t = b.mul(role[0], registered.bit);
-    let u = b.hint1(&[t, role[1], leader], |v| v[0] + v[1] * v[2]);
-    // r_l·leader + t − u = 0.
-    gate(
-        &mut b,
-        one,
-        [zero, zero, one, -one],
-        zero,
-        [role[1], leader, t, u],
-    );
-    let role_row = b.num_gate_rows();
-    // r_p·pow_wins + u − 1 = 0.
-    gate(
-        &mut b,
-        one,
-        [zero, zero, one, zero],
-        -one,
-        [role[2], pow_wins, u, u],
-    );
+    let role_row = b.scoped(&format!("{RANGES} / role check"), |b| {
+        let t = b.mul(role[0], registered.bit);
+        let u = b.hint1(&[t, role[1], leader], |v| v[0] + v[1] * v[2]);
+        // r_l·leader + t − u = 0.
+        gate(
+            b,
+            one,
+            [zero, zero, one, -one],
+            zero,
+            [role[1], leader, t, u],
+        );
+        let role_row = b.num_gate_rows();
+        // r_p·pow_wins + u − 1 = 0.
+        gate(
+            b,
+            one,
+            [zero, zero, one, zero],
+            -one,
+            [role[2], pow_wins, u, u],
+        );
+        role_row
+    });
 
     // The key nullifier (§8.4).
+    let kn = format!("{KEYS} / key nullifier");
     let sr_input = [&key[..], &[index], &x].concat();
-    let selection_randomness = b.hash(Dst::SelectionRandomnessV1, &sr_input);
-    let key_nullifier_out = b.hash(Dst::KeyNullifierV1, &selection_randomness.digest);
+    let selection_randomness = b.scoped(&format!("{kn} / selection randomness"), |b| {
+        b.hash(Dst::SelectionRandomnessV1, &sr_input)
+    });
+    let key_nullifier_out = b.scoped(&format!("{kn} / key_nullifier"), |b| {
+        b.hash(Dst::KeyNullifierV1, &selection_randomness.digest)
+    });
     let start = b.num_gate_rows();
-    crate::gadgets::assert_digest_eq(&mut b, &key_nullifier_out.digest, &key_nullifier);
+    b.scoped(&format!("{kn} / output check"), |b| {
+        crate::gadgets::assert_digest_eq(b, &key_nullifier_out.digest, &key_nullifier);
+    });
     let key_nullifier_rows: Vec<usize> = (start..b.num_gate_rows()).collect();
     debug_assert_eq!(key_nullifier_rows.len(), d, "one gate per element");
 

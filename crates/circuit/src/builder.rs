@@ -47,6 +47,7 @@ use pq_air::AirSuite;
 
 use crate::Circuit;
 use crate::hash::HashCallRec;
+use crate::labels::Labels;
 use crate::layout;
 
 /// One field element of a circuit; see the module documentation for the ways
@@ -131,6 +132,10 @@ pub(crate) struct Program<F> {
     pub(crate) calls: Vec<HashCallRec>,
     pub(crate) n_public: usize,
     pub(crate) n_witness: usize,
+    /// The component label of every row and call (metadata only: read by
+    /// nothing that builds the AIR, the trace or the digest; `labels`
+    /// module).
+    pub(crate) labels: Labels,
 }
 
 /// A deliberate fault in the compiled wire bus, for the tests of the layout
@@ -173,6 +178,7 @@ impl<S: AirSuite> CircuitBuilder<S> {
                 calls: Vec::new(),
                 n_public: 0,
                 n_witness: 0,
+                labels: Labels::new(),
             },
             constants: BTreeMap::new(),
             #[cfg(any(test, feature = "test-config"))]
@@ -242,6 +248,26 @@ impl<S: AirSuite> CircuitBuilder<S> {
         w
     }
 
+    /// Runs `f` in the component scope `label`: every gate row (range
+    /// checks included) and hash call `f` records carries the label path of
+    /// the open scopes, outermost first. Scopes nest; `" / "` in `label`
+    /// opens nested parts at once (`"Merkle paths / input 2"`). A Merkle
+    /// path labels each level `"level i"` below its scope.
+    ///
+    /// Labels are metadata only: they change no constraint, trace cell,
+    /// preprocessed or periodic column, nor the circuit digest (`labels`
+    /// module); [`Circuit::trace_map`] reads them.
+    ///
+    /// # Panics
+    ///
+    /// On an empty label part.
+    pub fn scoped<R>(&mut self, label: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+        let n = self.program.labels.push(label);
+        let out = f(self);
+        self.program.labels.pop(n);
+        out
+    }
+
     /// The gate rows recorded so far: the row the next gate takes (gadget
     /// callers record the rows of a constraint with it).
     pub fn num_gate_rows(&self) -> usize {
@@ -290,6 +316,7 @@ impl<S: AirSuite> CircuitBuilder<S> {
         wires.iter().for_each(|&w| self.assert_wire(w));
         let bound = |k: usize| g.q[k] != S::F::ZERO || (k < 2 && g.q_m != S::F::ZERO);
         let wires = core::array::from_fn(|k| bound(k).then_some(wires[k]));
+        self.program.labels.row();
         self.program.rows.push(GateRow {
             gate: g,
             wires,
@@ -407,6 +434,7 @@ impl<S: AirSuite> CircuitBuilder<S> {
     /// `w ∈ 0..256`: one row whose byte query reads `w` in slot 0.
     pub fn range_byte(&mut self, w: Wire) {
         self.assert_wire(w);
+        self.program.labels.row();
         self.program.rows.push(GateRow {
             gate: Gate::zero(),
             wires: [Some(w), None, None, None],

@@ -63,6 +63,7 @@ use pq_statements::transfer::{
     check_transfer,
 };
 
+use super::component::{BALANCE, COMMITMENTS, KEYS, MERKLE, NONCES, RANGES};
 use super::encoding::{
     PublicEncodingError, check_transfer_shape, checked_digest, excess_limb_count, msg_elem_count,
     transfer_public_layout_for, transfer_public_values, transfer_witness,
@@ -223,15 +224,18 @@ pub fn assert_active_nullifiers_distinct<S: AirSuite>(
     let mut out = Vec::new();
     for i in 0..active.len() {
         for j in i + 1..active.len() {
-            let both = b.mul(active[i], active[j]);
-            let distinct = assert_distinct_when(b, both, &nullifiers[i], &nullifiers[j]);
-            out.push(C2Wires {
-                pair: (i, j),
-                both,
-                distinct,
-                // The gadget's last gate.
-                row: b.num_gate_rows() - 1,
+            let c2 = b.scoped(&format!("pair ({i}, {j})"), |b| {
+                let both = b.mul(active[i], active[j]);
+                let distinct = assert_distinct_when(b, both, &nullifiers[i], &nullifiers[j]);
+                C2Wires {
+                    pair: (i, j),
+                    both,
+                    distinct,
+                    // The gadget's last gate.
+                    row: b.num_gate_rows() - 1,
+                }
             });
+            out.push(c2);
         }
     }
     out
@@ -302,12 +306,14 @@ fn balance<S: AirSuite>(
         if let Some(c) = carry {
             terms.push((-S::F::from_u64(1 << bits), c));
         }
-        assert_lin(b, &terms, zero);
-        c5.rows.push(b.num_gate_rows() - 1);
-        if let Some(c) = carry {
-            range_signed(b, c, -n_out, n_in - 1);
-            c5.carries.push(c);
-        }
+        b.scoped(&format!("column {col}"), |b| {
+            assert_lin(b, &terms, zero);
+            c5.rows.push(b.num_gate_rows() - 1);
+            if let Some(c) = carry {
+                b.scoped("carry range", |b| range_signed(b, c, -n_out, n_in - 1));
+                c5.carries.push(c);
+            }
+        });
         carry_in = carry;
     }
     c5
@@ -356,10 +362,14 @@ pub fn transfer_circuit_wires_for<S: AirSuite>(shape: TransferShape) -> Transfer
     );
 
     // Flags are bits; excess_value's limbs are below 2^b.
-    for &flag in inputs_active.iter().chain(&outputs_active) {
-        b.assert_bool(flag);
-    }
-    range_limbs(&mut b, &excess, bits);
+    b.scoped(RANGES, |b| {
+        b.scoped("flags", |b| {
+            for &flag in inputs_active.iter().chain(&outputs_active) {
+                b.assert_bool(flag);
+            }
+        });
+        b.scoped("Range / excess_value", |b| range_limbs(b, &excess, bits));
+    });
 
     // Inputs (§6.4), active or not.
     let mut inputs = Vec::with_capacity(max_inputs);
@@ -371,31 +381,49 @@ pub fn transfer_circuit_wires_for<S: AirSuite>(shape: TransferShape) -> Transfer
         let siblings: Vec<Vec<Wire>> = (0..DEPTH).map(|_| witnesses(&mut b, d)).collect();
         let path_bits = witnesses(&mut b, DEPTH);
 
-        range_limbs(&mut b, &value, bits);
-        let c1_rows = value.iter().map(|&v| zero_unless(&mut b, a, v)).collect();
+        let input = format!("input {i}");
+        b.scoped(&format!("{RANGES} / Range / {input} value"), |b| {
+            range_limbs(b, &value, bits);
+        });
+        let c1_rows = b.scoped(&format!("{RANGES} / C1 / {input}"), |b| {
+            value.iter().map(|&v| zero_unless(b, a, v)).collect()
+        });
 
-        let nf_key = b.hash(Dst::NfKdfV1, &spending_sk);
+        let keys = format!("{KEYS} / {input}");
+        let nf_key = b.scoped(&format!("{keys} / nf_key"), |b| {
+            b.hash(Dst::NfKdfV1, &spending_sk)
+        });
         // O4 (g): only elements 0..SE of the nullifier-key digest are read.
         let key = nf_key.digest[..se].to_vec();
-        let pk = b.hash(Dst::Kdf, &key);
+        let pk = b.scoped(&format!("{keys} / pk"), |b| b.hash(Dst::Kdf, &key));
         let cm_input = [&value[..], &nonce, &pk.digest, &stake_pk].concat();
-        let cm = b.hash(Dst::NoteCmV1, &cm_input);
-        let root = b.merkle_root(&cm, &siblings, &path_bits);
-        let nf = b.hash(Dst::NoteNfV1, &[&cm.digest[..], &key].concat());
+        let cm = b.scoped(&format!("{COMMITMENTS} / {input} / cm"), |b| {
+            b.hash(Dst::NoteCmV1, &cm_input)
+        });
+        let root = b.scoped(&format!("{MERKLE} / {input}"), |b| {
+            b.merkle_root(&cm, &siblings, &path_bits)
+        });
+        let nf = b.scoped(&format!("{keys} / nf"), |b| {
+            b.hash(Dst::NoteNfV1, &[&cm.digest[..], &key].concat())
+        });
 
         // N_i = a_i · nf_i.
-        masked(&mut b, a, &nf.digest, &nullifiers[i]);
+        b.scoped(&format!("{keys} / N mask"), |b| {
+            masked(b, a, &nf.digest, &nullifiers[i]);
+        });
 
         // C3: a_i · (root_{i,e} − tx_cm_root_e) = 0 on every element.
         let (zero, one) = (S::F::ZERO, S::F::ONE);
         let mut root_diff = Vec::with_capacity(d);
         let mut c3_rows = Vec::with_capacity(d);
-        for (&r, &t) in root.digest.iter().zip(&tx_cm_root) {
-            let delta = b.sub(r, t);
-            c3_rows.push(b.num_gate_rows());
-            gate(&mut b, one, [zero; 4], zero, [a, delta, delta, delta]);
-            root_diff.push(delta);
-        }
+        b.scoped(&format!("{MERKLE} / {input} / C3 root check"), |b| {
+            for (&r, &t) in root.digest.iter().zip(&tx_cm_root) {
+                let delta = b.sub(r, t);
+                c3_rows.push(b.num_gate_rows());
+                gate(b, one, [zero; 4], zero, [a, delta, delta, delta]);
+                root_diff.push(delta);
+            }
+        });
 
         inputs.push(InputWires {
             spending_sk,
@@ -416,7 +444,9 @@ pub fn transfer_circuit_wires_for<S: AirSuite>(shape: TransferShape) -> Transfer
     }
 
     // C2 on the public (masked) nullifiers.
-    let c2 = assert_active_nullifiers_distinct(&mut b, &inputs_active, &nullifiers);
+    let c2 = b.scoped(&format!("{KEYS} / C2"), |b| {
+        assert_active_nullifiers_distinct(b, &inputs_active, &nullifiers)
+    });
 
     // Output witnesses, then the nonce randomness (witness order of §6.2).
     let out_witness: Vec<[Vec<Wire>; 3]> = (0..max_outputs)
@@ -437,25 +467,35 @@ pub fn transfer_circuit_wires_for<S: AirSuite>(shape: TransferShape) -> Transfer
         .chain(&nonce_randomness)
         .copied()
         .collect();
-    let seed = b.hash(Dst::NonceSeedV1, &seed_input);
+    let seed = b.scoped(&format!("{NONCES} / seed"), |b| {
+        b.hash(Dst::NonceSeedV1, &seed_input)
+    });
 
     let mut outputs = Vec::with_capacity(max_outputs);
     for (j, ([pk, stake_pk, value], &flag)) in
         out_witness.into_iter().zip(&outputs_active).enumerate()
     {
-        range_limbs(&mut b, &value, bits);
-        let c4_rows = value
-            .iter()
-            .map(|&v| zero_unless(&mut b, flag, v))
-            .collect();
+        let output = format!("output {j}");
+        b.scoped(&format!("{RANGES} / Range / {output} value"), |b| {
+            range_limbs(b, &value, bits);
+        });
+        let c4_rows = b.scoped(&format!("{RANGES} / C4 / {output}"), |b| {
+            value.iter().map(|&v| zero_unless(b, flag, v)).collect()
+        });
         // O4 (e): the right input [j, 0, …, 0], constant ports.
         let mut right = vec![b.constant(S::F::ZERO); d];
         right[0] = b.constant(S::F::from_usize(j));
-        let nonce = b.compress(&seed.digest, &right);
+        let nonce = b.scoped(&format!("{NONCES} / {output} nonce"), |b| {
+            b.compress(&seed.digest, &right)
+        });
         let cm_input = [&value[..], &nonce.digest, &pk, &stake_pk].concat();
-        let cm = b.hash(Dst::NoteCmV1, &cm_input);
+        let cm = b.scoped(&format!("{COMMITMENTS} / {output} / cm'"), |b| {
+            b.hash(Dst::NoteCmV1, &cm_input)
+        });
         // C_j = b_j · cm'_j.
-        masked(&mut b, flag, &cm.digest, &commitments[j]);
+        b.scoped(&format!("{COMMITMENTS} / {output} / C mask"), |b| {
+            masked(b, flag, &cm.digest, &commitments[j]);
+        });
         outputs.push(OutputWires {
             pk,
             stake_pk,
@@ -469,7 +509,9 @@ pub fn transfer_circuit_wires_for<S: AirSuite>(shape: TransferShape) -> Transfer
     // C5.
     let ins: Vec<Vec<Wire>> = inputs.iter().map(|x| x.value.clone()).collect();
     let outs: Vec<Vec<Wire>> = outputs.iter().map(|x| x.value.clone()).collect();
-    let c5 = balance(&mut b, &ins, &outs, &excess, bits);
+    let c5 = b.scoped(&format!("{BALANCE} / C5"), |b| {
+        balance(b, &ins, &outs, &excess, bits)
+    });
 
     TransferCircuit {
         circuit: b.build(),
