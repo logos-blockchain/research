@@ -474,3 +474,98 @@ fn sampled_rows_verify_with_a_fresh_key() {
     }
     assert_eq!(proven, 24);
 }
+
+/// The committed CSV (`docs/benchmarks/2026-12-09-prover-a-matrix.csv`).
+fn committed() -> Vec<Record> {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/benchmarks/2026-12-09-prover-a-matrix.csv");
+    table::read(&path).expect("the committed CSV")
+}
+
+/// The committed artifact against the calculator: every row of the CSV, in
+/// every section, sized again by `rows::evaluate` (`tune`, `assess`, D4,
+/// `size`) gives the same status and the same calculator columns (every
+/// bit figure, binding term, `m`, grinding, queries, zero-knowledge term and
+/// expected bytes). Calculator only: nothing is proven.
+#[test]
+fn committed_csv_matches_the_calculator() {
+    let instances = Instances::build();
+    let records = committed();
+    let first_measured = table::COLUMNS
+        .iter()
+        .position(|c| *c == table::FIRST_MEASURED)
+        .unwrap();
+    let calculator = &table::COLUMNS[..first_measured];
+    let mut per_section = std::collections::BTreeMap::<String, usize>::new();
+    for rec in &records {
+        let key = rec.get("key");
+        let spec = Spec::from_key(&key).unwrap_or_else(|| panic!("a row key: {key}"));
+        let row = pq_bench::evaluate(&spec, instances.get(spec.suite_ext, spec.statement));
+        let fresh = table::record(&row, None, None);
+        let unbuildable = rec.get("status") == "unbuildable";
+        if unbuildable {
+            assert_eq!(row.status, Status::Feasible, "{key}");
+        }
+        for c in calculator {
+            if unbuildable && (*c == "status" || *c == "reason") {
+                continue;
+            }
+            assert_eq!(rec.get(c), fresh.get(c), "{key}: column {c}");
+        }
+        // Every measured row verified with a rebuilt key.
+        if !rec.get("bytes_mean").is_empty() {
+            assert_eq!(rec.get("fresh_key_ok"), "true", "{key}");
+        }
+        *per_section.entry(rec.get("section")).or_default() += 1;
+    }
+    assert_eq!(per_section["main"], 240);
+    assert_eq!(per_section["poq"], 9);
+    assert_eq!(per_section["baseline"], 40);
+    assert_eq!(per_section["grinding"], (3 * 2 + 1) * 36);
+    assert_eq!(per_section["fri-shape"], 48 * rows::FRI_TOP);
+    assert_eq!(per_section["model-check"], 10);
+}
+
+/// The FRI shape sweep: one cell per (ZKTransfer or PoL, suite and
+/// extension, regime), each at the blowup of its smallest main row with
+/// every arity × final length × cap evaluated, every shape feasible (D4
+/// included) and ranked by expected bytes.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: 5 760 calls of tune")]
+fn fri_cells_cover_every_shape() {
+    let instances = Instances::build();
+    let main = rows::main_rows(&instances, QUERY_POW, MAX_GRINDING);
+    let cells = rows::fri_cells(&instances, &main);
+    assert_eq!(cells.len(), 2 * 8 * 3);
+    let shapes = rows::LOG_ARITIES.len() * rows::LOG_FINALS.len() * rows::CAPS.len();
+    assert_eq!(shapes, 120);
+    let mut keys = BTreeSet::new();
+    for cell in &cells {
+        let best = rows::smallest_by(&main, |s| {
+            s.statement == cell.base.statement
+                && s.suite_ext == cell.base.suite_ext
+                && s.regime == cell.base.regime
+        })
+        .unwrap();
+        assert_eq!(cell.base, best.spec);
+        assert_eq!(cell.evaluated, shapes);
+        assert_eq!(cell.ranked.len(), shapes, "{:?}", cell.base);
+        let distinct: BTreeSet<(usize, usize, usize)> = cell
+            .ranked
+            .iter()
+            .map(|r| (r.spec.log_arity, r.spec.log_final, r.spec.cap))
+            .collect();
+        assert_eq!(distinct.len(), shapes);
+        for pair in cell.ranked.windows(2) {
+            assert!(pair[0].model_bytes() <= pair[1].model_bytes());
+        }
+        for row in &cell.ranked {
+            assert_eq!(row.status, Status::Feasible);
+            assert_eq!(row.spec.log_blowup, cell.base.log_blowup);
+            assert_eq!(row.spec.section, Section::FriShape);
+            check_row(row);
+            keys.insert(row.spec);
+        }
+    }
+    assert_eq!(keys.len(), 48 * 120);
+}
