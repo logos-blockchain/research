@@ -23,9 +23,18 @@
 //! - the IV hit of spec §1.5: a permutation output hitting one of at most
 //!   `16p + 1 ≤ 17p` starting capacities, `≤ 17/p^{D−1}` per query.
 //!
-//! The reported term is their minimum, capped at the permutations' design
+//! Each term is a bound `T^e·2^{−e·b}` on the attacker's success after `T`
+//! permutation calls ([`GenericTerm`]): exponent 2 for the birthday events
+//! (digest, sponge and duplex capacity, the meet-in-the-middle compression),
+//! exponent 1 for the per-query events (the fixed compression lanes, the IV
+//! hit). The soundness level composes them additively with the algebraic
+//! terms ([`crate::composition`]).
+//!
+//! [`HashTerm::bits`] is their minimum, capped at the permutations' design
 //! level of 128 bits (spec §1.1, §1.2: the KoalaBear generic 139.95 is
-//! reported as 128).
+//! reported as 128). That level is a claim about each permutation, carried as
+//! [`HashConfig::design_note`]: for kb-rpo it rests on the generic
+//! Rescue-Prime round formula alone.
 
 use pq_primitives::Suite;
 use pq_prover::{ProofChallenger, ProofLeafHasher};
@@ -53,6 +62,22 @@ pub struct HashConfig {
     /// Input lanes of the 2-to-1 compression fixed to constants (beyond the
     /// two digests).
     pub compression_fixed_lanes: usize,
+    /// What the permutation's 128-bit design level rests on (spec §1.1).
+    pub design_note: &'static str,
+}
+
+/// One generic term of the hash: an attacker making `T` permutation calls
+/// succeeds with probability at most `T^exponent·2^{−exponent·bits}`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GenericTerm {
+    /// `digest-collision`, `sponge-capacity`, `duplex-capacity`,
+    /// `compression-fixed-lanes`, `compression-meet-in-the-middle` or
+    /// `iv-hit`.
+    pub label: &'static str,
+    /// `b`: the work at which the bound reaches 1, in bits.
+    pub bits: f64,
+    /// `e`: 2 for a birthday (collision) event, 1 for a per-query event.
+    pub exponent: u32,
 }
 
 /// The hash term of a configuration ([`HashConfig::hash_term`]).
@@ -68,6 +93,10 @@ pub struct HashTerm {
     pub digest_bits: f64,
     /// The smaller capacity in bits, `c·log2 p` (the quantum estimate's `c`).
     pub capacity_bits: f64,
+    /// Every generic term, with its exponent (the composition's input).
+    pub terms: [GenericTerm; 5],
+    /// What the 128-bit design level rests on ([`HashConfig::design_note`]).
+    pub design_note: &'static str,
 }
 
 impl HashConfig {
@@ -112,6 +141,7 @@ impl HashConfig {
             sponge_capacity: ProofLeafHasher::<S, W, D>::CAPACITY,
             duplex_capacity: ProofChallenger::<S, W, D>::CAPACITY,
             compression_fixed_lanes: W.saturating_sub(2 * D),
+            design_note: design_note(S::NAME),
         }
     }
 
@@ -126,6 +156,7 @@ impl HashConfig {
             sponge_capacity: 8,
             duplex_capacity: 8,
             compression_fixed_lanes: 0,
+            design_note: "Plonky3's KoalaBear example (Poseidon2, width 16); never benchmarked",
         }
     }
 
@@ -150,32 +181,55 @@ impl HashConfig {
         let lp = self.field.log2_order();
         let birthday = |elems: usize| (elems as f64 * lp + 1.0) / 2.0;
         let digest = birthday(self.digest);
+        let term = |label, bits, exponent| GenericTerm {
+            label,
+            bits,
+            exponent,
+        };
         let compression = if self.compression_fixed_lanes > 0 {
-            (
+            term(
                 "compression-fixed-lanes",
                 self.compression_fixed_lanes as f64 * lp,
+                1,
             )
         } else {
-            ("compression-meet-in-the-middle", digest)
+            term("compression-meet-in-the-middle", digest, 2)
         };
         let terms = [
-            ("digest-collision", digest),
-            ("sponge-capacity", birthday(self.sponge_capacity)),
-            ("duplex-capacity", birthday(self.duplex_capacity)),
+            term("digest-collision", digest, 2),
+            term("sponge-capacity", birthday(self.sponge_capacity), 2),
+            term("duplex-capacity", birthday(self.duplex_capacity), 2),
             compression,
-            ("iv-hit", (self.digest - 1) as f64 * lp - 17f64.log2()),
+            term("iv-hit", (self.digest - 1) as f64 * lp - 17f64.log2(), 1),
         ];
-        let (binding, generic_bits) = terms
+        let binding = terms
             .into_iter()
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .min_by(|a, b| a.bits.total_cmp(&b.bits))
             .expect("five terms");
         Ok(HashTerm {
-            generic_bits,
-            bits: generic_bits.min(PERMUTATION_DESIGN_BITS),
-            binding,
+            generic_bits: binding.bits,
+            bits: binding.bits.min(PERMUTATION_DESIGN_BITS),
+            binding: binding.label,
             digest_bits: self.digest as f64 * lp,
             capacity_bits: self.sponge_capacity.min(self.duplex_capacity) as f64 * lp,
+            terms,
+            design_note: self.design_note,
         })
+    }
+}
+
+/// What suite `name`'s permutation's 128-bit design level rests on (spec
+/// §1.1; S-5 of the proof-system review of 2026-12-10 for kb-rpo).
+fn design_note(name: &str) -> &'static str {
+    match name {
+        "gl-p2" => "gl-p2: 128 by the Poseidon2 round numbers, with margin (spec §1.1)",
+        "kb-p2" => "kb-p2: 128 by the Poseidon2 round numbers, with margin (spec §1.1)",
+        "gl-rpo" => "gl-rpo: 128 by the published RPO instance, eprint 2022/1577 (spec §1.1)",
+        "kb-rpo" => {
+            "kb-rpo: 128 by the generic Rescue-Prime round formula, no third-party analysis \
+             (spec §1.1)"
+        }
+        other => panic!("no design note for suite {other}"),
     }
 }
 

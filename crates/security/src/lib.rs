@@ -5,27 +5,37 @@
 //! Every figure comes from the configuration and the instance shape: no bit
 //! count is entered by hand.
 //!
-//! - **Soundness** ([`assess`]): three regimes ([`Regime`]), each the minimum
-//!   over labelled round-by-round terms `−log2 ε_r + g_r` (security review §4,
-//!   S6): constraint combination (ALI, no grinding site), DEEP (`ood`), the
+//! - **Soundness** ([`assess`]): three regimes ([`Regime`]). The algebraic
+//!   level of a regime is the minimum over labelled round-by-round terms
+//!   `−log2 ε_r + credit(g_r)` (security review §4, S6; 2024/1553 Thm 1–2):
+//!   constraint combination (ALI, no grinding site), DEEP (`ood`), the
 //!   opening batch (`batch`), each FRI fold round (`commit`), the queries
-//!   (`query`), LogUp (`lookup`), and the hash term. The term formulas are
-//!   Plonky3's own (`p3-security` at the pinned revision); this crate adds
-//!   what it lacks (security review §6C):
+//!   (`query`), LogUp (`lookup`). The reported level composes it with the
+//!   hash term additively, as the Fiat–Shamir bound does
+//!   ([`composition`], proof-system review 2026-12-10, S-3). The term
+//!   formulas are Plonky3's own (`p3-security` at the pinned revision) apart
+//!   from what this crate adds or replaces (security review §6C; proof-system
+//!   review 2026-12-10):
 //!   - `log2 |F|` is floored ([`Extension::modulus_bits`]: GL² is 127);
 //!   - the hash term is derived from the proof-hash configuration
-//!     ([`HashConfig`]), never taken as an input;
+//!     ([`HashConfig`]), never taken as an input, and composed additively;
+//!   - a `g`-bit grind is credited `log2 p − log2(⌊(p − 1)/2^g⌋ + 1)` bits
+//!     ([`pow::credit_bits`], F3), and `g` is capped where an honest witness
+//!     always exists ([`pow::max_pow_bits`], F1);
 //!   - the multi-height penalty `log2(a/(a−1))` on the fold term when the FRI
 //!     inputs have several heights (security review S9);
 //!   - batching with the powers of one challenge, as Plonky3 batches both the
 //!     constraints and the openings (S10): the formulas charge `C` and `N − 1`;
 //!   - the ZK-randomized shape: the committed height `2h`, the doubled
 //!     quotient chunks and the random codewords in the batch (S11);
-//!   - the LogUp term charged `×L` in the proven Johnson regime, like ALI and
-//!     DEEP;
+//!   - in the proven Johnson regime, DEEP charged `L²` (2024/1553 Thm 2,
+//!     S-2), LogUp charged `L` like ALI, and on Goldilocks the batch and fold
+//!     terms at the BCIKS20 Johnson curve bound ([`JbBound`], S-1);
+//!   - the LogUp count tight: the row-0 tuples once, the per-row tuples on
+//!     the `h` rows before the ZK doubling (A2);
 //!   - the quantum estimate ([`quantum`]) and the zero-knowledge terms ([`zk`]).
 //! - **Tuning** ([`tune`]): the fewest queries, then the least grinding work,
-//!   that reach 128 bits in a regime, confirmed by [`assess`], or
+//!   that compose to 128 bits in a regime, confirmed by [`assess`], or
 //!   [`Tuned::Infeasible`].
 //! - **Size** ([`size::size`]): the expected bytes of a serialized proof.
 //!
@@ -34,21 +44,23 @@
 //! field or extension, a hash configuration without a derivable hash term or
 //! an unbuildable FRI shape is an [`Error`].
 
+pub mod composition;
 pub mod hash;
 mod instance;
+pub mod pow;
 pub mod quantum;
 pub mod regimes;
 pub mod size;
 pub mod zk;
 
-pub use hash::{HashConfig, HashTerm};
+pub use hash::{GenericTerm, HashConfig, HashTerm};
 pub use instance::{Columns, Instance, LogUp};
 pub use p3_security::logup::LOGUP_LABEL;
 pub use p3_security::report::{
     ALI_LABEL, BATCH_LABEL, COLLISION_LABEL, DEEP_LABEL, LDT_COMMIT_LABEL, LDT_QUERY_LABEL,
 };
 pub use quantum::QUANTUM_LABEL;
-pub use regimes::{Report, Term, TuneTarget, Tuned, assess, tune};
+pub use regimes::{Report, Term, TuneTarget, Tuned, assess, assess_jb_at_m, tune};
 pub use zk::{ZkShape, ZkTerms};
 
 use p3_security::fri::FriRegime;
@@ -136,14 +148,10 @@ impl BaseField {
         }
     }
 
-    /// The largest proof-of-work difficulty the challenger supports: one base
-    /// element as the witness and `2^g < p` (63 on Goldilocks, 30 on
-    /// KoalaBear).
+    /// The largest proof-of-work difficulty an honest prover always meets
+    /// ([`pow::max_pow_bits`]): 57 on Goldilocks, 24 on KoalaBear.
     pub const fn max_pow_bits(self) -> usize {
-        match self {
-            Self::Goldilocks => 63,
-            Self::KoalaBear => 30,
-        }
+        pow::max_pow_bits(self)
     }
 }
 
@@ -394,29 +402,75 @@ impl FriShape {
 /// The regimes of a report (security review §4.3, ruling D5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Regime {
-    /// Proven, unique decoding (BCIKS20 only, peer-reviewed).
+    /// Proven, unique decoding (BCIKS20's unique-decoding proximity gaps).
     ProvenUdr,
-    /// Proven, Johnson bound at multiplicity `m` (DKT26, BCHKS25: preprints).
+    /// Proven, Johnson bound at multiplicity `m`, on the field's
+    /// [`JbBound`].
     ProvenJb,
     /// The random-words heuristic (DG25 §1.5): a heuristic, not a proof.
     Conjectured,
 }
 
+const UDR_LABEL: &str = "proven-UDR (BCIKS20 unique-decoding proximity gaps, peer-reviewed; \
+                         RBR composition per 2024/1553 / ethSTARK; hash term additive)";
+const JB_GOLDILOCKS_LABEL: &str =
+    "proven-JB (BCIKS20 Johnson curve bound, peer-reviewed; DEEP charged L²)";
+const JB_KOALABEAR_LABEL: &str = "proven-JB (DKT26 line count, ePrint 2026/2056 preprint, \
+     extended to powers-batching curves by a derivation in p3-security, unreviewed; DEEP \
+     charged L²)";
+const CONJECTURED_LABEL: &str =
+    "conjectured (random-words heuristic, DG25 §1.5; no known attack, not a proof)";
+
 impl Regime {
     /// The three regimes, in report order.
     pub const ALL: [Self; 3] = [Self::ProvenUdr, Self::ProvenJb, Self::Conjectured];
 
-    /// The label printed with a figure.
+    /// The label printed with a figure of this regime on `field`: proven-JB
+    /// names the field's [`JbBound`] (proof-system review 2026-12-10, S-1,
+    /// S-4).
+    pub const fn label_for(self, field: BaseField) -> &'static str {
+        match (self, JbBound::for_field(field)) {
+            (Self::ProvenUdr, _) => UDR_LABEL,
+            (Self::ProvenJb, JbBound::Bciks20Curves) => JB_GOLDILOCKS_LABEL,
+            (Self::ProvenJb, JbBound::Dkt26CurveExtension) => JB_KOALABEAR_LABEL,
+            (Self::Conjectured, _) => CONJECTURED_LABEL,
+        }
+    }
+
+    /// The label of a proven-UDR or conjectured figure, the same on every
+    /// field. Proven-JB's depends on the field: print
+    /// [`Self::label_for`] (or [`Report::label`]).
     pub const fn label(self) -> &'static str {
         match self {
-            Self::ProvenUdr => "proven-UDR (BCIKS20 unique decoding)",
-            Self::ProvenJb => {
-                "proven-JB (DKT26 Thm 5.12, ePrint 2026/2056, preprint revised 2026-11-03; \
-                 BCHKS25, ePrint 2025/2055, preprint)"
-            }
-            Self::Conjectured => {
-                "conjectured (random-words heuristic, DG25 §1.5; no known attack, not a proof)"
-            }
+            Self::ProvenUdr => UDR_LABEL,
+            Self::ProvenJb => "proven-JB (Johnson bound; the basis depends on the field)",
+            Self::Conjectured => CONJECTURED_LABEL,
+        }
+    }
+}
+
+/// The proximity bound the proven-JB regime charges the opening batch and
+/// each fold round with (proof-system review 2026-12-10, S-1, R-1, R-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum JbBound {
+    /// BCIKS20's Johnson-regime correlated agreement for curves
+    /// (2020/654 Thm 5.1 / 8.3; 2024/1553 Thm 2's `ε₃`): peer-reviewed.
+    Bciks20Curves,
+    /// DKT26's Johnson line count (ePrint 2026/2056, preprint), extended to
+    /// the powers-batching curves by a derivation in `p3-security`'s source
+    /// (unreviewed).
+    Dkt26CurveExtension,
+}
+
+impl JbBound {
+    /// The bound proven-JB uses on `field`: BCIKS20 on Goldilocks, where it
+    /// reaches 128 bits by grinding at no proof bytes; DKT26's extension on
+    /// KoalaBear, where BCIKS20 is out of reach within the grinding cap (its
+    /// figure is reported next to it, [`Report::bciks20_bits`]).
+    pub const fn for_field(field: BaseField) -> Self {
+        match field {
+            BaseField::Goldilocks => Self::Bciks20Curves,
+            BaseField::KoalaBear => Self::Dkt26CurveExtension,
         }
     }
 }

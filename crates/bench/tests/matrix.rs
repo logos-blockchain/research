@@ -123,14 +123,17 @@ fn main_row_set_is_the_matrix() {
         check_row(row);
     }
     // The extension decides feasibility, not the suite's columns alone:
-    // conjectured at ρ = 1/8 is 38 queries everywhere (security review §4.3).
+    // conjectured at ρ = 1/8 is 38 queries everywhere (security review §4.3)
+    // but on GL³, 39 under calculator v2's composed target (the hash term
+    // added, proof-system review 2026-12-10, S-3).
     for se in SuiteExt::ALL {
         let row = main
             .iter()
             .find(|r| r.spec == main_spec(Statement::Pol, se, Regime::Conjectured, 3))
             .unwrap();
         assert_eq!(row.status, Status::Feasible, "{se:?}");
-        assert_eq!(row.fri.unwrap().num_queries, 38, "{se:?}");
+        let queries = if se.ext() == Extension::GL3 { 39 } else { 38 };
+        assert_eq!(row.fri.unwrap().num_queries, queries, "{se:?}");
     }
 }
 
@@ -202,16 +205,25 @@ fn poq_baseline_and_grinding_row_sets() {
     let grinding = rows::grinding_rows(&instances, &main);
     // The smallest ZKTransfer and PoL per regime, then the smallest KB⁵
     // proven-JB PoL (the cap on the other sites matters only there).
-    assert_eq!(grinding.len(), (3 * 2 + 1) * 36);
+    // (Under calculator v2 the KB⁵ row can be the smallest proven-JB PoL
+    // itself: its sweep is then not repeated.)
     let kb5 = rows::smallest_by(&main, |s| {
         s.statement == Statement::Pol
             && s.suite_ext.ext() == Extension::KB5
             && s.regime == Some(Regime::ProvenJb)
     })
     .expect("a KB⁵ proven-JB row");
+    let kb5_is_smallest = rows::smallest(&main, Statement::Pol, Regime::ProvenJb)
+        .is_some_and(|best| best.spec == kb5.spec);
+    assert_eq!(grinding.len(), (3 * 2 + usize::from(!kb5_is_smallest)) * 36);
     let kb5_sweep: Vec<&Row> = grinding
         .iter()
-        .filter(|r| r.spec.suite_ext == kb5.spec.suite_ext && r.spec.regime == kb5.spec.regime)
+        .filter(|r| {
+            r.spec.statement == Statement::Pol
+                && r.spec.suite_ext == kb5.spec.suite_ext
+                && r.spec.regime == kb5.spec.regime
+                && r.spec.log_blowup == kb5.spec.log_blowup
+        })
         .collect();
     assert_eq!(kb5_sweep.len(), 36);
     assert!(
@@ -239,12 +251,9 @@ fn poq_baseline_and_grinding_row_sets() {
                     r.spec.regime == Some(regime)
                         && r.spec.statement == st
                         && r.spec.suite_ext == best.spec.suite_ext
+                        && r.spec.log_blowup == best.spec.log_blowup
                 })
-                .inspect(|r| {
-                    assert_eq!(r.spec.section, Section::Grinding);
-                    assert_eq!(r.spec.suite_ext, best.spec.suite_ext);
-                    assert_eq!(r.spec.log_blowup, best.spec.log_blowup);
-                })
+                .inspect(|r| assert_eq!(r.spec.section, Section::Grinding))
                 .map(|r| (r.spec.query_pow, r.spec.max_grinding))
                 .collect();
             assert_eq!(sweep.len(), 36);
@@ -313,6 +322,57 @@ fn fresh_hash(se: SuiteExt) -> HashConfig {
     }
 }
 
+/// The tight LogUp count (proof-system review 2026-12-10, A2, V1): the
+/// row-0 tuples' constant denominators count once, the per-row tuples on the
+/// `h` rows before the ZK doubling. kb-p2 KB⁵ ZKTransfer of AIR version 1 in
+/// proven-UDR: 130.77 bits with every tuple on all `2h` rows, 136.00 tight.
+/// The AIR-v1 kb-rpo ZKTransfer reproduces the review's zero-denominator
+/// figure (Z1: `2^-133.67`).
+#[test]
+fn logup_tight_count() {
+    let v1 = Instances::air_v1();
+    let se = SuiteExt::KbP2Kb5;
+    let inst = v1.get(se, Statement::ZkTransfer);
+    let lookups = inst.lookups.expect("lookups");
+    assert_eq!(
+        (lookups.interactions, lookups.row0_interactions),
+        (150, 142)
+    );
+    let ext = se.ext();
+    let fri = FriShape {
+        log_blowup: 3,
+        num_queries: 50,
+        log_folding_factor: 1,
+        log_final_poly_len: 0,
+        cap_height: 0,
+        grinding: pq_security::Grinding {
+            query: 16,
+            ..pq_security::Grinding::NONE
+        },
+    };
+    let reports = assess(inst, &fri, ext, &se.hash(), &rows::zk_shape(se)).expect("assess");
+    let logup = reports[0]
+        .terms
+        .iter()
+        .find(|t| t.label == pq_security::LOGUP_LABEL)
+        .expect("a LogUp term")
+        .bits;
+    let width = (lookups.max_message_width as f64 + 2.0).log2();
+    let loose = ext.modulus_bits() as f64
+        - (lookups.interactions as f64 * (inst.log_trace as f64).exp2()).log2()
+        - width;
+    assert!((loose - 130.77).abs() < 0.005, "{loose}");
+    assert!((logup - 136.00).abs() < 0.05, "{logup}");
+    let kb_rpo = v1.get(SuiteExt::KbRpoKb5, Statement::ZkTransfer);
+    let z = pq_security::zk::terms(kb_rpo, &fri, ext, &rows::zk_shape(SuiteExt::KbRpoKb5))
+        .expect("zk terms");
+    assert!(
+        (z.logup_zero_denominator - 133.67).abs() < 0.05,
+        "{}",
+        z.logup_zero_denominator
+    );
+}
+
 /// `{:.2}`, as the CSV writes a figure.
 fn f2(x: f64) -> String {
     format!("{x:.2}")
@@ -357,7 +417,10 @@ fn every_figure_comes_from_pq_security() {
         let reports = assess(&instance, &fri, ext, &hash, &zk).expect("assess");
         let model = size(&instance, &fri, ext, &hash, &zk).expect("size");
         for (i, name) in ["udr", "jb", "conj"].iter().enumerate() {
-            assert_eq!(rec.get(&format!("{name}_bits")), f2(reports[i].bits));
+            assert_eq!(
+                rec.get(&format!("{name}_bits")),
+                f2(reports[i].composed_bits)
+            );
             assert_eq!(rec.get(&format!("{name}_binding")), reports[i].binding_term);
             assert_eq!(
                 rec.get(&format!("{name}_quantum")),

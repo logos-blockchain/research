@@ -186,6 +186,13 @@ impl<S: AirSuite> Circuit<S> {
         self.air.constraint_shape(usize::from(zk))
     }
 
+    /// The row-0 tuples of the wire bus, each a public value or a constant
+    /// (the count that opens their section of [`Self::digest_input`]): LogUp
+    /// interactions whose denominator is the same on every row.
+    pub fn row0_tuples(&self) -> usize {
+        self.air.row0_tuples()
+    }
+
     /// Plonky3's LogUp multiplicity weight: the sum of the declared per-row
     /// count bounds (`build()` asserts `weight · 2h < p`, the zero-knowledge
     /// height `2h`: handover 4).

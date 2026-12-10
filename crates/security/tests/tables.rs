@@ -17,7 +17,8 @@ use pq_prover::retry::MAX_ATTEMPTS;
 use pq_prover::{ZkParams, salt_elems};
 use pq_security::{
     ALI_LABEL, BaseField, Columns, Error, Extension, FriShape, Grinding, HashConfig, Instance,
-    QUANTUM_LABEL, Regime, Report, TuneTarget, Tuned, ZkShape, assess, quantum, tune, zk,
+    QUANTUM_LABEL, Regime, Report, TuneTarget, Tuned, ZkShape, assess, composition, pow, quantum,
+    tune, zk,
 };
 
 const EXTENSIONS: [Extension; 4] = [
@@ -113,50 +114,90 @@ fn tuned(instance: &Instance, t: TuneTarget, ext: Extension) -> (FriShape, Repor
 // Review §4.3: queries per blowup.
 
 /// ρ = 1/8, query PoW 16 at trace 2^16: conjectured 38, proven-UDR 135,
-/// proven-JB 75 (GL³ / GL⁵ / KB⁸) and 80 (KB⁵, with batch 16 and commit 7).
+/// proven-JB 75 (KB⁸) and 80 (KB⁵, with batch 16 and commit 7).
 ///
-/// The review prints 76 for GL³ / GL⁵ / KB⁸: its driver kept the smallest `m`
-/// reaching the g = 0 minimum (m = 62) and reused it at g = 16. The true
-/// minimum over every admissible `m` is one query lower (Plonky3's composite:
-/// 128.45 bits at 75 queries, m = 1000); 76 passes as well.
+/// The review prints 76 for KB⁸: its driver kept the smallest `m` reaching
+/// the g = 0 minimum (m = 62) and reused it at g = 16. The true minimum over
+/// every admissible `m` is one query lower (Plonky3's composite: 128.45 bits
+/// at 75 queries, m = 1000); 76 passes as well.
+///
+/// Calculator v2 (proof-system review 2026-12-10, V1) moves four counts:
+/// - Goldilocks composes the hash term additively (S-3) and so tunes to
+///   about 129 algebraic bits: conjectured GL³ 38 → 39 (GL⁵ keeps 38),
+///   proven-UDR 135 → 137 on GL³ and GL⁵;
+/// - proven-JB GL⁵ 75 → 76, the same composed target;
+/// - proven-JB GL³ is charged the BCIKS20 Johnson curve bound (S-1): 78
+///   queries at m = 14, with 15 bits of batch and 6 of commit grinding;
+/// - proven-JB KB⁵ keeps 80 queries but takes 2 bits of out-of-domain
+///   grinding, DEEP charged `L²` (S-2).
 #[test]
 fn queries_at_rho_one_eighth() {
     let inst = reference(16);
-    for ext in EXTENSIONS {
+    for (ext, conjectured, udr) in [
+        (Extension::GL3, 39, 137),
+        (Extension::GL5, 38, 137),
+        (Extension::KB5, 38, 135),
+        (Extension::KB8, 38, 135),
+    ] {
         let (f, r) = tuned(&inst, target(Regime::Conjectured, 3, 16, 16), ext);
-        assert_eq!(f.num_queries, 38, "{ext:?} conjectured");
+        assert_eq!(f.num_queries, conjectured, "{ext:?} conjectured");
         assert!(r.passes_128);
         let (f, r) = tuned(&inst, target(Regime::ProvenUdr, 3, 16, 16), ext);
-        assert_eq!(f.num_queries, 135, "{ext:?} UDR");
+        assert_eq!(f.num_queries, udr, "{ext:?} UDR");
         assert!(r.passes_128);
     }
-    for ext in [Extension::GL3, Extension::GL5, Extension::KB8] {
+    for (ext, queries) in [(Extension::GL5, 76), (Extension::KB8, 75)] {
         let (f, r) = tuned(&inst, target(Regime::ProvenJb, 3, 16, 16), ext);
-        assert_eq!(f.num_queries, 75, "{ext:?} JB");
+        assert_eq!(f.num_queries, queries, "{ext:?} JB");
         assert_eq!(f.grinding, query_only(16), "{ext:?}: no other grinding");
         assert!(r.passes_128 && r.m.is_some());
-        // The review's 76 passes too, and 74 does not.
-        for (q, passes) in [(76, true), (74, false)] {
-            let rs = assess(
-                &inst,
-                &fri(3, q, query_only(16)),
-                ext,
-                &design_hash(ext),
-                &zk_shape(ext),
-            )
-            .expect("assess");
-            assert_eq!(
-                report(&rs, Regime::ProvenJb).passes_128,
-                passes,
-                "{ext:?} JB at {q}"
-            );
-        }
+        // One query fewer fails.
+        let rs = assess(
+            &inst,
+            &fri(3, queries - 1, query_only(16)),
+            ext,
+            &design_hash(ext),
+            &zk_shape(ext),
+        )
+        .expect("assess");
+        assert!(!report(&rs, Regime::ProvenJb).passes_128, "{ext:?}");
     }
+    // The review's 76 passes on KB⁸ too, and 74 does not.
+    for (q, passes) in [(76, true), (74, false)] {
+        let ext = Extension::KB8;
+        let rs = assess(
+            &inst,
+            &fri(3, q, query_only(16)),
+            ext,
+            &design_hash(ext),
+            &zk_shape(ext),
+        )
+        .expect("assess");
+        assert_eq!(
+            report(&rs, Regime::ProvenJb).passes_128,
+            passes,
+            "KB⁸ JB at {q}"
+        );
+    }
+    let (f, r) = tuned(&inst, target(Regime::ProvenJb, 3, 16, 16), Extension::GL3);
+    assert_eq!((f.num_queries, r.m), (78, Some(14)));
+    assert_eq!(r.jb_bound, Some(pq_security::JbBound::Bciks20Curves));
+    assert_eq!(
+        f.grinding,
+        Grinding {
+            batch: 15,
+            commit_per_round: 6,
+            query: 16,
+            ..Grinding::NONE
+        }
+    );
+    assert!(r.passes_128);
     let (f, r) = tuned(&inst, target(Regime::ProvenJb, 3, 16, 16), Extension::KB5);
     assert_eq!(f.num_queries, 80);
     assert_eq!(
         f.grinding,
         Grinding {
+            ood: 2,
             batch: 16,
             commit_per_round: 7,
             query: 16,
@@ -166,19 +207,33 @@ fn queries_at_rho_one_eighth() {
     assert!(r.passes_128);
 }
 
-/// The rest of the §4.3 table, to ±1 query.
+/// The rest of the §4.3 table, to ±1 query, where calculator v2 leaves it.
+///
+/// It moves two Goldilocks blocks (proof-system review 2026-12-10, V1),
+/// pinned exactly here:
+/// - proven-UDR on GL³ and GL⁵, 1 to 3 queries more: the hash term composes
+///   additively (S-3), so the queries reach about 129 algebraic bits;
+/// - proven-JB on GL³, the BCIKS20 Johnson curve bound (S-1), with batch
+///   and commit grinding within the 16-bit cap.
 #[test]
 fn queries_table_within_one() {
     let inst = reference(16);
     // (regime, query PoW, [ρ = 1/2, 1/4, 1/8, 1/16, 1/32]).
-    let common: [(Regime, usize, [usize; 5]); 7] = [
-        (Regime::Conjectured, 0, [131, 66, 44, 33, 26]),
-        (Regime::Conjectured, 16, [115, 57, 38, 29, 23]),
-        (Regime::Conjectured, 20, [111, 55, 37, 28, 22]),
-        (Regime::Conjectured, 24, [107, 53, 36, 27, 22]),
-        (Regime::ProvenUdr, 0, [309, 189, 155, 141, 134]),
-        (Regime::ProvenUdr, 16, [270, 166, 135, 123, 118]),
-        (Regime::ProvenUdr, 20, [261, 160, 131, 119, 114]),
+    let conjectured: [(usize, [usize; 5]); 4] = [
+        (0, [131, 66, 44, 33, 26]),
+        (16, [115, 57, 38, 29, 23]),
+        (20, [111, 55, 37, 28, 22]),
+        (24, [107, 53, 36, 27, 22]),
+    ];
+    let udr: [(usize, [usize; 5]); 3] = [
+        (0, [309, 189, 155, 141, 134]),
+        (16, [270, 166, 135, 123, 118]),
+        (20, [261, 160, 131, 119, 114]),
+    ];
+    let udr_goldilocks: [(usize, [usize; 5]); 3] = [
+        (0, [311, 191, 156, 142, 135]),
+        (16, [273, 167, 137, 124, 119]),
+        (20, [263, 161, 132, 120, 115]),
     ];
     let jb: [(usize, [usize; 5]); 3] = [
         (0, [258, 129, 86, 65, 52]),
@@ -190,11 +245,16 @@ fn queries_table_within_one() {
         (16, [240, 118, 80, 61, 50]),
         (20, [231, 114, 77, 58, 48]),
     ];
-    let check = |regime, g, row: [usize; 5], ext| {
+    let jb_gl3: [(usize, [usize; 5]); 3] = [
+        (0, [271, 134, 89, 67, 54]),
+        (16, [237, 117, 78, 59, 48]),
+        (20, [229, 113, 76, 57, 46]),
+    ];
+    let check = |regime, g, row: [usize; 5], ext, slack: usize| {
         for (i, expected) in row.into_iter().enumerate() {
             let (f, _) = tuned(&inst, target(regime, i + 1, g, 16), ext);
             assert!(
-                f.num_queries.abs_diff(expected) <= 1,
+                f.num_queries.abs_diff(expected) <= slack,
                 "{ext:?} {regime:?} g={g} ρ=1/{}: {} vs {expected}",
                 1 << (i + 1),
                 f.num_queries
@@ -202,17 +262,30 @@ fn queries_table_within_one() {
         }
     };
     for ext in EXTENSIONS {
-        for (regime, g, row) in common {
-            check(regime, g, row, ext);
+        for (g, row) in conjectured {
+            check(Regime::Conjectured, g, row, ext, 1);
         }
     }
-    for ext in [Extension::GL3, Extension::GL5, Extension::KB8] {
+    for ext in [Extension::KB5, Extension::KB8] {
+        for (g, row) in udr {
+            check(Regime::ProvenUdr, g, row, ext, 1);
+        }
+    }
+    for ext in [Extension::GL3, Extension::GL5] {
+        for (g, row) in udr_goldilocks {
+            check(Regime::ProvenUdr, g, row, ext, 0);
+        }
+    }
+    for ext in [Extension::GL5, Extension::KB8] {
         for (g, row) in jb {
-            check(Regime::ProvenJb, g, row, ext);
+            check(Regime::ProvenJb, g, row, ext, 1);
         }
     }
     for (g, row) in jb_kb5 {
-        check(Regime::ProvenJb, g, row, Extension::KB5);
+        check(Regime::ProvenJb, g, row, Extension::KB5, 1);
+    }
+    for (g, row) in jb_gl3 {
+        check(Regime::ProvenJb, g, row, Extension::GL3, 0);
     }
 }
 
@@ -229,10 +302,18 @@ fn hash_terms() {
         gl.generic_bits
     );
     assert!(close(gl.bits, 128.0), "{}", gl.bits);
-    assert_eq!(
+    // The suites of a field share the proof hash; only the permutations'
+    // design notes differ (S-5 of the proof-system review 2026-12-10).
+    let same_hash = |a: HashConfig, b: HashConfig| {
+        HashConfig {
+            design_note: b.design_note,
+            ..a
+        } == b
+    };
+    assert!(same_hash(
         HashConfig::of_suite::<GlRpo>(),
         HashConfig::of_suite::<GlP2>()
-    );
+    ));
     let kb = HashConfig::of_suite::<KbP2>().hash_term().expect("KB");
     assert!(
         (kb.generic_bits - 139.949).abs() < 1e-3,
@@ -241,10 +322,10 @@ fn hash_terms() {
     );
     // The permutations' design level (128) caps the reported figure.
     assert!(close(kb.bits, 128.0), "{}", kb.bits);
-    assert_eq!(
+    assert!(same_hash(
         HashConfig::of_suite::<KbRpo>(),
         HashConfig::of_suite::<KbP2>()
-    );
+    ));
     // Plonky3's KoalaBear example: digest 8, capacity 8, W = 2D.
     let p3 = HashConfig::plonky3_koalabear_example();
     let t = p3.hash_term().expect("p3 example");
@@ -259,16 +340,32 @@ fn hash_terms() {
         &zk_shape(Extension::KB8),
     )
     .expect("assess");
+    // The hash term binds, and composes below its own 124.455 (S-3 of the
+    // proof-system review 2026-12-10): the algebraic terms add to it.
     for r in &reports {
         assert!(!r.passes_128, "{:?}", r.regime);
         assert_eq!(r.binding_term, COLLISION_LABEL);
-        assert!(close(r.bits, t.bits), "{} against {}", r.bits, t.bits);
+        assert!(
+            r.composed_bits < t.bits,
+            "{} against {}",
+            r.composed_bits,
+            t.bits
+        );
+        assert!(close(
+            r.composed_bits,
+            composition::composed_bits(r.algebraic_bits, &t)
+        ));
     }
 }
 
 // ---------------------------------------------------------------------------
 // Review §4.2: GL² and KB⁴ fail every regime on the ungrindable ALI term.
 
+/// The ALI term has no grinding site and is below 128 at every `m`, so no
+/// grinding rescues GL² or KB⁴. Calculator v2 (proof-system review
+/// 2026-12-10) caps KoalaBear grinding at 24 bits (F1, formerly 30), and
+/// proven-JB on GL² is charged the BCIKS20 curve bound (S-1): its binding
+/// term is the opening batch (88.44 at m = 3), below the ALI term (113.69).
 #[test]
 fn small_extensions_fail_every_regime() {
     assert_eq!(Extension::GL2.modulus_bits(), 127);
@@ -276,39 +373,58 @@ fn small_extensions_fail_every_regime() {
     assert_eq!(Extension::GL3.modulus_bits(), 191);
     assert_eq!(Extension::KB5.modulus_bits(), 154);
     let inst = reference(16);
-    // 30 bits on every grindable site (KoalaBear's cap).
-    let g30 = Grinding {
-        lookup: 30,
-        ood: 30,
-        batch: 30,
-        commit_per_round: 30,
+    // 24 bits on every grindable site (KoalaBear's cap).
+    let g24 = Grinding {
+        lookup: 24,
+        ood: 24,
+        batch: 24,
+        commit_per_round: 24,
         query: 16,
     };
-    for (ext, conjectured, proven) in [
-        (Extension::GL2, 117.0, 113.33),
-        (Extension::KB4, 113.0, 109.69),
+    for (ext, conjectured, jb_ali, jb_bits) in [
+        (Extension::GL2, 117.0, 113.69, 88.44),
+        (Extension::KB4, 113.0, 109.69, 109.15),
     ] {
         let reports = assess(
             &inst,
-            &fri(3, 76, g30),
+            &fri(3, 76, g24),
             ext,
             &design_hash(ext),
             &zk_shape(ext),
         )
         .expect("assess");
         for r in &reports {
-            assert!(!r.passes_128 && r.bits < 128.0, "{ext:?} {:?}", r.regime);
+            assert!(
+                !r.passes_128 && r.composed_bits < 128.0,
+                "{ext:?} {:?}",
+                r.regime
+            );
+            assert!(term(r, ALI_LABEL) < 128.0, "{ext:?} {:?}", r.regime);
         }
         let c = report(&reports, Regime::Conjectured);
         assert_eq!(c.binding_term, ALI_LABEL);
-        assert!((c.bits - conjectured).abs() < 1e-9, "{}", c.bits);
+        assert!(
+            (c.algebraic_bits - conjectured).abs() < 1e-9,
+            "{}",
+            c.algebraic_bits
+        );
+        assert!(c.composed_bits <= c.algebraic_bits);
         let jb = report(&reports, Regime::ProvenJb);
-        assert_eq!(jb.binding_term, ALI_LABEL);
-        assert!((jb.bits - proven).abs() < 0.01, "{}", jb.bits);
+        assert_eq!(jb.m, Some(3));
+        assert!(
+            (term(jb, ALI_LABEL) - jb_ali).abs() < 0.01,
+            "{}",
+            term(jb, ALI_LABEL)
+        );
+        assert!(
+            (jb.algebraic_bits - jb_bits).abs() < 0.01,
+            "{}",
+            jb.algebraic_bits
+        );
         for regime in [Regime::Conjectured, Regime::ProvenUdr, Regime::ProvenJb] {
             let t = tune(
                 &inst,
-                &target(regime, 3, 16, 30),
+                &target(regime, 3, 16, 24),
                 ext,
                 &design_hash(ext),
                 &zk_shape(ext),
@@ -324,10 +440,12 @@ fn small_extensions_fail_every_regime() {
 
 #[test]
 fn quantum_example() {
+    // With the two limitations of the proof-system review 2026-12-10, S-9.
     assert_eq!(
         QUANTUM_LABEL,
         "QROM-style estimate (CMS19 exponents, constants dropped; heuristic for \
-         permutation-based hashing)"
+         permutation-based hashing: CMS19 covers random-oracle hashing, not sponges over a \
+         public permutation, and the permutations' design level is left out)"
     );
     // KB⁵, 112 algebraic + 16 grinding bits: 64, not the withdrawn 120.
     let kb = HashConfig::of_suite::<KbP2>().hash_term().expect("KB");
@@ -350,16 +468,21 @@ fn quantum_example() {
 // ---------------------------------------------------------------------------
 // Review §4.4: KB⁵ proven-JB, one configuration at two trace sizes.
 
+/// Calculator v2 charges DEEP `L²` (proof-system review 2026-12-10, S-2):
+/// the 2^16 configuration takes 2 bits of out-of-domain grinding
+/// ([`queries_at_rho_one_eighth`]), and at 2^20 DEEP binds at 124.91 (125.48
+/// before). Arity 16 is unchanged: its fold term binds.
 #[test]
 fn kb5_jb_is_not_rounded_up_at_2_20() {
     let g = Grinding {
+        ood: 2,
         batch: 16,
         commit_per_round: 7,
         query: 16,
         ..Grinding::NONE
     };
     let ext = Extension::KB5;
-    for (log_trace, expected, passes) in [(16, None, true), (20, Some(125.48), false)] {
+    for (log_trace, expected, passes) in [(16, None, true), (20, Some(124.91), false)] {
         let reports = assess(
             &reference(log_trace),
             &fri(3, 80, g),
@@ -369,11 +492,11 @@ fn kb5_jb_is_not_rounded_up_at_2_20() {
         )
         .expect("assess");
         let jb = report(&reports, Regime::ProvenJb);
-        assert_eq!(jb.passes_128, passes, "2^{log_trace}: {}", jb.bits);
+        assert_eq!(jb.passes_128, passes, "2^{log_trace}: {}", jb.composed_bits);
         assert!(jb.m.is_some(), "a proven-JB report states its m");
         if let Some(e) = expected {
-            assert!((jb.bits - e).abs() < 0.005, "{}", jb.bits);
-            assert!(jb.bits < 128.0);
+            assert!((jb.composed_bits - e).abs() < 0.005, "{}", jb.composed_bits);
+            assert!(jb.composed_bits < 128.0);
         }
     }
     // Arity 16 at 2^16: 125.58 (review §4.4), the fold term charged at
@@ -391,7 +514,11 @@ fn kb5_jb_is_not_rounded_up_at_2_20() {
     )
     .expect("assess");
     let jb = report(&reports, Regime::ProvenJb);
-    assert!((jb.bits - 125.58).abs() < 0.005, "{}", jb.bits);
+    assert!(
+        (jb.composed_bits - 125.58).abs() < 0.005,
+        "{}",
+        jb.composed_bits
+    );
     assert!(!jb.passes_128);
 }
 
@@ -437,6 +564,9 @@ fn multi_height_penalty() {
     }
 }
 
+/// LogUp at the tight count (proof-system review 2026-12-10, V1 § A2): the
+/// row-0 tuples once, the per-row tuples on the `h = 2^13` rows before the
+/// ZK doubling; charged `L` in proven-JB.
 #[test]
 fn logup_is_charged_the_list_size_in_jb() {
     let ext = Extension::KB5;
@@ -445,6 +575,8 @@ fn logup_is_charged_the_list_size_in_jb() {
             columns: 4,
             interactions: 81,
             max_message_width: 2,
+            row0_interactions: 73,
+            count_weight: 173,
         }),
         ..reference(14)
     };
@@ -457,22 +589,31 @@ fn logup_is_charged_the_list_size_in_jb() {
         },
     );
     let reports = assess(&inst, &f, ext, &design_hash(ext), &zk_shape(ext)).expect("assess");
-    // N·(W + 2) = 81·2^14·4 denominators-times-width over a 154-bit field.
-    let fingerprint = 154.0 - (81.0f64 * 16384.0 * 4.0).log2();
+    // N·(W + 2) = ((81 − 73)·2^13 + 73)·4 denominators-times-width over a
+    // 154-bit field (81·2^14·4 before v2).
+    let fingerprint = 154.0 - ((8.0f64 * 8192.0 + 73.0) * 4.0).log2();
     let conj = term(
         report(&reports, Regime::Conjectured),
         pq_security::LOGUP_LABEL,
     );
-    assert!((conj - fingerprint - 3.0).abs() < 1e-9, "{conj}");
+    let credit = pow::credit_bits(BaseField::KoalaBear, 3);
+    assert!((conj - fingerprint - credit).abs() < 1e-9, "{conj}");
     let jb = report(&reports, Regime::ProvenJb);
     let m = jb.m.expect("m") as f64;
     let list = (m + 0.5) * 8f64.sqrt();
-    assert!((term(jb, pq_security::LOGUP_LABEL) - (fingerprint - list.log2() + 3.0)).abs() < 1e-9);
+    assert!(
+        (term(jb, pq_security::LOGUP_LABEL) - (fingerprint - list.log2() + credit)).abs() < 1e-9
+    );
 }
 
 // ---------------------------------------------------------------------------
-// Plonky3's own composites: the same bits on the reference instance.
+// Plonky3's own composites: the same bits on the reference instance, up to
+// calculator v2's changes (proof-system review 2026-12-10).
 
+/// Proven-UDR and conjectured match Plonky3's composites up to the exact
+/// grinding credit (F3: at most 0.0113 bits short of `g` on KoalaBear,
+/// `10^-14` on Goldilocks). Proven-JB is never above Plonky3's: v2 charges
+/// DEEP `L²` (S-2) and, on Goldilocks, the BCIKS20 curve bound (S-1).
 #[test]
 fn matches_plonky3_composites() {
     for log_trace in [10, 16, 20] {
@@ -536,19 +677,26 @@ fn matches_plonky3_composites() {
                 };
                 let proven = proven_security_report(&regime, &air, &shape, &[], &sites);
                 let conj = conjectured_security_report(&regime, &air, &shape, &[], &sites);
-                let algebraic = |r: &Report| r.algebraic_bits();
-                assert!(close(
-                    algebraic(report(&reports, Regime::ProvenUdr)),
+                let algebraic = |regime| report(&reports, regime).algebraic_bits;
+                let shortfall = [g.ood, g.batch, g.commit_per_round, g.query]
+                    .into_iter()
+                    .map(|g| g as f64 - pow::credit_bits(ext.field, g))
+                    .fold(0.0, f64::max);
+                let within_credit = |ours: f64, theirs: f64| {
+                    ours <= theirs + 1e-9 && theirs - ours <= shortfall + 1e-9
+                };
+                assert!(within_credit(
+                    algebraic(Regime::ProvenUdr),
                     proven.udr.security_bits()
                 ));
-                assert!(close(
-                    algebraic(report(&reports, Regime::ProvenJb)),
-                    proven.ldr.as_ref().expect("ldr").security_bits()
-                ));
-                assert!(close(
-                    algebraic(report(&reports, Regime::Conjectured)),
+                assert!(within_credit(
+                    algebraic(Regime::Conjectured),
                     conj.security_bits()
                 ));
+                assert!(
+                    algebraic(Regime::ProvenJb)
+                        <= proven.ldr.as_ref().expect("ldr").security_bits() + 1e-9
+                );
             }
         }
     }
@@ -596,11 +744,17 @@ fn salts_cover_the_leaf_count() {
     assert!(close(z.zeta_domain + domains, ext.modulus_bits() as f64));
     assert!(z.retry_mitigated && z.hvzk.is_infinite());
     // The abort after MAX_ATTEMPTS rejected attempts: Pr[bad]^8, about
-    // 2^-990, in the total; the total is the salt term at this precision.
+    // 2^-990, in the total; at this precision the total is the salt term and
+    // the LogUp zero denominator (proof-system review 2026-12-10, Z1).
     let bad = -((-z.alpha_subfield).exp2() + (-z.zeta_domain).exp2()).log2();
     assert!(close(z.abort, MAX_ATTEMPTS as f64 * bad), "{}", z.abort);
     assert!(z.abort > 990.0 && z.abort < 992.0, "{}", z.abort);
-    assert!(close(z.total, z.salts), "{} against {}", z.total, z.salts);
+    let salts_and_logup = -((-z.salts).exp2() + (-z.logup_zero_denominator).exp2()).log2();
+    assert!(
+        close(z.total, salts_and_logup),
+        "{} against {salts_and_logup}",
+        z.total
+    );
     assert!(z.chacha12.contains("ChaCha12"));
     // Not mitigated by the retry, Z1 is in the statistical total and KB⁵ fails D4.
     let no_retry = ZkShape {

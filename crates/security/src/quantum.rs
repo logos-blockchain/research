@@ -15,12 +15,19 @@
 //! configuration is therefore about 64 bits quantum. "Grover halves the
 //! grinding" is withdrawn: it would report 120 for 112 algebraic + 16
 //! grinding bits, where this gives 64.
+//!
+//! Two limitations, stated in the label (proof-system review 2026-12-10,
+//! S-9): CMS19 covers random-oracle hashing, not sponges over a public
+//! permutation; and the estimate leaves out the permutations' design level
+//! (no claim is made about quantum algebraic attacks on them).
 
 use crate::hash::HashTerm;
 
 /// The label every quantum figure is printed with.
 pub const QUANTUM_LABEL: &str = "QROM-style estimate (CMS19 exponents, constants dropped; \
-                                 heuristic for permutation-based hashing)";
+                                 heuristic for permutation-based hashing: CMS19 covers \
+                                 random-oracle hashing, not sponges over a public permutation, \
+                                 and the permutations' design level is left out)";
 
 /// `min_r(bits_r / 2, d/3, c/3)` over the round terms' bits (grinding
 /// included) and the hash configuration's digest and capacity.

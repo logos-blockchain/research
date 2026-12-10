@@ -12,8 +12,14 @@
 //!   layer; the preprocessed tree's salts are public), `s = ⌊SALT·log2 p⌋`.
 //! - **HVZK**: Plonky3's hiding PCS masks every private column with `h`
 //!   values, enough while `h ≥ 2·(q + D·points)` (its own budget check, after
-//!   eprint 2024/1037 §4.2); within the budget the masking is perfect, and the
-//!   two remaining events are
+//!   eprint 2024/1037 §4.2); within the budget the masking is perfect. The
+//!   factor 2 is load-bearing (proof-system review 2026-12-10, Z2): each
+//!   quotient chunk `q_k + v_{H_k}·t_k` is unmasked on its own chunk domain
+//!   `H_k`, where a FRI query lands with probability 1 at blowups 2 and 4
+//!   (1/2 at 8, 1/4 at 16). The raw quotient value there reads the trace and
+//!   LogUp columns at `x·g`, so their masks must cover `{x_i} ∪ {x_i·g}` and
+//!   the conjugates of `ζ` and `ζ·g`: `2q + D·points ≤ h`, which the factor-2
+//!   budget implies. The two remaining events are
 //!   - Z1, `α` in a proper subfield (the randomizer then masks a subspace
 //!     only): `p^{d}/p^{D}`, `d` the largest proper subfield's degree;
 //!   - Z4, `ζ` in the committed trace domain or the LDE coset (real rows
@@ -23,30 +29,41 @@
 //!   fresh randomness, so no released proof has them: with
 //!   [`ZkShape::retry_mitigated`] they are reported but kept out of the
 //!   statistical total, and the abort term below takes their place.
+//! - **LogUp zero denominator** (proof-system review 2026-12-10, Z1): the
+//!   retry loop recognizes the `ζ` rejection by Plonky3's generic
+//!   "Tried to invert zero" panic, which the LogUp batch inversion also raises
+//!   when the lookup challenge `α_L` hits the combination of a witness tuple.
+//!   That rejection depends on the witness, so the released `α_L` is
+//!   conditioned on a witness-dependent set: statistical distance at most
+//!   `h·w_LogUp/|EF|`, with `h` the trace height before the ZK doubling and
+//!   `w_LogUp` the LogUp count weight per row ([`crate::LogUp::count_weight`],
+//!   at least the interactions per row), over the exact `log2 |EF|`, as the
+//!   review counts it. In the total.
 //! - **Abort** (with the retry): `Pr[bad]^MAX_ATTEMPTS`, every attempt
 //!   rejected ([`pq_prover::retry::MAX_ATTEMPTS`]; the prover returns
 //!   `TooManyRetries`), `Pr[bad]` the sum of the Z1 and Z4 terms. It is the
-//!   only cost of the rejection (argument below).
+//!   only cost of rejecting those two events (argument below).
 //! - **ChaCha12** (ruling R5): the hiding PCS draws the trace randomization,
 //!   the random codewords and the quotient masks from ChaCha12 keyed by the
 //!   proof's generator. Zero knowledge is statistical up to ChaCha12's
 //!   advantage as a PRG, one term per key: a computational assumption with no
 //!   number attached, never added to the statistical total.
 //!
-//! **Why the rejected events cost nothing but the abort.** The HVZK
+//! **Why the rejected `α` and `ζ` cost nothing but the abort.** The HVZK
 //! simulator samples `α` and `ζ` uniformly from the good set (`α` in no
 //! proper subfield, `ζ` neither in `H′` nor in the LDE coset) and programs
 //! the random oracle with them. The honest retry loop releases `α` and `ζ`
 //! distributed as random-oracle outputs conditioned on that same good set:
 //! each attempt draws fresh randomness, and a rejected attempt is never
 //! released. The two distributions are equal, so Z1 and Z4 contribute no
-//! statistical distance. The number of attempts is not in the proof and does
-//! not depend on the witness (`Pr[bad]` is a function of the configuration
-//! alone). What remains is the abort after [`pq_prover::retry::MAX_ATTEMPTS`]
-//! rejected attempts, which a simulator that never aborts does not match:
-//! `Pr[bad]^MAX_ATTEMPTS`, about `2^−990` on KB⁵ and KB⁸, reported as
-//! [`ZkTerms::abort`] and added to the statistical total. The written ZK
-//! proof owes this argument in full.
+//! statistical distance. The probability of those two events is a function
+//! of the configuration alone; the LogUp zero denominator, retried by the same
+//! panic, is not, and is counted separately (above). The number of attempts
+//! is not in the proof. What remains for `α` and `ζ` is the abort after
+//! [`pq_prover::retry::MAX_ATTEMPTS`] rejected attempts, which a simulator
+//! that never aborts does not match: `Pr[bad]^MAX_ATTEMPTS`, about `2^−990`
+//! on KB⁵ and KB⁸, reported as [`ZkTerms::abort`] and added to the
+//! statistical total. The written ZK proof owes this argument in full.
 //!
 //! **Convention.** The total is evaluated per proof and per random-oracle
 //! query (`Q_P = q = 1`, `q` the distinguisher's random-oracle queries):
@@ -123,14 +140,17 @@ pub struct ZkTerms {
     pub zeta_domain: f64,
     /// Whether Z1 and Z4 are rejected by the prover (and so not in `hvzk`).
     pub retry_mitigated: bool,
+    /// The LogUp zero denominator, `h·w_LogUp/|EF|` (module documentation;
+    /// `+∞` without lookups). In the total.
+    pub logup_zero_denominator: f64,
     /// The abort: every one of the retry loop's `MAX_ATTEMPTS` attempts
     /// rejected, `Pr[bad]^MAX_ATTEMPTS` with `Pr[bad]` the sum of Z1 and Z4
     /// (`+∞` without the retry, which never aborts). In the total.
     pub abort: f64,
     /// Whether every private matrix is within Plonky3's masking budget.
     pub budget_ok: bool,
-    /// The statistical total `ε_HVZK + L/2^s + abort` (one proof, one
-    /// query: module documentation, *Convention*).
+    /// The statistical total `ε_HVZK + L/2^s + abort + h·w_LogUp/|EF|` (one
+    /// proof, one query: module documentation, *Convention*).
     pub total: f64,
     /// `total ≥ 128`, the salt check and the budget.
     pub passes_128: bool,
@@ -202,8 +222,9 @@ pub fn terms(
     let zeta_domain =
         ext.modulus_bits() as f64 - (lt.exp2() + (lt + fri.log_blowup as f64).exp2()).log2();
     // Plonky3's budget: mask height h (the trace before the ZK doubling) at
-    // least 2·(q + D·points).
-    let mask_height = ((instance.log_trace.max(1) - 1) as f64).exp2();
+    // least 2·(q + D·points), the factor 2 for the quotient chunks' raw
+    // values at `x·g` (Z2).
+    let mask_height = (instance.log_rows() as f64).exp2();
     let budget_ok =
         mask_height >= 2.0 * (fri.num_queries + ext.degree * instance.opening_points) as f64;
     let bad = sum_bits(&[alpha_subfield, zeta_domain]);
@@ -218,7 +239,11 @@ pub fn terms(
     } else {
         (bad, f64::INFINITY)
     };
-    let total = sum_bits(&[hvzk, salt.margin_bits, abort]);
+    let logup_zero_denominator = instance.lookups.map_or(f64::INFINITY, |l| {
+        let weight = l.count_weight.max(l.interactions) as f64;
+        ext.exact_bits() - instance.log_rows() as f64 - weight.log2()
+    });
+    let total = sum_bits(&[hvzk, salt.margin_bits, abort, logup_zero_denominator]);
     Ok(ZkTerms {
         hvzk,
         salts: salt.margin_bits,
@@ -228,6 +253,7 @@ pub fn terms(
         alpha_subfield,
         zeta_domain,
         retry_mitigated: zk.retry_mitigated,
+        logup_zero_denominator,
         abort,
         budget_ok,
         total,

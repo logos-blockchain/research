@@ -17,6 +17,16 @@ pub struct LogUp {
     pub interactions: usize,
     /// The widest tuple.
     pub max_message_width: usize,
+    /// Of [`Self::interactions`], the row-0 tuples of the wire bus (a public
+    /// value or a constant, multiplicity `first·n`): the same denominator on
+    /// every row, counted once in the fingerprint term (proof-system review
+    /// 2026-12-10, A2).
+    pub row0_interactions: usize,
+    /// Plonky3's LogUp multiplicity weight, `Σ` of the declared per-row count
+    /// bounds ([`pq_circuit::Circuit::logup_count_weight`]): the per-row
+    /// count the zero-denominator term of zero knowledge charges, as the
+    /// review's Z1 figures do ([`crate::zk::ZkTerms::logup_zero_denominator`]).
+    pub count_weight: usize,
 }
 
 /// The committed columns, or only their count in the opening batch.
@@ -100,6 +110,9 @@ impl Instance {
                 columns: cs.lookups,
                 interactions: cs.interactions,
                 max_message_width: cs.max_message_width,
+                row0_interactions: circuit.row0_tuples(),
+                count_weight: usize::try_from(circuit.logup_count_weight())
+                    .expect("the weight is below p"),
             }),
             columns: Columns::Committed {
                 main: shape.main,
@@ -134,6 +147,13 @@ impl Instance {
                 OpeningShape::hiding(num_random_codewords),
             ),
         }
+    }
+
+    /// `log2 h`, the trace height before the zero-knowledge doubling: the
+    /// LogUp domain and the mask height (every instance the calculator
+    /// scores is a zero-knowledge one, [`Self::from_circuit`]).
+    pub fn log_rows(&self) -> usize {
+        self.log_trace.saturating_sub(1)
     }
 
     /// Whether the FRI inputs have several heights (security review S9).

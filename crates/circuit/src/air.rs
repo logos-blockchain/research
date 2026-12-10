@@ -158,6 +158,11 @@ impl<S: AirSuite> StatementAir<S> {
         self.hash.as_ref().map(|h| &h.cols)
     }
 
+    /// The row-0 tuples of the wire bus.
+    pub(crate) fn row0_tuples(&self) -> usize {
+        self.row0.len()
+    }
+
     /// The sum of the declared per-row count bounds: Plonky3's LogUp weight
     /// (`Σ weight · height < p` must hold).
     pub(crate) fn total_count_weight(&self) -> u64 {

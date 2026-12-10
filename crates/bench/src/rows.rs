@@ -124,7 +124,9 @@ impl Instances {
                 lookups,
                 interactions,
                 width,
-            ] = [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]];
+                row0,
+                weight,
+            ] = [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]];
             let instance = Instance {
                 log_trace,
                 n_constraints,
@@ -136,12 +138,14 @@ impl Instances {
                     columns: lookups,
                     interactions,
                     max_message_width: width,
+                    row0_interactions: row0,
+                    count_weight: weight,
                 }),
                 columns: pq_security::Columns::Committed {
-                    main: v[8],
-                    main_next: v[9] == 1,
-                    prep: v[10],
-                    prep_next: v[11] == 1,
+                    main: v[10],
+                    main_next: v[11] == 1,
+                    prep: v[12],
+                    prep_next: v[13] == 1,
                 },
             };
             map.insert((suite, circuit), instance);
@@ -152,23 +156,31 @@ impl Instances {
 
 /// AIR version 1's zero-knowledge instances ([`Instances::air_v1`]): per
 /// suite and circuit, `[log_trace, constraints, degree, quotient chunks,
-/// opening points, LogUp columns, LogUp interactions, widest tuple, main,
-/// main read on the next row, preprocessed, preprocessed read on the next
-/// row]`.
+/// opening points, LogUp columns, LogUp interactions, widest tuple, row-0
+/// tuples, LogUp count weight, main, main read on the next row,
+/// preprocessed, preprocessed read on the next row]`.
+///
+/// The row-0 tuples (the count opening their section of the circuit
+/// digest's AIR serialization) and the count weights
+/// (`Circuit::logup_count_weight`) were read from the AIR-v1 circuits at the
+/// commit before the AIR optimization: 75 / 36 / 41 tuples on Goldilocks and
+/// 142 / 73 / 77 on KoalaBear for ZKTransfer / PoL / PoQ, as in the
+/// proof-system review of 2026-12-10 (V1, A2), and the weights of
+/// `docs/benchmarks/2026-12-08-statement-air-costs.csv`.
 #[rustfmt::skip]
-const AIR_V1: &[(&str, CircuitKind, [usize; 12])] = &[
-    ("gl-p2", CircuitKind::Transfer, [14, 134, 4, 8, 2, 4, 83, 2, 58, 1, 45, 0]),
-    ("gl-p2", CircuitKind::Pol, [14, 134, 4, 8, 2, 4, 44, 2, 58, 1, 45, 0]),
-    ("gl-p2", CircuitKind::Poq, [14, 134, 4, 8, 2, 4, 49, 2, 58, 1, 45, 0]),
-    ("gl-rpo", CircuitKind::Transfer, [13, 218, 4, 8, 2, 4, 83, 2, 70, 1, 45, 0]),
-    ("gl-rpo", CircuitKind::Pol, [13, 218, 4, 8, 2, 4, 44, 2, 70, 1, 45, 0]),
-    ("gl-rpo", CircuitKind::Poq, [13, 218, 4, 8, 2, 4, 49, 2, 70, 1, 45, 0]),
-    ("kb-p2", CircuitKind::Transfer, [14, 214, 4, 8, 2, 4, 150, 2, 87, 1, 62, 0]),
-    ("kb-p2", CircuitKind::Pol, [14, 214, 4, 8, 2, 4, 81, 2, 87, 1, 62, 0]),
-    ("kb-p2", CircuitKind::Poq, [14, 214, 4, 8, 2, 4, 85, 2, 87, 1, 62, 0]),
-    ("kb-rpo", CircuitKind::Transfer, [13, 287, 4, 8, 2, 5, 151, 2, 87, 1, 64, 0]),
-    ("kb-rpo", CircuitKind::Pol, [13, 287, 4, 8, 2, 5, 82, 2, 87, 1, 64, 0]),
-    ("kb-rpo", CircuitKind::Poq, [13, 287, 4, 8, 2, 5, 86, 2, 87, 1, 64, 0]),
+const AIR_V1: &[(&str, CircuitKind, [usize; 14])] = &[
+    ("gl-p2", CircuitKind::Transfer, [14, 134, 4, 8, 2, 4, 83, 2, 75, 308, 58, 1, 45, 0]),
+    ("gl-p2", CircuitKind::Pol, [14, 134, 4, 8, 2, 4, 44, 2, 36, 96, 58, 1, 45, 0]),
+    ("gl-p2", CircuitKind::Poq, [14, 134, 4, 8, 2, 4, 49, 2, 41, 112, 58, 1, 45, 0]),
+    ("gl-rpo", CircuitKind::Transfer, [13, 218, 4, 8, 2, 4, 83, 2, 75, 308, 70, 1, 45, 0]),
+    ("gl-rpo", CircuitKind::Pol, [13, 218, 4, 8, 2, 4, 44, 2, 36, 96, 70, 1, 45, 0]),
+    ("gl-rpo", CircuitKind::Poq, [13, 218, 4, 8, 2, 4, 49, 2, 41, 112, 70, 1, 45, 0]),
+    ("kb-p2", CircuitKind::Transfer, [14, 214, 4, 8, 2, 4, 150, 2, 142, 616, 87, 1, 62, 0]),
+    ("kb-p2", CircuitKind::Pol, [14, 214, 4, 8, 2, 4, 81, 2, 73, 173, 87, 1, 62, 0]),
+    ("kb-p2", CircuitKind::Poq, [14, 214, 4, 8, 2, 4, 85, 2, 77, 194, 87, 1, 62, 0]),
+    ("kb-rpo", CircuitKind::Transfer, [13, 287, 4, 8, 2, 5, 151, 2, 142, 617, 87, 1, 64, 0]),
+    ("kb-rpo", CircuitKind::Pol, [13, 287, 4, 8, 2, 5, 82, 2, 73, 174, 87, 1, 64, 0]),
+    ("kb-rpo", CircuitKind::Poq, [13, 287, 4, 8, 2, 5, 86, 2, 77, 194, 87, 1, 64, 0]),
 ];
 
 /// Whether a row is proven.
@@ -372,7 +384,7 @@ impl Figures {
             grinding: fri.grinding,
             fold_rounds,
             expected_hashes: fri.grinding.work(fold_rounds, has_lookups),
-            bits: pick(|r| r.bits),
+            bits: pick(|r| r.composed_bits),
             binding: core::array::from_fn(|i| reports[i].binding_term),
             jb_m: reports[1].m,
             quantum: pick(|r| r.quantum_bits),
@@ -516,9 +528,8 @@ pub fn baseline_rows(instances: &Instances) -> Vec<Row> {
 
 /// The grinding trade-off: for the smallest ZKTransfer and PoL row of `main`
 /// per regime, both budgets over [`GRINDING_BUDGETS`]; then the same for the
-/// smallest KB⁵ proven-JB PoL row, the one extension whose other sites need
-/// grinding (none of the smallest rows grinds anywhere but the queries, so
-/// the cap on the other sites changes nothing there).
+/// smallest KB⁵ proven-JB PoL row, an extension whose other sites need
+/// grinding, unless it is already the smallest proven-JB PoL row.
 pub fn grinding_rows(instances: &Instances, main: &[Row]) -> Vec<Row> {
     let mut bases = Vec::new();
     for regime in Regime::ALL {
@@ -526,11 +537,15 @@ pub fn grinding_rows(instances: &Instances, main: &[Row]) -> Vec<Row> {
             bases.extend(smallest(main, statement, regime));
         }
     }
-    bases.extend(smallest_by(main, |s| {
+    // Once, if it is not already the smallest proven-JB PoL.
+    if let Some(kb5) = smallest_by(main, |s| {
         s.statement == Statement::Pol
             && s.suite_ext.ext() == pq_security::Extension::KB5
             && s.regime == Some(Regime::ProvenJb)
-    }));
+    }) && !bases.iter().any(|b| b.spec == kb5.spec)
+    {
+        bases.push(kb5);
+    }
     let mut specs = Vec::new();
     for best in bases {
         for query_pow in GRINDING_BUDGETS {
