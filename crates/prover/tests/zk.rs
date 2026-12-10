@@ -654,6 +654,47 @@ macro_rules! zk_tests {
                 first
             }
 
+            /// The trace check before proving is an option: with it, an
+            /// unsatisfied witness is `ProveError::Unsatisfied`; without it
+            /// (release builds by default), any proof the prover returns
+            /// for the unsatisfied trace is rejected by the verifier.
+            #[test]
+            #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
+            fn unsatisfied_witness_has_no_valid_proof() {
+                let (circuit, publics, _) = gate_circuit::<S>();
+                let bad = vec![F::from_u64(4)];
+                let zk = config(GATE);
+                assert!(!zk.checks_trace(), "release builds skip the check");
+                let key = zk.setup_key(&circuit).expect("setup");
+                let checked = config(GATE).with_trace_check(true).prove_with(
+                    &circuit,
+                    &key,
+                    &publics,
+                    &bad,
+                    &[],
+                );
+                assert!(
+                    matches!(
+                        checked,
+                        Err(ZkProveError::Prove(pq_circuit::ProveError::Unsatisfied(_)))
+                    ),
+                    "{:?}",
+                    checked.err()
+                );
+                for bulk in BulkRng::ALL {
+                    let zk = config(GATE).with_bulk_rng(bulk);
+                    if let Ok(proof) = zk.prove_with(&circuit, &key, &publics, &bad, &[]) {
+                        assert!(
+                            matches!(
+                                zk.verify(&circuit, &publics, &[], &proof),
+                                Err(VerifyError::Rejected(_))
+                            ),
+                            "{bulk:?}: a proof of an unsatisfied trace verified"
+                        );
+                    }
+                }
+            }
+
             /// The retry loop under a predicate rejecting the first `n`
             /// challenges, `pick` naming the challenge it looks at.
             fn forced_retries(n: usize, pick: fn(&Challenges<F, EF>) -> EF) {

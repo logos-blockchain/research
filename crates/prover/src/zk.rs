@@ -31,7 +31,11 @@
 //!   `bulk_from_rng(root)`. The generator is the prover's choice: no
 //!   verifier reads it, and it is not bound.
 //! - [`ZkConfig::prove_with`] runs the replay-and-retry loop of
-//!   [`crate::retry`].
+//!   [`crate::retry`]; the trace is checked against the circuit's
+//!   constraints first only when [`ZkConfig::checks_trace`] (debug builds by
+//!   default, [`ZkConfig::with_trace_check`] otherwise): the statement-level
+//!   provers ([`crate::statements`]) check the witness themselves, and a
+//!   proof of an unsatisfied trace fails verification.
 
 use core::marker::PhantomData;
 
@@ -220,6 +224,8 @@ pub struct ZkConfig<S: Suite, EF, const W: usize, const D: usize, const SALT: us
     /// The bulk generator of every proof attempt (not bound: the verifier
     /// is independent of it).
     bulk: BulkRng,
+    /// Whether a proof checks the trace against the constraints first.
+    check_trace: bool,
     _ef: PhantomData<fn() -> EF>,
 }
 
@@ -331,6 +337,7 @@ where
             params,
             dft: Radix2DitParallel::default(),
             bulk: BulkRng::default_for::<S>(),
+            check_trace: cfg!(debug_assertions),
             _ef: PhantomData,
         };
         assert!(
@@ -364,6 +371,25 @@ impl<S: Suite, EF, const W: usize, const D: usize, const SALT: usize> ZkConfig<S
     /// The bulk generator of the proof attempts.
     pub fn bulk_rng(&self) -> BulkRng {
         self.bulk
+    }
+
+    /// This configuration with the trace checked (`check`) or not against
+    /// the circuit's constraints and buses before a proof
+    /// ([`Circuit::check`], an `Err` of [`ProveError::Unsatisfied`]).
+    /// Checked by default in debug builds only: the statement-level provers
+    /// validate the witness before proving. Unchecked, a proof of an
+    /// unsatisfied trace (a witness the statement does not accept, or a
+    /// circuit or trace-builder bug) is still made and returned, and fails
+    /// verification: the replay checks its openings and FRI, not the
+    /// constraints at the out-of-domain point.
+    pub fn with_trace_check(mut self, check: bool) -> Self {
+        self.check_trace = check;
+        self
+    }
+
+    /// Whether a proof checks the trace against the constraints first.
+    pub fn checks_trace(&self) -> bool {
+        self.check_trace
     }
 
     /// The transcript with `binding` observed: the constructor of every
@@ -570,9 +596,9 @@ where
     }
 
     /// A zero-knowledge proof that `publics` are the public values of a
-    /// witness of `circuit`: the trace checked ([`Circuit::check`]), then
-    /// proven with fresh hedged randomness (operating-system entropy, the
-    /// bulk generator [`Self::bulk_rng`]) until
+    /// witness of `circuit`: the trace checked ([`Circuit::check`]) if
+    /// [`Self::checks_trace`], then proven with fresh hedged randomness
+    /// (operating-system entropy, the bulk generator [`Self::bulk_rng`]) until
     /// the proof's challenges are good ([`Challenges::is_good`]: `α` in no
     /// proper subfield, `ζ` in neither the trace domain nor the LDE coset),
     /// at most [`retry::MAX_ATTEMPTS`] attempts. The transcript and the hedge

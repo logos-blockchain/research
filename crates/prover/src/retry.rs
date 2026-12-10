@@ -12,7 +12,10 @@
 //! most [`MAX_ATTEMPTS`] attempts. The verifier is unchanged.
 //!
 //! The replay's FRI check passes only with the `α` and `ζ` the proof was
-//! made with: a replay that drew other challenges would fail it.
+//! made with: a replay that drew other challenges would fail it. It does
+//! not check the constraints at `ζ`: with the trace check off
+//! ([`ZkConfig::checks_trace`]), a proof of an unsatisfied trace passes the
+//! replay and fails verification.
 
 use core::marker::PhantomData;
 use std::any::Any;
@@ -116,8 +119,8 @@ fn panic_message(payload: &(dyn Any + Send)) -> Option<&str> {
 /// A zero-knowledge proof of `circuit` (`publics`, `witness`, the byte
 /// inputs `byte_inputs`) and its attempt count: the binding built
 /// ([`ZkConfig::binding`]; byte inputs not the statement's are
-/// [`ZkProveError::ByteInputs`]) and the trace checked once, then, for
-/// attempt `a = 0, 1, …`, a fresh
+/// [`ZkProveError::ByteInputs`]) and the trace built, and checked once if
+/// [`ZkConfig::checks_trace`], then, for attempt `a = 0, 1, …`, a fresh
 /// configuration whose bulk generators ([`ZkConfig::bulk_rng`]) fork from
 /// the root of `binding ‖ [a] ‖ publics ‖ witness ‖ entropy()`, its
 /// transcript bound by `binding`, proves it; the proof is
@@ -233,9 +236,11 @@ where
     let trace = circuit
         .trace(publics, witness)
         .map_err(|e| ZkProveError::Prove(ProveError::Witness(e)))?;
-    circuit
-        .check(&trace, publics)
-        .map_err(|e| ZkProveError::Prove(ProveError::Unsatisfied(e)))?;
+    if config.checks_trace() {
+        circuit
+            .check(&trace, publics)
+            .map_err(|e| ZkProveError::Prove(ProveError::Unsatisfied(e)))?;
+    }
     let mut coset_panics = 0;
     for attempt in 0..MAX_ATTEMPTS {
         let e = entropy().map_err(ZkProveError::Entropy)?;
