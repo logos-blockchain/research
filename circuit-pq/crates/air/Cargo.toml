@@ -1,0 +1,47 @@
+[package]
+name = "pq-air"
+description = "Plonky3 AIRs for the hash suites of the PQ Logos circuits: permutations, sponge and Jive."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+p3-air.workspace = true
+p3-challenger.workspace = true
+p3-commit.workspace = true
+p3-dft.workspace = true
+p3-field.workspace = true
+p3-fri.workspace = true
+p3-goldilocks.workspace = true
+p3-keccak = { workspace = true, optional = true }
+p3-koala-bear.workspace = true
+p3-matrix.workspace = true
+p3-maybe-rayon = { workspace = true, optional = true }
+p3-merkle-tree.workspace = true
+p3-poseidon2.workspace = true
+p3-rescue.workspace = true
+p3-symmetric.workspace = true
+p3-uni-stark.workspace = true
+postcard.workspace = true
+pq-primitives.workspace = true
+rayon = { workspace = true, optional = true }
+
+[features]
+# The Keccak test configurations (`config::test_config_gl`, `test_config_kb`):
+# Keccak is not a permitted proof hash, so they are off by default; this
+# crate's own tests and the cost-table generator turn them on.
+test-config = ["dep:p3-keccak"]
+# Plonky3's multi-threaded prover (rayon); the cost table then also reports
+# the default thread pool next to one thread.
+parallel = ["dep:p3-maybe-rayon", "p3-maybe-rayon/parallel", "dep:rayon"]
+
+[dev-dependencies]
+# The crate's own tests build it with the Keccak test configurations.
+pq-air = { path = ".", features = ["test-config"] }
+rand.workspace = true
+
+# The cost table carries a Keccak reference column (`costs`).
+[[bin]]
+name = "hash_costs"
+required-features = ["test-config"]

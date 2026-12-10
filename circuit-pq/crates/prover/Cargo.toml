@@ -1,0 +1,37 @@
+[package]
+name = "pq-prover"
+description = "Prover A of the PQ Logos circuits: Plonky3 configuration with the spec §1.5 proof hash and transcript, in zero knowledge."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+p3-air.workspace = true
+p3-batch-stark.workspace = true
+p3-challenger.workspace = true
+p3-commit.workspace = true
+p3-dft.workspace = true
+p3-field.workspace = true
+p3-fri.workspace = true
+p3-lookup.workspace = true
+p3-maybe-rayon.workspace = true
+p3-merkle-tree.workspace = true
+p3-symmetric.workspace = true
+p3-uni-stark.workspace = true
+pq-air.workspace = true
+pq-circuit.workspace = true
+pq-primitives.workspace = true
+pq-statements.workspace = true
+# Operating-system entropy for the RNG hedge (`SysRng`).
+rand = { workspace = true, features = ["sys_rng"] }
+
+[features]
+# Multi-threaded proof-of-work search (rayon).
+parallel = ["p3-maybe-rayon/parallel"]
+
+[dev-dependencies]
+p3-goldilocks.workspace = true
+p3-koala-bear.workspace = true
+postcard.workspace = true
+rand = { workspace = true, features = ["std_rng"] }

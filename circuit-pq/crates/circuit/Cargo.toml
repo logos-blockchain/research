@@ -1,0 +1,50 @@
+[package]
+name = "pq-circuit"
+description = "Circuit builder of the PQ Logos statements: wires, gates, byte range checks and a wire bus on one batch-STARK AIR."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+p3-air.workspace = true
+p3-batch-stark.workspace = true
+p3-challenger.workspace = true
+p3-commit.workspace = true
+p3-field.workspace = true
+p3-goldilocks = { workspace = true, optional = true }
+p3-koala-bear = { workspace = true, optional = true }
+p3-lookup.workspace = true
+p3-matrix.workspace = true
+p3-uni-stark.workspace = true
+num-bigint.workspace = true
+pq-air.workspace = true
+pq-primitives.workspace = true
+pq-statements.workspace = true
+postcard = { workspace = true, optional = true }
+rayon = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+
+[features]
+# The Keccak test configurations (`test_config`): tests only, off by default.
+test-config = ["pq-air/test-config"]
+
+# The statement cost table (`costs`, binary `statement_costs`): measurement
+# tooling, not a production dependency.
+costs = ["dep:p3-goldilocks", "dep:p3-koala-bear", "dep:postcard", "dep:serde"]
+# Plonky3's multi-threaded prover (rayon); the cost table then also reports
+# the default thread pool next to one thread.
+parallel = ["pq-air/parallel", "dep:rayon"]
+
+[dev-dependencies]
+# The crate's own tests build it with the test configurations.
+pq-circuit = { path = ".", features = ["test-config", "costs"] }
+# Prover A's zero-knowledge configuration (the zero-knowledge tests).
+pq-prover.workspace = true
+postcard.workspace = true
+rand.workspace = true
+serde.workspace = true
+
+[[bin]]
+name = "statement_costs"
+required-features = ["costs"]

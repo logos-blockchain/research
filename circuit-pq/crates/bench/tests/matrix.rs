@@ -1,0 +1,769 @@
+//! The benchmark matrix's row sets and figures.
+//!
+//! - The row set is the matrix of the plan less security review §4.7's
+//!   forbidden rows, by construction: every axis value is listed here, and
+//!   none of the forbidden configurations can be expressed (no GL² or KB⁴, no
+//!   other proof hash than the suite's own, grinding per site).
+//! - Every reported figure is `pq-security`'s: each row's CSV record is
+//!   compared with a fresh `assess` of its configuration.
+//! - A proof of one row per suite, extension and regime verifies with a key
+//!   rebuilt from the circuit (release only: it proves).
+
+use std::collections::BTreeSet;
+
+use pq_bench::rows::{self, GRINDING_BUDGETS, LOG_BLOWUPS, MAX_GRINDING, QUERY_POW};
+use pq_bench::table::{self, Record};
+use pq_bench::{Instances, Row, Section, Spec, Statement, Status, SuiteExt, measure};
+use pq_prover::ZkParams;
+use pq_security::size::size;
+use pq_security::{
+    BaseField, Extension, FriShape, HashConfig, Instance, Regime, TARGET_BITS, ZkShape, assess,
+};
+
+fn main_spec(st: Statement, se: SuiteExt, regime: Regime, log_blowup: usize) -> Spec {
+    Spec {
+        section: Section::Main,
+        statement: st,
+        suite_ext: se,
+        regime: Some(regime),
+        log_blowup,
+        log_arity: 1,
+        log_final: 0,
+        cap: 0,
+        query_pow: QUERY_POW,
+        max_grinding: MAX_GRINDING,
+    }
+}
+
+/// The checks every row must pass whatever its section.
+fn check_row(row: &Row) {
+    let se = row.spec.suite_ext;
+    // §4.7 items 2 and 4: GL³, GL⁵, KB⁵, KB⁸ only.
+    assert!(
+        [
+            Extension::GL3,
+            Extension::GL5,
+            Extension::KB5,
+            Extension::KB8
+        ]
+        .contains(&se.ext()),
+        "{:?}",
+        row.spec
+    );
+    // §4.7 item 6: the suite's own proof hash, never Plonky3's KB example
+    // (W = 2D); its hash term reaches 128.
+    let hash = se.hash();
+    assert_ne!(hash, HashConfig::plonky3_koalabear_example());
+    assert!(hash.compression_fixed_lanes > 0);
+    assert!(hash.hash_term().expect("a hash term").bits >= TARGET_BITS);
+    match &row.status {
+        Status::Feasible => {
+            let regime = row.spec.regime.expect("a regime");
+            let fri = row.fri.expect("a configuration");
+            let report = &row.reports[Regime::ALL.iter().position(|r| *r == regime).unwrap()];
+            assert!(report.passes_128, "{:?}", row.spec);
+            // The ruling: D4 and the salt check, not soundness alone.
+            assert!(report.zk.passes_128 && report.zk.salts_ok, "{:?}", row.spec);
+            assert!(
+                report.zk.salt_bits >= TARGET_BITS + report.zk.log2_leaves,
+                "{:?}",
+                row.spec
+            );
+            // §4.7 item 7: grinding per site; the query site is the budget,
+            // every other site within the cap.
+            assert_eq!(fri.grinding.query, row.spec.query_pow);
+            let others = [
+                fri.grinding.lookup,
+                fri.grinding.ood,
+                fri.grinding.batch,
+                fri.grinding.commit_per_round,
+            ];
+            assert!(
+                others.iter().all(|&g| g <= row.spec.max_grinding),
+                "{:?}",
+                row.spec
+            );
+            if regime == Regime::ProvenJb {
+                assert!(report.m.is_some(), "proven-JB carries its m");
+            }
+            assert!(row.model.is_some());
+        }
+        Status::Baseline => {
+            assert!(row.spec.regime.is_none());
+            assert_eq!(
+                row.params().expect("parameters"),
+                ZkParams::baseline(se.ext().degree)
+            );
+        }
+        Status::Infeasible(reason) => assert!(!reason.is_empty(), "{:?}", row.spec),
+        Status::Unbuildable(_) => panic!("the calculator never marks a row unbuildable"),
+    }
+}
+
+#[test]
+fn main_row_set_is_the_matrix() {
+    let instances = Instances::build();
+    let main = rows::main_rows(&instances, QUERY_POW, MAX_GRINDING);
+    let mut expected = BTreeSet::new();
+    for st in [Statement::ZkTransfer, Statement::Pol] {
+        for se in SuiteExt::ALL {
+            for regime in Regime::ALL {
+                for lb in [1, 2, 3, 4, 5] {
+                    expected.insert(main_spec(st, se, regime, lb));
+                }
+            }
+        }
+    }
+    assert_eq!(LOG_BLOWUPS, [1, 2, 3, 4, 5]);
+    let got: BTreeSet<Spec> = main.iter().map(|r| r.spec).collect();
+    assert_eq!(got.len(), main.len(), "no duplicate row");
+    assert_eq!(got, expected);
+    assert_eq!(main.len(), 2 * 8 * 3 * 5);
+    for row in &main {
+        check_row(row);
+    }
+    // The extension decides feasibility, not the suite's columns alone:
+    // conjectured at ρ = 1/8 is 38 queries everywhere (security review §4.3).
+    for se in SuiteExt::ALL {
+        let row = main
+            .iter()
+            .find(|r| r.spec == main_spec(Statement::Pol, se, Regime::Conjectured, 3))
+            .unwrap();
+        assert_eq!(row.status, Status::Feasible, "{se:?}");
+        assert_eq!(row.fri.unwrap().num_queries, 38, "{se:?}");
+    }
+}
+
+#[test]
+fn poq_baseline_and_grinding_row_sets() {
+    // The row sets of the committed matrix: its AIR (version 1).
+    let instances = Instances::air_v1();
+    let main = rows::main_rows(&instances, QUERY_POW, MAX_GRINDING);
+
+    // PoQ: the three roles at one configuration per regime, the smallest of
+    // the main matrix's shape for the PoQ circuit.
+    let poq = rows::poq_rows(&instances);
+    assert_eq!(poq.len(), 9);
+    for regime in Regime::ALL {
+        let roles: Vec<&Row> = poq
+            .iter()
+            .filter(|r| r.spec.regime == Some(regime))
+            .collect();
+        assert_eq!(
+            roles.iter().map(|r| r.spec.statement).collect::<Vec<_>>(),
+            Statement::POQ
+        );
+        let spec = roles[0].spec;
+        assert!(roles.iter().all(|r| Spec {
+            statement: spec.statement,
+            ..r.spec
+        } == spec));
+        assert_eq!(spec.section, Section::Poq);
+        // No other main-shape configuration of PoQ is smaller.
+        for se in SuiteExt::ALL {
+            for lb in LOG_BLOWUPS {
+                let other = pq_bench::evaluate(
+                    &Spec {
+                        suite_ext: se,
+                        log_blowup: lb,
+                        ..spec
+                    },
+                    instances.get(se, Statement::PoqCore),
+                );
+                if other.status == Status::Feasible {
+                    assert!(other.model_bytes() >= roles[0].model_bytes());
+                }
+            }
+        }
+    }
+    for row in &poq {
+        assert_eq!(row.status, Status::Feasible);
+        check_row(row);
+    }
+
+    // The baseline: every statement, suite and extension at plan 2b's
+    // parameters.
+    let baseline = rows::baseline_rows(&instances);
+    assert_eq!(baseline.len(), 5 * 8);
+    let pairs: BTreeSet<(Statement, SuiteExt)> = baseline
+        .iter()
+        .map(|r| (r.spec.statement, r.spec.suite_ext))
+        .collect();
+    assert_eq!(pairs.len(), 40);
+    for row in &baseline {
+        assert_eq!(row.spec.section, Section::Baseline);
+        assert_eq!(row.status, Status::Baseline);
+        check_row(row);
+    }
+
+    // The grinding trade-off: the smallest ZKTransfer and PoL row per
+    // regime, both budgets over {0, 8, 12, 16, 20, 24}.
+    assert_eq!(GRINDING_BUDGETS, [0, 8, 12, 16, 20, 24]);
+    let grinding = rows::grinding_rows(&instances, &main);
+    // The smallest ZKTransfer and PoL per regime, then the smallest KB⁵
+    // proven-JB PoL (the cap on the other sites matters only there).
+    assert_eq!(grinding.len(), (3 * 2 + 1) * 36);
+    let kb5 = rows::smallest_by(&main, |s| {
+        s.statement == Statement::Pol
+            && s.suite_ext.ext() == Extension::KB5
+            && s.regime == Some(Regime::ProvenJb)
+    })
+    .expect("a KB⁵ proven-JB row");
+    let kb5_sweep: Vec<&Row> = grinding
+        .iter()
+        .filter(|r| r.spec.suite_ext == kb5.spec.suite_ext && r.spec.regime == kb5.spec.regime)
+        .collect();
+    assert_eq!(kb5_sweep.len(), 36);
+    assert!(
+        kb5_sweep
+            .iter()
+            .all(|r| r.spec.log_blowup == kb5.spec.log_blowup)
+    );
+    // The cap binds there: a lower cap needs more queries or fails.
+    let at = |qp: usize, mg: usize| {
+        kb5_sweep
+            .iter()
+            .find(|r| r.spec.query_pow == qp && r.spec.max_grinding == mg)
+            .unwrap()
+    };
+    assert_ne!(
+        at(16, 8).fri.map(|f| f.num_queries),
+        at(16, 24).fri.map(|f| f.num_queries)
+    );
+    for regime in Regime::ALL {
+        for st in [Statement::ZkTransfer, Statement::Pol] {
+            let best = rows::smallest(&main, st, regime).expect("a feasible row");
+            let sweep: BTreeSet<(usize, usize)> = grinding
+                .iter()
+                .filter(|r| {
+                    r.spec.regime == Some(regime)
+                        && r.spec.statement == st
+                        && r.spec.suite_ext == best.spec.suite_ext
+                })
+                .inspect(|r| {
+                    assert_eq!(r.spec.section, Section::Grinding);
+                    assert_eq!(r.spec.suite_ext, best.spec.suite_ext);
+                    assert_eq!(r.spec.log_blowup, best.spec.log_blowup);
+                })
+                .map(|r| (r.spec.query_pow, r.spec.max_grinding))
+                .collect();
+            assert_eq!(sweep.len(), 36);
+            // At the main table's budgets the configuration is the main row's.
+            let same = grinding
+                .iter()
+                .find(|r| {
+                    r.spec.regime == Some(regime)
+                        && r.spec.statement == st
+                        && r.spec.suite_ext == best.spec.suite_ext
+                        && r.spec.query_pow == QUERY_POW
+                        && r.spec.max_grinding == MAX_GRINDING
+                })
+                .unwrap();
+            assert_eq!(same.fri, best.fri);
+        }
+    }
+    for row in &grinding {
+        check_row(row);
+    }
+
+    // The model check covers the shapes the sweep's top ranks miss.
+    let check = rows::model_check_rows(&instances);
+    assert_eq!(check.len(), 10);
+    let arities: BTreeSet<usize> = check.iter().map(|r| r.spec.log_arity).collect();
+    let finals: BTreeSet<usize> = check.iter().map(|r| r.spec.log_final).collect();
+    let caps: BTreeSet<usize> = check.iter().map(|r| r.spec.cap).collect();
+    assert!(arities.contains(&2) && arities.contains(&4));
+    assert_eq!(finals, BTreeSet::from([3, 4, 5]));
+    assert_eq!(caps, BTreeSet::from([3, 4]));
+    for row in &check {
+        assert_eq!(row.status, Status::Feasible, "{:?}", row.spec);
+        check_row(row);
+    }
+}
+
+/// The instance and hash configuration, rebuilt here from `pq-security`
+/// and the circuits, apart from the crate's own.
+fn fresh_instance(se: SuiteExt, st: Statement) -> Instance {
+    use pq_circuit::statements::{pol::pol_circuit, poq::poq_circuit, transfer::transfer_circuit};
+    use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo};
+    macro_rules! of {
+        ($s:ty) => {
+            match st {
+                Statement::ZkTransfer => Instance::from_circuit(&transfer_circuit::<$s>(), true),
+                Statement::Pol => Instance::from_circuit(&pol_circuit::<$s>(), true),
+                _ => Instance::from_circuit(&poq_circuit::<$s>(), true),
+            }
+        };
+    }
+    match se.suite() {
+        "gl-p2" => of!(GlP2),
+        "gl-rpo" => of!(GlRpo),
+        "kb-p2" => of!(KbP2),
+        _ => of!(KbRpo),
+    }
+}
+
+fn fresh_hash(se: SuiteExt) -> HashConfig {
+    use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo};
+    match se.suite() {
+        "gl-p2" => HashConfig::of_suite::<GlP2>(),
+        "gl-rpo" => HashConfig::of_suite::<GlRpo>(),
+        "kb-p2" => HashConfig::of_suite::<KbP2>(),
+        _ => HashConfig::of_suite::<KbRpo>(),
+    }
+}
+
+/// `{:.2}`, as the CSV writes a figure.
+fn f2(x: f64) -> String {
+    format!("{x:.2}")
+}
+
+#[test]
+fn every_figure_comes_from_pq_security() {
+    let instances = Instances::build();
+    let main = rows::main_rows(&instances, QUERY_POW, MAX_GRINDING);
+    let mut all = main.clone();
+    all.extend(rows::poq_rows(&instances));
+    all.extend(rows::baseline_rows(&instances));
+    all.extend(rows::grinding_rows(&instances, &main));
+    let mut fresh_instances = std::collections::HashMap::new();
+    let mut checked = 0;
+    for row in &all {
+        let rec: Record = table::record(row, None, None);
+        assert_eq!(rec.get("key"), row.spec.key());
+        assert_eq!(Spec::from_key(&rec.get("key")), Some(row.spec));
+        assert_eq!(rec.get("status"), row.status.name());
+        let Some(fri) = row.fri else {
+            assert_eq!(rec.get("queries"), "");
+            continue;
+        };
+        let se = row.spec.suite_ext;
+        let instance = fresh_instances
+            .entry((se.suite(), row.spec.statement.circuit()))
+            .or_insert_with(|| fresh_instance(se, row.spec.statement))
+            .clone();
+        let hash = fresh_hash(se);
+        let ext = se.ext();
+        let zk = ZkShape {
+            salt_elems: match ext.field {
+                BaseField::Goldilocks => 3,
+                BaseField::KoalaBear => 5,
+            },
+            num_random_codewords: ext.degree,
+            retry_mitigated: true,
+        };
+        let fresh: FriShape = FriShape::from(&row.params().unwrap());
+        assert_eq!(fresh, fri);
+        let reports = assess(&instance, &fri, ext, &hash, &zk).expect("assess");
+        let model = size(&instance, &fri, ext, &hash, &zk).expect("size");
+        for (i, name) in ["udr", "jb", "conj"].iter().enumerate() {
+            assert_eq!(rec.get(&format!("{name}_bits")), f2(reports[i].bits));
+            assert_eq!(rec.get(&format!("{name}_binding")), reports[i].binding_term);
+            assert_eq!(
+                rec.get(&format!("{name}_quantum")),
+                f2(reports[i].quantum_bits)
+            );
+        }
+        assert_eq!(
+            rec.get("jb_m"),
+            reports[1].m.map_or(String::new(), |m| m.to_string())
+        );
+        let g = fri.grinding;
+        for (col, v) in [
+            ("queries", fri.num_queries),
+            ("g_lookup", g.lookup),
+            ("g_ood", g.ood),
+            ("g_batch", g.batch),
+            ("g_commit", g.commit_per_round),
+            ("g_query", g.query),
+        ] {
+            assert_eq!(rec.get(col), v.to_string(), "{col}");
+        }
+        let zkt = &reports[0].zk;
+        assert_eq!(rec.get("zk_total"), f2(zkt.total));
+        assert_eq!(rec.get("salt_bits"), f2(zkt.salt_bits));
+        assert_eq!(rec.get("log2_leaves"), f2(zkt.log2_leaves));
+        assert_eq!(rec.get("salts_ok"), zkt.salts_ok.to_string());
+        assert_eq!(rec.get("budget_ok"), zkt.budget_ok.to_string());
+        assert_eq!(rec.get("model_bytes"), format!("{:.0}", model.total()));
+        let rounds = fri.fold_schedule(instance.log_trace + fri.log_blowup).len();
+        assert_eq!(
+            rec.get("expected_hashes"),
+            format!("{:.0}", g.work(rounds, instance.lookups.is_some()))
+        );
+        checked += 1;
+    }
+    assert!(checked > 300, "{checked} rows with a configuration");
+}
+
+#[test]
+fn records_round_trip_and_resume() {
+    let instances = Instances::build();
+    let rows = rows::baseline_rows(&instances);
+    let dir = std::env::temp_dir().join(format!("pq-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("m.csv");
+    let _ = std::fs::remove_file(&path);
+    for row in &rows[..3] {
+        table::append(&path, &table::record(row, None, None)).unwrap();
+    }
+    let read = table::read(&path).unwrap();
+    assert_eq!(read.len(), 3);
+    let keys = table::keys(&read);
+    for row in &rows[..3] {
+        assert!(keys.contains(&row.spec.key()));
+    }
+    assert!(!keys.contains(&rows[3].spec.key()));
+    // A reason with a comma survives.
+    let mut odd = rows[3].clone();
+    odd.status = Status::Infeasible("a, b \"c\"".into());
+    table::append(&path, &table::record(&odd, None, None)).unwrap();
+    let read = table::read(&path).unwrap();
+    assert_eq!(read[3].get("reason"), "a; b 'c'");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// One row per suite, extension and regime, ZKTransfer and PoL in turn,
+/// proven and verified with a key rebuilt from the circuit by a
+/// configuration built afresh (`ZkConfig::verify`, inside `measure`).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: proves in zero knowledge")]
+fn sampled_rows_verify_with_a_fresh_key() {
+    let instances = Instances::build();
+    let main = rows::main_rows(&instances, QUERY_POW, MAX_GRINDING);
+    let mut proven = 0;
+    for (i, se) in SuiteExt::ALL.into_iter().enumerate() {
+        for (j, regime) in Regime::ALL.into_iter().enumerate() {
+            let st = if (i + j) % 2 == 0 {
+                Statement::ZkTransfer
+            } else {
+                Statement::Pol
+            };
+            // The cheapest feasible blowup: ρ = 1/8 if feasible, else the
+            // smallest row.
+            let row = main
+                .iter()
+                .find(|r| r.spec == main_spec(st, se, regime, 3) && r.status == Status::Feasible)
+                .or_else(|| {
+                    rows::smallest_by(&main, |s| {
+                        s.statement == st && s.suite_ext == se && s.regime == Some(regime)
+                    })
+                })
+                .unwrap_or_else(|| panic!("a feasible {st:?} {se:?} {regime:?} row"));
+            let m = measure(row, 1).unwrap_or_else(|e| panic!("{:?}: {e}", row.spec));
+            assert!(m.fresh_key_ok, "{:?}", row.spec);
+            assert_eq!(m.proofs.len(), 1);
+            let b = &m.proofs[0].breakdown;
+            // Only container lengths and the LogUp terminal are left
+            // unassigned: a varint per query and matrix, under 1 %.
+            assert!(
+                b.other >= 0.0 && b.other < 0.01 * b.total,
+                "{:?}: other {}",
+                row.spec,
+                b.other
+            );
+            let model = row.model_bytes();
+            let err = (model - b.total) / b.total;
+            assert!(
+                err.abs() < 0.05,
+                "{:?}: model {model}, measured {}",
+                row.spec,
+                b.total
+            );
+            proven += 1;
+        }
+    }
+    assert_eq!(proven, 24);
+}
+
+/// The committed CSV (`docs/benchmarks/2026-12-09-prover-a-matrix.csv`).
+fn committed() -> Vec<Record> {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/benchmarks/2026-12-09-prover-a-matrix.csv");
+    table::read(&path).expect("the committed CSV")
+}
+
+/// The committed artifact against the calculator: every row of the CSV, in
+/// every section, sized again by `rows::evaluate` (`tune`, `assess`, D4,
+/// `size`) gives the same status and the same calculator columns (every
+/// bit figure, binding term, `m`, grinding, queries, zero-knowledge term and
+/// expected bytes). Calculator only: nothing is proven.
+#[test]
+fn committed_csv_matches_the_calculator() {
+    // The committed rows describe AIR version 1 (`Instances::air_v1`).
+    let instances = Instances::air_v1();
+    let records = committed();
+    let first_measured = table::COLUMNS
+        .iter()
+        .position(|c| *c == table::FIRST_MEASURED)
+        .unwrap();
+    let calculator = &table::COLUMNS[..first_measured];
+    let mut per_section = std::collections::BTreeMap::<String, usize>::new();
+    for rec in &records {
+        let key = rec.get("key");
+        let spec = Spec::from_key(&key).unwrap_or_else(|| panic!("a row key: {key}"));
+        let row = pq_bench::evaluate(&spec, instances.get(spec.suite_ext, spec.statement));
+        let fresh = table::record(&row, None, None);
+        let unbuildable = rec.get("status") == "unbuildable";
+        if unbuildable {
+            assert_eq!(row.status, Status::Feasible, "{key}");
+        }
+        for c in calculator {
+            if unbuildable && (*c == "status" || *c == "reason") {
+                continue;
+            }
+            assert_eq!(rec.get(c), fresh.get(c), "{key}: column {c}");
+        }
+        // Every measured row verified with a rebuilt key.
+        if !rec.get("bytes_mean").is_empty() {
+            assert_eq!(rec.get("fresh_key_ok"), "true", "{key}");
+        }
+        *per_section.entry(rec.get("section")).or_default() += 1;
+    }
+    assert_eq!(per_section["main"], 240);
+    assert_eq!(per_section["poq"], 9);
+    assert_eq!(per_section["baseline"], 40);
+    assert_eq!(per_section["grinding"], (3 * 2 + 1) * 36);
+    assert_eq!(per_section["fri-shape"], 48 * rows::FRI_TOP);
+    assert_eq!(per_section["model-check"], 10);
+    assert_eq!(per_section["fri-extended"], 12 * rows::FRI_TOP);
+}
+
+/// The AIR optimization's committed CSV
+/// (`docs/benchmarks/2026-12-09-prover-a-air-opt.csv`), measured on the
+/// current AIR (version 2: RPO one round per row, the compressed schedule
+/// columns, kb-rpo's degree-1 port values): its rows are exactly
+/// `rows::air_opt_rows` of the matrix CSV, each sized again on the current
+/// circuits gives the same status and calculator columns, and each was
+/// measured and verified with a rebuilt key. The matrix CSV holds no such
+/// row: it stays AIR version 1's (`committed_csv_matches_the_calculator`).
+#[test]
+fn committed_air_opt_csv_matches_the_calculator() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/benchmarks/2026-12-09-prover-a-air-opt.csv");
+    let records = table::read(&path).expect("the AIR optimization CSV");
+    let v1 = committed();
+    assert!(v1.iter().all(|r| r.get("section") != "air-opt"));
+    let instances = Instances::build();
+    let expected: BTreeSet<String> = rows::air_opt_rows(&instances, &v1)
+        .iter()
+        .map(|r| r.spec.key())
+        .collect();
+    let got: BTreeSet<String> = records.iter().map(|r| r.get("key")).collect();
+    assert_eq!(got.len(), records.len(), "no duplicate row");
+    assert_eq!(got, expected);
+    assert_eq!(records.len(), 14);
+    let first_measured = table::COLUMNS
+        .iter()
+        .position(|c| *c == table::FIRST_MEASURED)
+        .unwrap();
+    for rec in &records {
+        let key = rec.get("key");
+        let spec = Spec::from_key(&key).unwrap_or_else(|| panic!("a row key: {key}"));
+        assert_eq!(spec.section, Section::AirOpt);
+        let row = pq_bench::evaluate(&spec, instances.get(spec.suite_ext, spec.statement));
+        let fresh = table::record(&row, None, None);
+        for c in &table::COLUMNS[..first_measured] {
+            assert_eq!(rec.get(c), fresh.get(c), "{key}: column {c}");
+        }
+        assert_eq!(rec.get("status"), "feasible", "{key}");
+        assert!(!rec.get("bytes_mean").is_empty(), "{key}: measured");
+        assert_eq!(rec.get("fresh_key_ok"), "true", "{key}");
+    }
+}
+
+/// The FRI shape sweep: one cell per (ZKTransfer or PoL, suite and
+/// extension, regime), each at the blowup of its smallest main row with
+/// every arity × final length × cap evaluated, every shape feasible (D4
+/// included) and ranked by expected bytes.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: 5 760 calls of tune")]
+fn fri_cells_cover_every_shape() {
+    let instances = Instances::build();
+    let main = rows::main_rows(&instances, QUERY_POW, MAX_GRINDING);
+    let cells = rows::fri_cells(&instances, &main);
+    assert_eq!(cells.len(), 2 * 8 * 3);
+    let shapes = rows::LOG_ARITIES.len() * rows::LOG_FINALS.len() * rows::CAPS.len();
+    assert_eq!(shapes, 120);
+    let mut keys = BTreeSet::new();
+    for cell in &cells {
+        let best = rows::smallest_by(&main, |s| {
+            s.statement == cell.base.statement
+                && s.suite_ext == cell.base.suite_ext
+                && s.regime == cell.base.regime
+        })
+        .unwrap();
+        assert_eq!(cell.base, best.spec);
+        assert_eq!(cell.evaluated, shapes);
+        assert_eq!(cell.ranked.len(), shapes, "{:?}", cell.base);
+        let distinct: BTreeSet<(usize, usize, usize)> = cell
+            .ranked
+            .iter()
+            .map(|r| (r.spec.log_arity, r.spec.log_final, r.spec.cap))
+            .collect();
+        assert_eq!(distinct.len(), shapes);
+        for pair in cell.ranked.windows(2) {
+            assert!(pair[0].model_bytes() <= pair[1].model_bytes());
+        }
+        for row in &cell.ranked {
+            assert_eq!(row.status, Status::Feasible);
+            assert_eq!(row.spec.log_blowup, cell.base.log_blowup);
+            assert_eq!(row.spec.section, Section::FriShape);
+            check_row(row);
+            keys.insert(row.spec);
+        }
+    }
+    assert_eq!(keys.len(), 48 * 120);
+}
+
+/// The extended sweep: for ZKTransfer and PoL in every regime, the winning
+/// suite and extension of the main matrix and the FRI shape sweep and the
+/// best Goldilocks one, each over blowups 2 to 128 × final lengths 32 to 128
+/// × arity 8 and 16 × caps 0 to 4, ranked by expected bytes, every ranked
+/// shape feasible.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: 8 280 calls of tune")]
+fn fri_extended_cells_cover_the_larger_shapes() {
+    let instances = Instances::build();
+    let main = rows::main_rows(&instances, QUERY_POW, MAX_GRINDING);
+    let cells = rows::fri_cells(&instances, &main);
+    let extended = rows::fri_extended_cells(&instances, &main, &cells);
+    let pool: Vec<&Row> = main
+        .iter()
+        .chain(cells.iter().flat_map(|c| &c.ranked))
+        .collect();
+    let shapes = rows::EXTENDED_LOG_BLOWUPS.len()
+        * rows::EXTENDED_LOG_FINALS.len()
+        * rows::EXTENDED_LOG_ARITIES.len()
+        * rows::CAPS.len();
+    assert_eq!(shapes, 7 * 3 * 2 * 5);
+    let mut seen = BTreeSet::new();
+    for regime in Regime::ALL {
+        for st in [Statement::ZkTransfer, Statement::Pol] {
+            let suites: Vec<SuiteExt> = extended
+                .iter()
+                .filter(|c| c.base.regime == Some(regime) && c.base.statement == st)
+                .map(|c| c.base.suite_ext)
+                .collect();
+            // The winner over the main matrix and the sweep comes first.
+            let winner = pool
+                .iter()
+                .filter(|r| {
+                    r.status == Status::Feasible
+                        && r.spec.statement == st
+                        && r.spec.regime == Some(regime)
+                })
+                .min_by(|a, b| a.model_bytes().total_cmp(&b.model_bytes()))
+                .unwrap();
+            assert_eq!(suites[0], winner.spec.suite_ext);
+            assert!(
+                suites
+                    .iter()
+                    .any(|s| s.ext().field == BaseField::Goldilocks)
+            );
+            assert!(suites.len() <= 2);
+        }
+    }
+    for cell in &extended {
+        assert_eq!(cell.base.section, Section::FriExtended);
+        assert_eq!(cell.evaluated, shapes);
+        assert!(!cell.ranked.is_empty());
+        for pair in cell.ranked.windows(2) {
+            assert!(pair[0].model_bytes() <= pair[1].model_bytes());
+        }
+        for row in &cell.ranked {
+            assert_eq!(row.status, Status::Feasible);
+            assert!(rows::EXTENDED_LOG_BLOWUPS.contains(&row.spec.log_blowup));
+            assert!(rows::EXTENDED_LOG_FINALS.contains(&row.spec.log_final));
+            assert!(rows::EXTENDED_LOG_ARITIES.contains(&row.spec.log_arity));
+            check_row(row);
+            assert!(seen.insert(row.spec), "{:?}", row.spec);
+        }
+    }
+    assert_eq!(extended.len(), 12);
+}
+
+/// The AIR optimization's committed CSV.
+fn committed_air_opt() -> Vec<Record> {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/benchmarks/2026-12-09-prover-a-air-opt.csv");
+    table::read(&path).expect("the AIR optimization CSV")
+}
+
+/// The Winterfell comparison quotes the current winners: for PoL in the
+/// conjectured and proven-JB regimes, the measured bytes of the AIR
+/// optimization row with the fewest expected bytes, and their ratio to the
+/// exploration's estimate; never a superseded figure of the matrix.
+#[test]
+fn winterfell_comparison_quotes_the_current_winners() {
+    let after = committed_air_opt();
+    let text = pq_bench::report::winterfell_comparison(&committed(), &after);
+    for regime in ["conjectured", "proven-JB"] {
+        let winner = after
+            .iter()
+            .filter(|r| r.get("statement") == "PoL" && r.get("regime") == regime)
+            .min_by(|a, b| {
+                let m = |r: &Record| r.num("model_bytes").expect("expected bytes");
+                m(a).total_cmp(&m(b))
+            })
+            .expect("a PoL winner");
+        let bytes = winner.num("bytes_mean").expect("measured");
+        let quoted = format!("**{} B**", pq_bench::report::group(bytes));
+        assert!(text.contains(&quoted), "{regime}: {quoted} in {text}");
+        let ratio = format!("{:.2}×", bytes / pq_bench::report::WINTERFELL_ZK_POL_BYTES);
+        assert!(text.contains(&ratio), "{regime}: {ratio} in {text}");
+    }
+    // The pre-optimization extended winners are not quoted as the smallest.
+    assert!(
+        !text.contains("98 950") && !text.contains("178 155"),
+        "{text}"
+    );
+}
+
+/// The zero-knowledge accounting: per field, the margin `s − log2 L − 128`
+/// at the largest `L` of every measured row with a claimed level, and the
+/// abort term, by the calculator; the README and the spec quote the same
+/// margins.
+#[test]
+fn zk_accounting_margins_are_the_calculators() {
+    let before = committed();
+    let after = committed_air_opt();
+    let text = pq_bench::report::zk_accounting(&before, &after);
+    let mut margins = Vec::new();
+    for (field, name, salt_bits) in [("GL", "Goldilocks", 191.0), ("KB", "KoalaBear", 154.0)] {
+        let margin = before
+            .iter()
+            .chain(&after)
+            .filter(|r| {
+                r.get("ext").starts_with(field)
+                    && r.get("status") == "feasible"
+                    && !r.get("bytes_mean").is_empty()
+            })
+            .map(|r| r.num("salt_bits").unwrap() - r.num("log2_leaves").unwrap())
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            (margin - salt_bits + 22.05).abs() < 0.01,
+            "{name}: margin {margin}"
+        );
+        let spare = format!("{:.2}", margin - TARGET_BITS);
+        assert!(
+            text.contains(&format!("| {name} |")) && text.contains(&format!("| {spare} |")),
+            "{name}: {spare} in {text}"
+        );
+        margins.push(spare);
+    }
+    // The abort is far below 2^-128 on both fields.
+    assert!(
+        text.contains("2^-1024.0") && text.contains("2^-991.6"),
+        "{text}"
+    );
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let readme = std::fs::read_to_string(root.join("README.md")).expect("README");
+    let spec = std::fs::read_to_string(root.join("spec/pq-statements.md")).expect("spec");
+    let quoted = format!(
+        "{} bits on Goldilocks and {} bits on KoalaBear",
+        margins[0], margins[1]
+    );
+    assert!(readme.contains(&quoted), "README: {quoted}");
+    assert!(spec.replace('\n', " ").contains(&quoted), "spec: {quoted}");
+}
