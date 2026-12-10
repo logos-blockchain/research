@@ -730,6 +730,7 @@ dependencies = [
 name = "pq-prover"
 version = "0.1.0"
 dependencies = [
+ "chacha20",
  "p3-air",
  "p3-batch-stark",
  "p3-challenger",
@@ -750,6 +751,7 @@ dependencies = [
  "pq-primitives",
  "pq-statements",
  "rand",
+ "rayon",
 ]
 
 [[package]]

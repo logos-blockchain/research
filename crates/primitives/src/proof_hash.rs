@@ -9,7 +9,9 @@
 //! `D..W − 1`; a node permutes `l ‖ r ‖ 1 ‖ 0^{W−2D−1}`.
 //!
 //! The RNG hedge stream ([`proof_rng_stream`]) is the reference of the
-//! prover's random generators.
+//! prover's random generators, the counter-mode stream
+//! ([`proof_rng_ctr_stream`]) the reference of its counter-mode bulk
+//! randomness.
 //!
 //! The prover's Plonky3 types (crate `pq-prover`) must give the same outputs.
 
@@ -71,6 +73,40 @@ pub fn proof_rng_stream<S: Suite>(input: &[S::F], n: usize) -> Vec<S::F> {
             S::permute(&mut state);
         }
         out.extend(state[d..w - 1].iter().take(n - out.len()));
+    }
+    out
+}
+
+/// Elements of a block of the counter-mode bulk stream: `W − 1 − D` (7 on
+/// Goldilocks, 14 on KoalaBear), the output lanes `D..W − 1`.
+pub const fn proof_rng_ctr_block<S: Suite>() -> usize {
+    S::WIDTH - 1 - S::DIGEST_LEN
+}
+
+/// Blocks `first, first + 1, …, first + n − 1` of the counter-mode bulk
+/// stream of §1.5 (`PROOF_RNG_CTR_V1`) keyed by `key` (`D` elements),
+/// concatenated: block `i` is `P2(x)[D..W − 1]` with
+/// `x = [i] ‖ tag(PROOF_RNG_CTR_V1) ‖ key ‖ 0^{W − 2D − 1} ‖ [1]`, `P2` the
+/// Poseidon2 permutation of the suite's field and width
+/// ([`Suite::poseidon2_permute`], in every suite). Panics unless `key` has
+/// `D` elements and every block index is below `p`.
+pub fn proof_rng_ctr_stream<S: Suite>(key: &[S::F], first: u64, n: usize) -> Vec<S::F> {
+    let (w, d) = (S::WIDTH, S::DIGEST_LEN);
+    assert_eq!(key.len(), d, "counter-mode key: D elements");
+    assert!(
+        first.saturating_add(n as u64) <= S::F::ORDER_U64,
+        "counter-mode block index below p"
+    );
+    let tag = crate::dst_tag::<S>(Dst::ProofRngCtrV1);
+    let mut out = Vec::with_capacity(n * proof_rng_ctr_block::<S>());
+    for i in first..first + n as u64 {
+        let mut x = vec![S::F::ZERO; w];
+        x[0] = S::F::from_u64(i);
+        x[1..d].copy_from_slice(&tag);
+        x[d..2 * d].copy_from_slice(key);
+        x[w - 1] = S::F::ONE;
+        S::poseidon2_permute(&mut x);
+        out.extend_from_slice(&x[d..w - 1]);
     }
     out
 }

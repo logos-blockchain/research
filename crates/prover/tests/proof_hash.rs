@@ -813,7 +813,10 @@ impl<F: PrimeField64> Shapes<F> {
             .filter(|d| {
                 !matches!(
                     d,
-                    Dst::ProofLeafV1 | Dst::ProofTranscriptV1 | Dst::ProofRngV1
+                    Dst::ProofLeafV1
+                        | Dst::ProofTranscriptV1
+                        | Dst::ProofRngV1
+                        | Dst::ProofRngCtrV1
                 )
             })
             .map(dst_tag::<S>)

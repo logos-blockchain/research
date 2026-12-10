@@ -117,9 +117,10 @@ fn panic_message(payload: &(dyn Any + Send)) -> Option<&str> {
 /// inputs `byte_inputs`) and its attempt count: the binding built
 /// ([`ZkConfig::binding`]; byte inputs not the statement's are
 /// [`ZkProveError::ByteInputs`]) and the trace checked once, then, for
-/// attempt `a = 0, 1, …`, a fresh configuration from the root of
-/// `binding ‖ [a] ‖ publics ‖ witness ‖ entropy()`, its transcript bound by
-/// `binding`, proves it; the proof is
+/// attempt `a = 0, 1, …`, a fresh
+/// configuration whose bulk generators ([`ZkConfig::bulk_rng`]) fork from
+/// the root of `binding ‖ [a] ‖ publics ‖ witness ‖ entropy()`, its
+/// transcript bound by `binding`, proves it; the proof is
 /// replayed ([`replay`]) and returned if its challenges are good
 /// ([`Challenges::is_good`], always required) and `accept` takes them:
 /// `accept` can only add conditions, never release a proof with `α` in a
@@ -397,7 +398,7 @@ where
         root: &mut ProofRng<S>,
         binding: &Binding<S::F>,
     ) -> Self {
-        config.stark_config(root, config.challenger(binding))
+        config.attempt_stark_config(root, config.challenger(binding))
     }
 
     fn replay_proof(

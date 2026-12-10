@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+chacha20.workspace = true
 p3-air.workspace = true
 p3-batch-stark.workspace = true
 p3-challenger.workspace = true
@@ -25,13 +26,16 @@ pq-primitives.workspace = true
 pq-statements.workspace = true
 # Operating-system entropy for the RNG hedge (`SysRng`).
 rand = { workspace = true, features = ["sys_rng"] }
+# The bulk randomness generated in parallel (feature `parallel`).
+rayon = { workspace = true, optional = true }
 
 [features]
-# Multi-threaded proof-of-work search (rayon).
-parallel = ["p3-maybe-rayon/parallel"]
+# Multi-threaded proof-of-work search and bulk randomness (rayon).
+parallel = ["p3-maybe-rayon/parallel", "dep:rayon"]
 
 [dev-dependencies]
 p3-goldilocks.workspace = true
 p3-koala-bear.workspace = true
 postcard.workspace = true
 rand = { workspace = true, features = ["std_rng"] }
+rayon.workspace = true

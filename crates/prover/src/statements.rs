@@ -31,7 +31,7 @@ use pq_statements::transfer::{TransferOutputs, TransferPublic, TransferShape, Tr
 
 use crate::binding::{StatementId, circuit_digest};
 use crate::retry::{self, Challenges, ReplayConfig};
-use crate::rng::os_entropy;
+use crate::rng::{BulkRng, os_entropy};
 use crate::zk::{
     ZkConfig, ZkFriMmcs, ZkKey, ZkMmcs, ZkParams, ZkProof, ZkProveError, ZkStarkConfig,
 };
@@ -81,6 +81,13 @@ where
     /// The configuration.
     pub fn config(&self) -> &ZkConfig<S, EF, W, D, SALT> {
         &self.config
+    }
+
+    /// This prepared circuit proving with the bulk generator `bulk`
+    /// ([`ZkConfig::with_bulk_rng`]; the key does not depend on it).
+    pub fn with_bulk_rng(mut self, bulk: BulkRng) -> Self {
+        self.config = self.config.with_bulk_rng(bulk);
+        self
     }
 
     /// The circuit.
@@ -167,6 +174,12 @@ macro_rules! zk_statement {
             /// The prepared circuit.
             pub fn prepared(&self) -> &ZkPrepared<S, EF, W, D, SALT> {
                 &self.0
+            }
+
+            /// This statement proving with the bulk generator `bulk`
+            /// ([`ZkConfig::with_bulk_rng`]).
+            pub fn with_bulk_rng(self, bulk: BulkRng) -> Self {
+                Self(self.0.with_bulk_rng(bulk))
             }
         }
     };

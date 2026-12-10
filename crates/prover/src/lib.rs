@@ -12,8 +12,10 @@
 //! - [`ProofHashTypes`]: these types pinned per suite (review S3: GL width
 //!   12, digest and capacity 4; KB width 24, digest and capacity 9).
 //!
-//! - [`ProofRng`]: the random generators of spec §1.5 (*RNG hedge*), the
-//!   `PROOF_RNG_V1` sponge read as a stream.
+//! - [`ProofRng`]: the random generators of spec §1.5 (*RNG hedge*, *Bulk
+//!   randomness*): the `PROOF_RNG_V1` sponge read as a stream, and the bulk
+//!   generators ([`BulkRng`]: counter-mode Poseidon2 or ChaCha12) an
+//!   attempt's forks switch to once keyed from it.
 //! - [`ZkConfig`]: the zero-knowledge configuration (hiding FRI PCS over
 //!   hiding Merkle trees of the proof hash, `SALT_ELEMS` 3 / 5), with public
 //!   salts for the verifier key's preprocessed commitment (R2), hedged
@@ -40,7 +42,7 @@ mod zk;
 pub use binding::{Binding, ByteInputsError, ConfigParams, StatementId, circuit_digest};
 pub use challenger::ProofChallenger;
 pub use proof_hash::{ProofCompression, ProofLeafHasher};
-pub use rng::{ProofRng, os_entropy};
+pub use rng::{BulkRng, ProofRng, os_entropy};
 pub use zk::{
     GlZkConfig, KbZkConfig, ZkConfig, ZkFriMmcs, ZkKey, ZkMmcs, ZkParams, ZkPcs, ZkProof,
     ZkProveError, ZkStarkConfig, salt_elems,

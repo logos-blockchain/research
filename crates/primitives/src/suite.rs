@@ -55,6 +55,18 @@ pub trait Suite: private::Sealed + Clone + Copy + Send + Sync + 'static {
     /// Plonky3's scalar RPO lane by lane. Panics unless `state.len() == WIDTH`.
     fn permute_packed(state: &mut [<Self::F as Field>::Packing]);
 
+    /// Poseidon2 of the suite's field and width with Plonky3's default
+    /// constants (Poseidon2-GL-12 or Poseidon2-KB-24), whatever the suite's
+    /// own permutation: the permutation of the prover's counter-mode bulk
+    /// randomness (spec §1.5, `PROOF_RNG_CTR_V1`). On `gl-p2` and `kb-p2` it
+    /// is [`Self::permute`]. Panics unless `state.len() == WIDTH`.
+    fn poseidon2_permute(state: &mut [Self::F]);
+
+    /// [`Self::poseidon2_permute`] on every lane of a state of the field's
+    /// packing (Plonky3's packed Poseidon2). Panics unless
+    /// `state.len() == WIDTH`.
+    fn poseidon2_permute_packed(state: &mut [<Self::F as Field>::Packing]);
+
     /// Tagged sponge hash of a variable-length input (spec §1.2).
     fn hash(dst: Dst, input: &[Self::F]) -> Digest<Self::F> {
         sponge::hash::<Self>(dst, input)
@@ -118,8 +130,8 @@ impl<F> Digest<F> {
 
 /// Domain separation tags: the 13 statement tags, named after the circom constants
 /// (`misc/constants.circom`), the wallet tag `REWARD_RANDOMNESS_V1` (spec §11.3),
-/// then three reserved for proof-system hashing (spec §1.5). No statement uses the
-/// last four.
+/// then four reserved for proof-system hashing (spec §1.5). No statement uses the
+/// last five.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Dst {
     Empty,
@@ -144,11 +156,14 @@ pub enum Dst {
     /// Reserved: the prover's RNG hedge (spec §1.5); never absorbed by a
     /// transcript or a Merkle tree.
     ProofRngV1,
+    /// Reserved: the prover's counter-mode bulk randomness (spec §1.5); never
+    /// absorbed by a transcript or a Merkle tree.
+    ProofRngCtrV1,
 }
 
 impl Dst {
     /// Every tag, in declaration order: `Dst::ALL[d as usize] == d`.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Empty,
         Self::Kdf,
         Self::NfKdfV1,
@@ -166,6 +181,7 @@ impl Dst {
         Self::ProofLeafV1,
         Self::ProofTranscriptV1,
         Self::ProofRngV1,
+        Self::ProofRngCtrV1,
     ];
 
     /// The ASCII name: exactly as in the circom circuits for the statement tags
@@ -189,6 +205,7 @@ impl Dst {
             Self::ProofLeafV1 => b"PROOF_LEAF_V1",
             Self::ProofTranscriptV1 => b"PROOF_TRANSCRIPT_V1",
             Self::ProofRngV1 => b"PROOF_RNG_V1",
+            Self::ProofRngCtrV1 => b"PROOF_RNG_CTR_V1",
         }
     }
 }
@@ -198,7 +215,8 @@ macro_rules! suite {
         $(#[$doc:meta])*
         $suite:ident, $name:literal, $field:ty, $width:literal, $digest:literal,
         $secret:literal, $ticket:literal, $perm:ty, $ctor:expr,
-        packed: $packed_perm:ty, $packed_ctor:expr
+        packed: $packed_perm:ty, $packed_ctor:expr,
+        poseidon2: $p2_perm:ty, $p2_ctor:expr
     ) => {
         $(#[$doc])*
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -244,6 +262,22 @@ macro_rules! suite {
                 PERM.get_or_init(|| $packed_ctor).permute_mut(state);
             }
 
+            fn poseidon2_permute(state: &mut [$field]) {
+                static PERM: OnceLock<$p2_perm> = OnceLock::new();
+                let state: &mut [$field; $width] = state
+                    .try_into()
+                    .expect("poseidon2_permute: state length must equal WIDTH");
+                PERM.get_or_init(|| $p2_ctor).permute_mut(state);
+            }
+
+            fn poseidon2_permute_packed(state: &mut [<$field as Field>::Packing]) {
+                static PERM: OnceLock<$p2_perm> = OnceLock::new();
+                let state: &mut [<$field as Field>::Packing; $width] = state
+                    .try_into()
+                    .expect("poseidon2_permute_packed: state length must equal WIDTH");
+                PERM.get_or_init(|| $p2_ctor).permute_mut(state);
+            }
+
             fn dst_tags() -> &'static TagTable<$field> {
                 static TAGS: OnceLock<TagTable<$field>> = OnceLock::new();
                 TAGS.get_or_init(sponge::derive_tags::<Self>)
@@ -256,7 +290,8 @@ suite!(
     /// Goldilocks, Poseidon2 width 12, Plonky3 default constants.
     GlP2, "gl-p2", Goldilocks, 12, 4, 3, 3,
     Poseidon2Goldilocks<12>, default_goldilocks_poseidon2_12(),
-    packed: Poseidon2Goldilocks<12>, default_goldilocks_poseidon2_12()
+    packed: Poseidon2Goldilocks<12>, default_goldilocks_poseidon2_12(),
+    poseidon2: Poseidon2Goldilocks<12>, default_goldilocks_poseidon2_12()
 );
 suite!(
     /// Goldilocks, Rescue-Prime Optimized width 12 (eprint 2022/1577).
@@ -264,20 +299,23 @@ suite!(
     RpoGoldilocks, RpoGoldilocks::from_standard_constants(),
     // Lane by lane: an AVX2 packed Goldilocks mul costs ≈ 4 scalar muls, so
     // `CirculantRpo::gl_rpo` lost (PoL prove 3328 ms vs 2369 ms lane by lane).
-    packed: Lanes<RpoGoldilocks>, Lanes(RpoGoldilocks::from_standard_constants())
+    packed: Lanes<RpoGoldilocks>, Lanes(RpoGoldilocks::from_standard_constants()),
+    poseidon2: Poseidon2Goldilocks<12>, default_goldilocks_poseidon2_12()
 );
 suite!(
     /// KoalaBear, Poseidon2 width 24, Plonky3 default constants.
     KbP2, "kb-p2", KoalaBear, 24, 9, 6, 5,
     Poseidon2KoalaBear<24>, default_koalabear_poseidon2_24(),
-    packed: Poseidon2KoalaBear<24>, default_koalabear_poseidon2_24()
+    packed: Poseidon2KoalaBear<24>, default_koalabear_poseidon2_24(),
+    poseidon2: Poseidon2KoalaBear<24>, default_koalabear_poseidon2_24()
 );
 suite!(
     /// KoalaBear, Rescue-Prime Optimized width 24 with 8 rounds
     /// ([`KbRpoPermutation`], spec §1.1).
     KbRpo, "kb-rpo", KoalaBear, 24, 9, 6, 5,
     KbRpoPermutation, KbRpoPermutation::new(),
-    packed: CirculantRpo<KoalaBear, 24, 3>, CirculantRpo::kb_rpo()
+    packed: CirculantRpo<KoalaBear, 24, 3>, CirculantRpo::kb_rpo(),
+    poseidon2: Poseidon2KoalaBear<24>, default_koalabear_poseidon2_24()
 );
 
 /// `permute` applied to each lane of the packed state `state` in turn: lane

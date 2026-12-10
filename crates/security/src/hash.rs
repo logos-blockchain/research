@@ -21,7 +21,7 @@
 //!   meet-in-the-middle between forward hashes and inverse chains, at the
 //!   digest's birthday bound (security review S3);
 //! - the IV hit of spec §1.5: a permutation output hitting one of at most
-//!   `16p` starting capacities, `≤ 16/p^{D−1}` per query.
+//!   `16p + 1 ≤ 17p` starting capacities, `≤ 17/p^{D−1}` per query.
 //!
 //! The reported term is their minimum, capped at the permutations' design
 //! level of 128 bits (spec §1.1, §1.2: the KoalaBear generic 139.95 is
@@ -163,7 +163,7 @@ impl HashConfig {
             ("sponge-capacity", birthday(self.sponge_capacity)),
             ("duplex-capacity", birthday(self.duplex_capacity)),
             compression,
-            ("iv-hit", (self.digest - 1) as f64 * lp - 4.0),
+            ("iv-hit", (self.digest - 1) as f64 * lp - 17f64.log2()),
         ];
         let (binding, generic_bits) = terms
             .into_iter()

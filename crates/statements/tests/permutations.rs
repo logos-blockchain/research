@@ -128,6 +128,7 @@ fn permutation_counts<S: Suite>() {
                     Dst::ProofLeafV1
                         | Dst::ProofTranscriptV1
                         | Dst::ProofRngV1
+                        | Dst::ProofRngCtrV1
                         | Dst::RewardRandomnessV1
                 ),
                 "{}: a checker hashes with the reserved {dst:?}",
