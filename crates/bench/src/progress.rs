@@ -243,6 +243,12 @@ impl Progress {
         )
     }
 
+    /// Logs a note of the current phase (a child's timeout).
+    pub fn note(&mut self, what: &str) {
+        let line = format!("{} [{}] {what}", now(), self.phase);
+        self.write(&line);
+    }
+
     /// Logs a finished row.
     pub fn row(&mut self, rec: &Record, how: Done) {
         self.done += 1;

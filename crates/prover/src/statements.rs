@@ -106,6 +106,11 @@ where
     }
 
     /// [`ZkConfig::prove_with`] with the prepared circuit, key and digest.
+    ///
+    /// Without the trace check (the release default,
+    /// [`ZkConfig::with_trace_check`]), a witness the circuit does not accept
+    /// still yields a returned proof, which verification rejects: validate
+    /// the witness first, as [`ZkTransfer`], [`ZkPol`] and [`ZkPoq`] do.
     pub fn prove(
         &self,
         publics: &[S::F],

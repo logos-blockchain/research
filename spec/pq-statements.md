@@ -436,21 +436,23 @@ for bit, whatever the thread count (the references: `proof_rng_ctr_stream` of
 `pq-primitives`, and `ChaCha12Rng` itself). Neither generator is run, bound (§2.6 O6) or
 seen by a verifier: a proof made with either is verified identically, and the generator
 is a prover setting, not part of the configuration list. Prover A's default is ChaCha12
-in every suite: measured on the 16 performance-core threads of the benchmark machine
-(PoL and ZKTransfer, log blowup 1–3, proven-JB), it proves faster than counter mode on
-`gl-p2` (7–11 %), `gl-rpo` (up to 6 %, on most rows) and `kb-p2` (up to 10 %, on most
-rows), and within the noise on `kb-rpo` (the two within 2 % in total, either one ahead
-from run to run), where counter-mode Poseidon2 is also a valid choice; it adds
-no primitive to any suite's trust base, as ChaCha12 is already the hiding PCS's.
+in every suite: it proved faster than counter mode on `gl-p2`, `gl-rpo` and `kb-p2`, and
+within the noise on `kb-rpo`, where counter-mode Poseidon2 is also a valid choice (the
+measurements: the 2026-12-10 benchmark document, `docs/benchmarks`); and it adds no
+primitive to any suite's trust base, as ChaCha12 is already the hiding PCS's.
 
 Security assumption of each (a computational term of the zero-knowledge accounting
 below, one per bulk generator of a proof, i.e. three per attempt):
 
 - *Counter-mode Poseidon2*: `F_k(i) = P2([i] ‖ tag ‖ k ‖ 0 ‖ 1)[D..W−1]`, a truncated
   keyed permutation in counter mode, is a pseudorandom function of `i` under the secret
-  key `k`. With `P2` a random permutation, `q` permutation queries find the key with
-  probability about `q/p^D` (`p^D ≈ 2^256` on Goldilocks, `2^278.9` on KoalaBear: at most
-  `2^-128`, resp. `2^-150.9`, at `q = 2^128`), and two of a proof's `C < 2^24` blocks
+  key `k`. The key is a function of the fork's 32-byte seed, whose min-entropy is
+  `≈ 256` bits on Goldilocks (4 words) and `8 · log2 p ≈ 247.9` bits on KoalaBear (8
+  words, the same as a ChaCha12 key's). With `P2` a random permutation, `q` permutation
+  queries find the key with probability about `q / min(p^D, 2^{H})`, `H` the seed's
+  min-entropy (`p^D ≈ 2^256` on Goldilocks, `2^278.9` on KoalaBear): at most `2^-128` on
+  Goldilocks and `2^-119.9` on KoalaBear at `q = 2^128`, the same bound as for the
+  ChaCha12 keys; and two of a proof's `C < 2^24` blocks
   collide on the `D + 1` lanes the stream never reveals (`0..D` and `W − 1`) with
   probability about `C²/p^{D+1}`, below `2^-260`. Beyond the sponge assumption of the hedge, this needs `P2`
   to have no exploitable relation between permutation inputs that differ only in the
@@ -647,7 +649,7 @@ integer and becomes one element. A chunk is below `2^56` resp. `2^24`, hence bel
 so nothing is reduced. The empty input gives no element. Used for the DST names (§1.3)
 and the byte inputs `msg` and `k_part_*` (§2.5). It has no length encoding and is not
 injective across lengths: `"A"` and `"A\0"` give the same elements. Every use has a
-fixed length (the 17 DST names; `msg` 32 bytes; `k_part_one`, `k_part_two` 16 bytes
+fixed length (the 18 DST names; `msg` 32 bytes; `k_part_one`, `k_part_two` 16 bytes
 each), and a byte input is absorbed only at its fixed length or length-prefixed; the
 Fiat–Shamir transcript does both (its byte length, then the elements, §2.6 O6).
 

@@ -584,6 +584,12 @@ where
     }
 
     /// [`Self::prove_with`] with a key set up afresh.
+    ///
+    /// Without the trace check (the release default,
+    /// [`Self::with_trace_check`]), a witness the circuit does not accept
+    /// still yields a returned proof, which verification rejects: validate
+    /// the witness first, as the statement provers ([`crate::statements`])
+    /// do.
     pub fn prove(
         &self,
         circuit: &Circuit<S>,
@@ -606,6 +612,12 @@ where
     /// ([`Self::binding`]; byte inputs not the statement's are
     /// [`ZkProveError::ByteInputs`]); the hedge absorbs `witness` as given:
     /// the circuit's witness vector (spec §1.5, item 4).
+    ///
+    /// Without the trace check (the release default,
+    /// [`Self::with_trace_check`]), a witness the circuit does not accept
+    /// still yields a returned proof, which verification rejects: validate
+    /// the witness first, as the statement provers ([`crate::statements`])
+    /// do.
     pub fn prove_with(
         &self,
         circuit: &Circuit<S>,

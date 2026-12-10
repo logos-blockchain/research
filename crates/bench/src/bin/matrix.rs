@@ -9,7 +9,7 @@
 //! RUSTFLAGS="-C target-cpu=native" cargo run --release -p pq-bench --bin matrix -- \
 //!     [--query-pow 16] [--max-grinding 16] [--reps 3] [--out docs/benchmarks] [--csv <stem>] \
 //!     [--sections main,poq,baseline,grinding,fri-shape,model-check,fri-extended,air-opt] \
-//!     [--keys <row key>,… [--phase <name>]] [--pool-cpus 0-15|all] [--one-cpus 0-15] [--dry-run]
+//!     [--keys <row key>,… [--phase <name>]] [--pool-cpus 0-15|all] [--one-cpus 0-15|all] [--child-timeout 1800] [--dry-run]
 //! cargo run --release -p pq-bench --bin matrix -- --markdown [--out docs/benchmarks]
 //! ```
 //!
@@ -17,8 +17,10 @@
 //!   (`BulkRng`: counter-mode Poseidon2 and ChaCha12), each by two child
 //!   processes of this binary (its peak memory is the child's `getrusage`
 //!   maximum resident set):
-//!   - one with `RAYON_NUM_THREADS=1` making one proof ("1 thr"; unpinned
-//!     as in the earlier matrices, or pinned to `--one-cpus`);
+//!   - one with `RAYON_NUM_THREADS=1` making one proof ("1 thr"), pinned
+//!     to the same performance cores (`--one-cpus` to set them,
+//!     `--one-cpus all` to leave it unpinned, as the 2026-12-09 matrices
+//!     were);
 //!   - one on the pool making a warm-up proof then `--reps` proofs: the
 //!     whole child process pinned (`sched_setaffinity`, before rayon
 //!     starts) to the pool CPUs with `RAYON_NUM_THREADS` their count. The
@@ -28,6 +30,11 @@
 //!     16 E-cores, CPUs 16–31, are left out), `--pool-cpus` to set them,
 //!     `--pool-cpus all` for rayon's default pool unpinned (also the
 //!     fallback on a machine without hybrid cores).
+//!
+//!   A child that runs longer than `--child-timeout` seconds (1 800 by
+//!   default) is killed: its row is recorded unbuildable (`timeout`) and a
+//!   `timeout` line goes to the progress log. A CPU list that is not online
+//!   aborts the run before the first row.
 //!
 //!   The children of the two generators alternate from row to row. The
 //!   row's prove times are the generator faster in the pool (column
@@ -41,7 +48,9 @@
 //!   optimization's configurations (`rows::air_opt_rows`, picked from the
 //!   AIR-version-1 matrix CSV `2026-12-09-prover-a-matrix.csv`). `--keys`
 //!   measures the named rows alone, as the phase `--phase` (`keys` by
-//!   default; `calibration` for a calibration run).
+//!   default; `calibration` for a calibration run), into
+//!   `target/pq-bench/<phase>.csv` unless `--csv` names a CSV, so that a
+//!   calibration never lands in the run's CSV.
 //! - `--query-pow` and `--max-grinding` are the main matrix's budgets, passed
 //!   to `pq_security::tune` (the query proof of work; the cap on every other
 //!   site, also capped by the field's proof-of-work limit). The PoQ, FRI
@@ -79,6 +88,9 @@ const FAST_STEM: &str = "2026-12-10-prover-a-fast";
 struct Args {
     out: PathBuf,
     csv: String,
+    /// Whether `--csv` was given.
+    csv_set: bool,
+    child_timeout: u64,
     query_pow: usize,
     max_grinding: usize,
     reps: usize,
@@ -152,6 +164,8 @@ fn args() -> Args {
     let mut a = Args {
         out: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/benchmarks"),
         csv: FAST_STEM.to_string(),
+        csv_set: false,
+        child_timeout: 1800,
         query_pow: QUERY_POW,
         max_grinding: MAX_GRINDING,
         reps: 3,
@@ -159,7 +173,7 @@ fn args() -> Args {
         keys: Vec::new(),
         phase: "keys".to_string(),
         pool_cpus: performance_cores(),
-        one_cpus: None,
+        one_cpus: performance_cores(),
         dry_run: false,
         markdown: false,
         child: None,
@@ -173,7 +187,13 @@ fn args() -> Args {
         let mut value = || it.next().unwrap_or_else(|| panic!("{flag}: missing value"));
         match flag.as_str() {
             "--out" => a.out = PathBuf::from(value()),
-            "--csv" => a.csv = value(),
+            "--csv" => {
+                a.csv = value();
+                a.csv_set = true;
+            }
+            "--child-timeout" => {
+                a.child_timeout = value().parse().expect("--child-timeout: seconds");
+            }
             "--query-pow" => a.query_pow = value().parse().expect("--query-pow: bits"),
             "--max-grinding" => a.max_grinding = value().parse().expect("--max-grinding: bits"),
             "--reps" => a.reps = value().parse().expect("--reps: a count"),
@@ -195,7 +215,11 @@ fn args() -> Args {
             }
             "--one-cpus" => {
                 let v = value();
-                a.one_cpus = Some(parse_cpus(&v).unwrap_or_else(|| panic!("--one-cpus: {v}")));
+                a.one_cpus = if v == "all" {
+                    None
+                } else {
+                    Some(parse_cpus(&v).unwrap_or_else(|| panic!("--one-cpus: {v}")))
+                };
             }
             "--dry-run" => a.dry_run = true,
             "--markdown" => a.markdown = true,
@@ -211,7 +235,7 @@ fn args() -> Args {
             "--progress" => a.progress = PathBuf::from(value()),
             _ => panic!(
                 "unknown flag {flag} (--out, --csv, --query-pow, --max-grinding, --reps, \
-                 --sections, --keys, --phase, --pool-cpus, --one-cpus, --dry-run, --markdown, --progress)"
+                 --sections, --keys, --phase, --pool-cpus, --one-cpus, --child-timeout, --dry-run, --markdown, --progress)"
             ),
         }
     }
@@ -224,7 +248,7 @@ fn main() {
         if let Some(cpus) = &a.pin {
             // Before anything starts a thread: rayon's workers inherit it.
             if let Err(e) = pin_to(cpus) {
-                let result: Result<Measured, String> = Err(e);
+                let result: Result<Measured, String> = Err(format!("{PIN_ERROR}{e}"));
                 println!("{}", serde_json::to_string(&result).expect("serialize"));
                 return;
             }
@@ -239,9 +263,23 @@ fn main() {
         markdown(&a);
         return;
     }
+    if !a.dry_run {
+        for (what, cpus) in [("--pool-cpus", &a.pool_cpus), ("--one-cpus", &a.one_cpus)] {
+            if let Some(cpus) = cpus {
+                check_cpus(cpus).unwrap_or_else(|e| panic!("{what}: {e}"));
+            }
+        }
+    }
+    let csv = if !a.keys.is_empty() && !a.csv_set {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../target/pq-bench/{}.csv", a.phase))
+    } else {
+        a.out.join(format!("{}.csv", a.csv))
+    };
     let instances = Instances::build();
     let mut run = Runner {
-        csv: a.out.join(format!("{}.csv", a.csv)),
+        csv,
+        child_timeout: std::time::Duration::from_secs(a.child_timeout),
         reps: a.reps,
         dry_run: a.dry_run,
         pool_cpus: a.pool_cpus.clone(),
@@ -261,6 +299,10 @@ fn main() {
             cpus_string(cpus)
         ),
         None => eprintln!("pool: rayon's default pool, unpinned"),
+    }
+    match &run.one_cpus {
+        Some(cpus) => eprintln!("one thread: pinned to CPUs {}", cpus_string(cpus)),
+        None => eprintln!("one thread: unpinned"),
     }
     if !a.keys.is_empty() {
         let rows: Vec<Row> = a
@@ -396,6 +438,8 @@ struct Runner {
     pool_cpus: Option<Vec<usize>>,
     /// The one-thread children's CPUs (`None`: unpinned).
     one_cpus: Option<Vec<usize>>,
+    /// The longest a child may run.
+    child_timeout: std::time::Duration,
     records: Vec<Record>,
     progress: Progress,
     /// Whether the next measured row runs ChaCha12's children first.
@@ -481,6 +525,13 @@ impl Runner {
                         );
                     }
                     Err(e) => {
+                        assert!(
+                            !e.starts_with(PIN_ERROR),
+                            "{key}: {e} (aborting: no row can be measured)"
+                        );
+                        if e.starts_with(TIMEOUT) {
+                            self.progress.note(&format!("{key}: {e}"));
+                        }
                         let mut failed = row.clone();
                         failed.status = pq_bench::Status::Unbuildable(e.clone());
                         rec = table::record(&failed, None, None);
@@ -518,7 +569,13 @@ impl Runner {
             ones.push(if pool_only {
                 None
             } else {
-                Some(spawn(key, 1, Threads::One(self.one_cpus.as_deref()), bulk)?)
+                Some(spawn(
+                    key,
+                    1,
+                    Threads::One(self.one_cpus.as_deref()),
+                    bulk,
+                    self.child_timeout,
+                )?)
             });
         }
         let mut runs = Vec::new();
@@ -528,6 +585,7 @@ impl Runner {
                 self.reps,
                 Threads::Pool(self.pool_cpus.as_deref()),
                 bulk,
+                self.child_timeout,
             )?;
             runs.push(GeneratorRun { bulk, one, pool });
         }
@@ -545,9 +603,36 @@ enum Threads<'a> {
     Pool(Option<&'a [usize]>),
 }
 
+/// The prefix of a child's error when it could not pin itself.
+const PIN_ERROR: &str = "pin: ";
+/// The prefix of the error of a child killed after the timeout.
+const TIMEOUT: &str = "timeout";
+
+/// Checks that every CPU of `cpus` is online
+/// (`/sys/devices/system/cpu/online`) and that a thread can be pinned to
+/// them.
+fn check_cpus(cpus: &[usize]) -> Result<(), String> {
+    if let Ok(list) = std::fs::read_to_string("/sys/devices/system/cpu/online") {
+        let online = parse_cpus(&list).ok_or_else(|| format!("online CPUs: {list:?}"))?;
+        if let Some(cpu) = cpus.iter().find(|c| !online.contains(c)) {
+            return Err(format!("CPU {cpu} is not online ({})", list.trim()));
+        }
+    }
+    let cpus = cpus.to_vec();
+    std::thread::spawn(move || pin_to(&cpus))
+        .join()
+        .map_err(|_| "the pinning test panicked".to_string())?
+}
+
 /// Runs this binary as a child measuring `key` with the bulk generator
-/// `bulk` (`reps` proofs) on `threads`.
-fn spawn(key: &str, reps: usize, threads: Threads, bulk: BulkRng) -> Result<Measured, String> {
+/// `bulk` (`reps` proofs) on `threads`; killed after `timeout`.
+fn spawn(
+    key: &str,
+    reps: usize,
+    threads: Threads,
+    bulk: BulkRng,
+    timeout: std::time::Duration,
+) -> Result<Measured, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut cmd = Command::new(exe);
     cmd.args([
@@ -573,7 +658,7 @@ fn spawn(key: &str, reps: usize, threads: Threads, bulk: BulkRng) -> Result<Meas
             cmd.env_remove("RAYON_NUM_THREADS");
         }
     }
-    let out = cmd.output().map_err(|e| e.to_string())?;
+    let out = output_within(cmd, timeout)?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let line = stdout.lines().last().unwrap_or_default();
     match serde_json::from_str::<Result<Measured, String>>(line) {
@@ -587,6 +672,50 @@ fn spawn(key: &str, reps: usize, threads: Threads, bulk: BulkRng) -> Result<Meas
                 .unwrap_or_default()
         )),
     }
+}
+
+/// The output of `cmd`, or an `Err` starting with [`TIMEOUT`] once it has
+/// run for `timeout` (the child is then killed).
+fn output_within(
+    mut cmd: Command,
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let read = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    };
+    let stdout = read(Box::new(child.stdout.take().expect("piped stdout")));
+    let stderr = read(Box::new(child.stderr.take().expect("piped stderr")));
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "{TIMEOUT} after {} s (child killed)",
+                timeout.as_secs()
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
 }
 
 /// The child: sizes the row of `key` again and measures it with the bulk

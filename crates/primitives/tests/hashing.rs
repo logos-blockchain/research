@@ -175,7 +175,7 @@ fn suite_parameters() {
 }
 
 /// The 13 circom DST names (`misc/constants.circom`), the wallet's
-/// `REWARD_RANDOMNESS_V1` (spec §11.3), then the three reserved for proof-system
+/// `REWARD_RANDOMNESS_V1` (spec §11.3), then the four reserved for proof-system
 /// hashing (spec §1.5).
 #[test]
 fn dst_ascii_names() {
