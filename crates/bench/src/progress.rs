@@ -2,12 +2,14 @@
 //! finished row, a header per phase, flushed line by line.
 //!
 //! ```text
-//! <UTC time> [<phase>] <done>/<total> (<pct>%) <statement> <suite> <ext> <regime> b=<blowup> q=<queries> → <bytes> B, prove1 <ms> ms, pool <ms> ms | elapsed <h:mm> ETA <h:mm>
+//! <UTC time> [<phase>] <done>/<total> (<pct>%) <statement> <suite> <ext> <regime> b=<blowup> q=<queries> → <bytes> B, prove1 <ms> ms, pool <ms> ms [<fast generator>; ctr <1 thr>/<pool>, chacha <1 thr>/<pool>] | elapsed <h:mm> ETA <h:mm> run ETA <h:mm>
 //! ```
 //!
 //! The ETA is the mean time of the rows measured so far in the phase times
 //! the rows left; rows resumed from the CSV, copied or skipped count as done
-//! but not in the mean.
+//! but not in the mean. The run ETA is the same over the whole run, its
+//! rows announced first ([`Progress::run_total`]); rows it counts as left
+//! that end up copied or skipped make it an overestimate.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -39,6 +41,12 @@ pub struct Progress {
     measured: usize,
     measured_secs: f64,
     start: Instant,
+    /// The whole run: rows announced, done, measured, and the measured rows'
+    /// seconds.
+    run_total: usize,
+    run_done: usize,
+    run_measured: usize,
+    run_measured_secs: f64,
 }
 
 /// `YYYY-MM-DD HH:MM:SS` UTC of `secs` since the Unix epoch.
@@ -93,7 +101,29 @@ impl Progress {
             measured: 0,
             measured_secs: 0.0,
             start: Instant::now(),
+            run_total: 0,
+            run_done: 0,
+            run_measured: 0,
+            run_measured_secs: 0.0,
         }
+    }
+
+    /// Announces the whole run's `total` rows (every phase), for the run
+    /// ETA; logged as a line.
+    pub fn run_total(&mut self, total: usize) {
+        self.run_total = total;
+        let line = format!("{} [run] start: {total} rows", now());
+        self.write(&line);
+    }
+
+    /// The ETA of the whole run, `?` before any row was measured or without
+    /// an announced total.
+    pub fn run_eta(&self) -> String {
+        if self.run_measured == 0 || self.run_total == 0 {
+            return "?".into();
+        }
+        let left = self.run_total.saturating_sub(self.run_done) as f64;
+        hmm(self.run_measured_secs / self.run_measured as f64 * left)
     }
 
     fn write(&mut self, line: &str) {
@@ -170,10 +200,22 @@ impl Progress {
                 format!("{}: {}", rec.get("status"), rec.get("reason"))
             }
             (how, _) => format!(
-                "{} B, prove1 {} ms, pool {} ms{}",
+                "{} B, prove1 {} ms, pool {} ms{}{}",
                 rec.get("bytes_mean"),
                 or_dash(&rec.get("prove_ms_1t")),
                 or_dash(&rec.get("prove_ms_pool")),
+                if rec.get("fast_rng").is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " [{}; ctr {}/{}, chacha {}/{}]",
+                        rec.get("fast_rng"),
+                        or_dash(&rec.get("prove_ms_1t_ctr")),
+                        or_dash(&rec.get("prove_ms_pool_ctr")),
+                        or_dash(&rec.get("prove_ms_1t_chacha")),
+                        or_dash(&rec.get("prove_ms_pool_chacha")),
+                    )
+                },
                 if how == Done::Copied {
                     format!(" (as {})", rec.get("measured_as"))
                 } else {
@@ -182,7 +224,7 @@ impl Progress {
             ),
         };
         format!(
-            "[{}] {}/{} ({pct:.0}%) {} {} {} {} b={blowup} q={}{shape} → {what} | elapsed {} ETA {}",
+            "[{}] {}/{} ({pct:.0}%) {} {} {} {} b={blowup} q={}{shape} → {what} | elapsed {} ETA {}{}",
             self.phase,
             self.done,
             self.total,
@@ -193,15 +235,23 @@ impl Progress {
             if q.is_empty() { "-".into() } else { q },
             hmm(self.start.elapsed().as_secs_f64()),
             self.eta(),
+            if self.run_total == 0 {
+                String::new()
+            } else {
+                format!(" run ETA {}", self.run_eta())
+            },
         )
     }
 
     /// Logs a finished row.
     pub fn row(&mut self, rec: &Record, how: Done) {
         self.done += 1;
+        self.run_done += 1;
         if let Done::Measured(secs) = how {
             self.measured += 1;
             self.measured_secs += secs;
+            self.run_measured += 1;
+            self.run_measured_secs += secs;
         }
         let line = format!("{} {}", now(), self.line(rec, how));
         self.write(&line);
@@ -236,5 +286,21 @@ mod tests {
         assert_eq!(p.eta(), "0:20");
         assert!(p.line(&rec, Done::Skipped).starts_with("[main] 2/4 (50%)"));
         assert_eq!(hmm(3600.0 * 2.0 + 59.0 * 60.0), "2:59");
+    }
+
+    #[test]
+    fn run_eta_across_phases() {
+        let mut p = Progress::open(None);
+        p.run_total(10);
+        p.phase("main", 4);
+        assert_eq!(p.run_eta(), "?");
+        let rec = Record::default();
+        p.row(&rec, Done::Measured(60.0));
+        p.row(&rec, Done::Copied);
+        p.phase("poq", 6);
+        p.row(&rec, Done::Measured(120.0));
+        // 90 s per measured row, 7 rows left of 10.
+        assert_eq!(p.run_eta(), "0:11");
+        assert!(p.line(&rec, Done::Skipped).ends_with("run ETA 0:11"));
     }
 }

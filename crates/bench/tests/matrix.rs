@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use pq_bench::rows::{self, GRINDING_BUDGETS, LOG_BLOWUPS, MAX_GRINDING, QUERY_POW};
 use pq_bench::table::{self, Record};
 use pq_bench::{Instances, Row, Section, Spec, Statement, Status, SuiteExt, measure};
-use pq_prover::ZkParams;
+use pq_prover::{BulkRng, ZkParams};
 use pq_security::size::size;
 use pq_security::{
     BaseField, Extension, FriShape, HashConfig, Instance, Regime, TARGET_BITS, ZkShape, assess,
@@ -450,7 +450,9 @@ fn sampled_rows_verify_with_a_fresh_key() {
                     })
                 })
                 .unwrap_or_else(|| panic!("a feasible {st:?} {se:?} {regime:?} row"));
-            let m = measure(row, 1).unwrap_or_else(|e| panic!("{:?}: {e}", row.spec));
+            // Both bulk generators, in turn.
+            let bulk = BulkRng::ALL[(i + j) % 2];
+            let m = measure(row, 1, bulk).unwrap_or_else(|e| panic!("{:?}: {e}", row.spec));
             assert!(m.fresh_key_ok, "{:?}", row.spec);
             assert_eq!(m.proofs.len(), 1);
             let b = &m.proofs[0].breakdown;
@@ -766,4 +768,147 @@ fn zk_accounting_margins_are_the_calculators() {
     );
     assert!(readme.contains(&quoted), "README: {quoted}");
     assert!(spec.replace('\n', " ").contains(&quoted), "spec: {quoted}");
+}
+
+/// The fast prover's CSV (`docs/benchmarks/2026-12-10-prover-a-fast.csv`):
+/// every section re-run on the current AIR, every row measured with both
+/// bulk generators. Calculator only, nothing proven. Until the run is
+/// committed there is no such file, and nothing to check.
+///
+/// - Every row is a row the binary builds for its section on the current
+///   AIR, sized again by `rows::evaluate` to the same status and calculator
+///   columns, with no duplicate key; once complete, the section counts are
+///   the matrix's.
+/// - Every measured row verified with a rebuilt key, names the faster
+///   generator (`fast_rng`), carries both generators' pool times (and both
+///   one-thread times outside the grinding trade-off), and reports the
+///   faster's times as its own.
+#[test]
+fn committed_fast_csv_matches_the_calculator() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/benchmarks/2026-12-10-prover-a-fast.csv");
+    if !path.exists() {
+        eprintln!("{}: not committed yet", path.display());
+        return;
+    }
+    let records = table::read(&path).expect("the fast prover's CSV");
+    let instances = Instances::build();
+    let first_measured = table::COLUMNS
+        .iter()
+        .position(|c| *c == table::FIRST_MEASURED)
+        .unwrap();
+    let mut keys = BTreeSet::new();
+    let mut per_section = std::collections::BTreeMap::<String, usize>::new();
+    for rec in &records {
+        let key = rec.get("key");
+        assert!(keys.insert(key.clone()), "{key}: duplicate");
+        let spec = Spec::from_key(&key).unwrap_or_else(|| panic!("a row key: {key}"));
+        let row = pq_bench::evaluate(&spec, instances.get(spec.suite_ext, spec.statement));
+        let fresh = table::record(&row, None, None);
+        let unbuildable = rec.get("status") == "unbuildable";
+        if unbuildable {
+            assert_eq!(row.status, Status::Feasible, "{key}");
+        }
+        for c in &table::COLUMNS[..first_measured] {
+            if unbuildable && (*c == "status" || *c == "reason") {
+                continue;
+            }
+            assert_eq!(rec.get(c), fresh.get(c), "{key}: column {c}");
+        }
+        if !rec.get("bytes_mean").is_empty() {
+            assert_eq!(rec.get("fresh_key_ok"), "true", "{key}");
+            let fast = BulkRng::from_name(&rec.get("fast_rng"))
+                .unwrap_or_else(|| panic!("{key}: fast_rng {:?}", rec.get("fast_rng")));
+            let pool = |b: BulkRng| {
+                rec.num(&format!("prove_ms_pool_{}", table::generator_suffix(b)))
+                    .unwrap_or_else(|| panic!("{key}: {} pool time", b.name()))
+            };
+            for b in BulkRng::ALL {
+                assert!(
+                    pool(fast) <= pool(b),
+                    "{key}: {} is not the faster",
+                    fast.name()
+                );
+            }
+            let g = table::generator_suffix(fast);
+            assert_eq!(
+                rec.get("prove_ms_pool"),
+                rec.get(&format!("prove_ms_pool_{g}"))
+            );
+            assert_eq!(rec.get("prove_ms_1t"), rec.get(&format!("prove_ms_1t_{g}")));
+            if spec.section != Section::Grinding {
+                for b in BulkRng::ALL {
+                    let one = format!("prove_ms_1t_{}", table::generator_suffix(b));
+                    assert!(rec.num(&one).is_some(), "{key}: {one}");
+                }
+            }
+        }
+        *per_section.entry(rec.get("section")).or_default() += 1;
+    }
+    let complete = [
+        ("main", 240),
+        ("poq", 9),
+        ("baseline", 40),
+        ("grinding", (3 * 2 + 1) * 36),
+        ("model-check", 10),
+        ("air-opt", 14),
+    ];
+    if complete.iter().all(|(s, _)| per_section.contains_key(*s)) {
+        for (s, n) in complete {
+            assert_eq!(per_section[s], n, "{s}");
+        }
+        assert!(per_section["fri-shape"] >= 48 * rows::FRI_TOP);
+        assert!(per_section["fri-extended"] >= 12 * rows::FRI_TOP);
+    }
+}
+
+/// A row measured with both generators reports the faster one in the pool
+/// (`fast_rng`) and its times as the row's, and keeps each generator's own
+/// one-thread and pool medians.
+#[test]
+fn generator_columns_report_the_faster() {
+    use pq_bench::{Breakdown, Measured, ProofStats};
+    let instances = Instances::build();
+    let row = rows::baseline_rows(&instances)[0].clone();
+    let measured = |ms: &[f64]| Measured {
+        setup_ms: 1.0,
+        proofs: ms
+            .iter()
+            .map(|&prove_ms| ProofStats {
+                bytes: 1000,
+                prove_ms,
+                attempts: 1,
+                breakdown: Breakdown::default(),
+            })
+            .collect(),
+        verify_ms: vec![1.0],
+        fresh_key_ok: true,
+        max_rss_kib: 1024,
+    };
+    let runs = [
+        table::GeneratorRun {
+            bulk: BulkRng::CounterPoseidon2,
+            one: Some(measured(&[500.0])),
+            pool: measured(&[120.0, 118.0, 130.0]),
+        },
+        table::GeneratorRun {
+            bulk: BulkRng::ChaCha12,
+            one: Some(measured(&[480.0])),
+            pool: measured(&[110.0, 140.0, 111.0]),
+        },
+    ];
+    let rec = table::record_generators(&row, &runs);
+    assert_eq!(rec.get("fast_rng"), "chacha12");
+    assert_eq!(rec.get("prove_ms_pool"), "111");
+    assert_eq!(rec.get("prove_ms_1t"), "480");
+    assert_eq!(rec.get("prove_ms_pool_ctr"), "120");
+    assert_eq!(rec.get("prove_ms_1t_ctr"), "500");
+    assert_eq!(rec.get("prove_ms_pool_chacha"), "111");
+    assert_eq!(rec.get("prove_ms_1t_chacha"), "480");
+    assert_eq!(rec.get("proofs"), "4");
+    // A record copied under another key carries the generator columns.
+    let mut copy = table::record(&rows::baseline_rows(&instances)[1], None, None);
+    table::copy_measurement(&mut copy, &rec);
+    assert_eq!(copy.get("fast_rng"), "chacha12");
+    assert_eq!(copy.get("prove_ms_pool_ctr"), "120");
 }

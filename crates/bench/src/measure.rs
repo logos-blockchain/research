@@ -2,7 +2,10 @@
 //!
 //! Each proof is made by prover A's replay-and-retry loop
 //! (`pq_prover::retry::prove_until_good`, operating-system entropy,
-//! `Challenges::is_good`), whose attempt count gives the retries; verified
+//! `Challenges::is_good`) with the bulk generator asked for
+//! (`ZkConfig::with_bulk_rng`) and without the trace check of debug builds
+//! (the product prove path), its attempt count giving the retries. With more
+//! than one proof, one warm-up proof comes first, not recorded. Verified
 //! with the verifier key held by the verifier (`ZkConfig::verify_with`,
 //! timed); and the first proof again with a key rebuilt from the circuit by a
 //! configuration built afresh (`ZkConfig::verify`). The instance is the test
@@ -29,7 +32,7 @@ use pq_circuit::statements::poq::poq_circuit;
 use pq_circuit::statements::transfer::transfer_circuit;
 use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo};
 use pq_prover::retry::{Challenges, prove_until_good};
-use pq_prover::{ZkConfig, ZkParams, os_entropy};
+use pq_prover::{BulkRng, ZkConfig, ZkParams, os_entropy};
 use pq_security::{Columns, Instance};
 use pq_statements::vectors::{SEED, generate};
 use serde::{Deserialize, Serialize};
@@ -215,7 +218,12 @@ fn rounds(instance: &Instance, degree: usize, r: usize) -> Vec<(usize, Vec<usize
 
 macro_rules! measure_typed {
     ($name:ident, $suite:ty, $ef:ty, $w:literal, $d:literal, $salt:literal) => {
-        fn $name(statement: Statement, params: ZkParams, reps: usize) -> Result<Measured, String> {
+        fn $name(
+            statement: Statement,
+            params: ZkParams,
+            reps: usize,
+            bulk: BulkRng,
+        ) -> Result<Measured, String> {
             type S = $suite;
             type F = <S as pq_primitives::Suite>::F;
             type Config = ZkConfig<S, $ef, $w, $d, $salt>;
@@ -259,7 +267,9 @@ macro_rules! measure_typed {
             let e = core::mem::size_of::<F>();
             let r = params.num_random_codewords;
 
-            let config = Config::new(statement.id(), params);
+            let config = Config::new(statement.id(), params)
+                .with_bulk_rng(bulk)
+                .with_trace_check(false);
             let t = Instant::now();
             let key = caught("setup", || config.setup_key(&circuit))?
                 .map_err(|e| format!("setup: {e:?}"))?;
@@ -267,6 +277,21 @@ macro_rules! measure_typed {
                 setup_ms: ms(t),
                 ..Measured::default()
             };
+            if reps > 1 {
+                caught("prove (warm-up)", || {
+                    prove_until_good(
+                        &config,
+                        &circuit,
+                        &key,
+                        &publics,
+                        &witness,
+                        &byte_inputs,
+                        os_entropy,
+                        Challenges::is_good,
+                    )
+                })?
+                .map_err(|e| format!("prove (warm-up): {e:?}"))?;
+            }
             for rep in 0..reps {
                 let t = Instant::now();
                 let (proof, attempts) = caught("prove", || {
@@ -393,28 +418,33 @@ measure_typed!(kb_p2_kb8, KbP2, Kb8, 24, 9, 5);
 measure_typed!(kb_rpo_kb5, KbRpo, Kb5, 24, 9, 5);
 measure_typed!(kb_rpo_kb8, KbRpo, Kb8, 24, 9, 5);
 
-/// Proves `row` `reps` times in this process and measures it (module
-/// documentation). `Err` for a row without a configuration, and for any
-/// failure of Plonky3's setup, prover or verifiers (the row is then
-/// unbuildable).
-pub fn measure(row: &Row, reps: usize) -> Result<Measured, String> {
+/// Proves `row` `reps` times in this process with the bulk generator `bulk`
+/// and measures it (module documentation). `Err` for a row without a
+/// configuration, and for any failure of Plonky3's setup, prover or
+/// verifiers (the row is then unbuildable).
+pub fn measure(row: &Row, reps: usize, bulk: BulkRng) -> Result<Measured, String> {
     let params = row
         .params()
         .ok_or_else(|| "no configuration to prove".to_string())?;
-    measure_params(&row.spec, params, reps)
+    measure_params(&row.spec, params, reps, bulk)
 }
 
 /// [`measure()`] of `spec`'s statement and suite with `params`.
-pub fn measure_params(spec: &Spec, params: ZkParams, reps: usize) -> Result<Measured, String> {
+pub fn measure_params(
+    spec: &Spec,
+    params: ZkParams,
+    reps: usize,
+    bulk: BulkRng,
+) -> Result<Measured, String> {
     let st = spec.statement;
     match spec.suite_ext {
-        SuiteExt::GlP2Gl3 => gl_p2_gl3(st, params, reps),
-        SuiteExt::GlP2Gl5 => gl_p2_gl5(st, params, reps),
-        SuiteExt::GlRpoGl3 => gl_rpo_gl3(st, params, reps),
-        SuiteExt::GlRpoGl5 => gl_rpo_gl5(st, params, reps),
-        SuiteExt::KbP2Kb5 => kb_p2_kb5(st, params, reps),
-        SuiteExt::KbP2Kb8 => kb_p2_kb8(st, params, reps),
-        SuiteExt::KbRpoKb5 => kb_rpo_kb5(st, params, reps),
-        SuiteExt::KbRpoKb8 => kb_rpo_kb8(st, params, reps),
+        SuiteExt::GlP2Gl3 => gl_p2_gl3(st, params, reps, bulk),
+        SuiteExt::GlP2Gl5 => gl_p2_gl5(st, params, reps, bulk),
+        SuiteExt::GlRpoGl3 => gl_rpo_gl3(st, params, reps, bulk),
+        SuiteExt::GlRpoGl5 => gl_rpo_gl5(st, params, reps, bulk),
+        SuiteExt::KbP2Kb5 => kb_p2_kb5(st, params, reps, bulk),
+        SuiteExt::KbP2Kb8 => kb_p2_kb8(st, params, reps, bulk),
+        SuiteExt::KbRpoKb5 => kb_rpo_kb5(st, params, reps, bulk),
+        SuiteExt::KbRpoKb8 => kb_rpo_kb8(st, params, reps, bulk),
     }
 }

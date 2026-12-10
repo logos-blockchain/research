@@ -8,8 +8,10 @@
 //! (`pq_security::size`). A row the calculator cannot bring to 128 bits, or
 //! whose zero-knowledge check (D4) fails, is infeasible: listed with the
 //! reason, never proven. The others are proven in zero knowledge, verified
-//! with a key rebuilt from the circuit and measured ([`measure()`]), each in a
-//! child process of its own for its peak memory.
+//! with a key rebuilt from the circuit and measured ([`measure()`]) with each
+//! bulk generator of prover A (`pq_prover::BulkRng`), on one thread and on
+//! the pool, each measurement in a child process of its own for its peak
+//! memory.
 //!
 //! - [`spec`]: the axes and the row identifiers.
 //! - [`rows`]: the row sets (the main matrix, PoQ, the baseline, the grinding

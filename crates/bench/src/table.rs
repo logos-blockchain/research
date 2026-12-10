@@ -10,6 +10,8 @@ use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::Path;
 
+use pq_prover::BulkRng;
+
 use crate::measure::{Breakdown, MAIN, Measured, PERM, PREP, QUOTIENT, RANDOM};
 use crate::rows::Row;
 use crate::spec::regime_name;
@@ -64,6 +66,13 @@ pub const COLUMNS: &[&str] = &[
     "model_err_pct",
     "prove_ms_1t",
     "prove_ms_pool",
+    // The bulk generator of the two prove columns above (the faster in the
+    // pool), then each generator's own prove times.
+    "fast_rng",
+    "prove_ms_1t_ctr",
+    "prove_ms_pool_ctr",
+    "prove_ms_1t_chacha",
+    "prove_ms_pool_chacha",
     "verify_ms_1t",
     "verify_ms_pool",
     "setup_ms",
@@ -288,6 +297,58 @@ pub fn record(row: &Row, one: Option<&Measured>, pool: Option<&Measured>) -> Rec
         );
         let b = Breakdown::mean(&proofs.iter().map(|p| p.breakdown).collect::<Vec<_>>());
         set_breakdown(&mut r, &b);
+    }
+    r
+}
+
+/// One bulk generator's measurement of a row: the one-thread child (none in
+/// the grinding trade-off) and the pool child.
+#[derive(Clone, Debug)]
+pub struct GeneratorRun {
+    /// The bulk generator the children proved with.
+    pub bulk: BulkRng,
+    /// The one-thread child.
+    pub one: Option<Measured>,
+    /// The pool child.
+    pub pool: Measured,
+}
+
+/// The suffix of a generator's own prove-time columns.
+pub fn generator_suffix(bulk: BulkRng) -> &'static str {
+    match bulk {
+        BulkRng::CounterPoseidon2 => "ctr",
+        BulkRng::ChaCha12 => "chacha",
+    }
+}
+
+/// The median prove time of `m`, ms.
+fn prove_median(m: &Measured) -> Option<f64> {
+    median(m.proofs.iter().map(|p| p.prove_ms).collect())
+}
+
+/// The record of `row` measured with each bulk generator of `runs`: the
+/// row's measurement is the run with the fastest pool median
+/// ([`record`] of its children; `fast_rng` names it), and every run's
+/// one-thread and pool medians fill its own `prove_ms_1t_<g>` and
+/// `prove_ms_pool_<g>` columns. `runs` must not be empty.
+pub fn record_generators(row: &Row, runs: &[GeneratorRun]) -> Record {
+    let fast = runs
+        .iter()
+        .min_by(|a, b| {
+            let t = |r: &GeneratorRun| prove_median(&r.pool).unwrap_or(f64::INFINITY);
+            t(a).total_cmp(&t(b))
+        })
+        .expect("at least one generator's run");
+    let mut r = record(row, fast.one.as_ref(), Some(&fast.pool));
+    r.set("fast_rng", fast.bulk.name());
+    for run in runs {
+        let g = generator_suffix(run.bulk);
+        let ms = |m: Option<&Measured>| {
+            m.and_then(prove_median)
+                .map_or(String::new(), |x| format!("{x:.0}"))
+        };
+        r.set(&format!("prove_ms_1t_{g}"), ms(run.one.as_ref()));
+        r.set(&format!("prove_ms_pool_{g}"), ms(Some(&run.pool)));
     }
     r
 }
