@@ -46,7 +46,9 @@
 //!   `prove_ms_pool_chacha`). The grinding trade-off is measured in the pool
 //!   only.
 //! - `--pool-only` measures the pool children alone (both generators, the
-//!   faster kept), as the grinding trade-off always is.
+//!   faster kept), as the grinding trade-off always is. Use it with
+//!   `--keys` or `--csv`: alone it would append rows without one-thread
+//!   times to the run's CSV, which a resumed run then takes as done.
 //! - `--wallet` is the wallet pass: every row of the CSV measured by the
 //!   run itself (not copied, not infeasible) is measured again by the pool
 //!   child alone, pinned to `--pool-cpus` (by default

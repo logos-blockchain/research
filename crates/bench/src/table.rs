@@ -406,16 +406,18 @@ pub fn wallet_budget_ms(statement: &str) -> Option<f64> {
     }
 }
 
-/// A lower estimate of the four-thread prove time of a measured record, ms:
-/// the one-thread time over 4.5, or (without one, the grinding trade-off)
-/// the pool time, which four threads cannot beat.
+/// An optimistic estimate of the four-thread prove time of a measured
+/// record, ms: the one-thread time over 4.5 (the wallet pass measured
+/// ratios of 2.7 to 4.5; the skip's factor 2 covers the rest), or (without
+/// one, the grinding trade-off) the pool time, which four threads cannot
+/// beat.
 pub fn wallet_estimate_ms(rec: &Record) -> Option<f64> {
     rec.num("prove_ms_1t")
         .map(|t| t / 4.5)
         .or_else(|| rec.num("prove_ms_pool"))
 }
 
-/// Whether the wallet pass may skip a measured record: even its lower
+/// Whether the wallet pass may skip a measured record: even its optimistic
 /// estimate ([`wallet_estimate_ms`]) is over twice its budget.
 pub fn over_budget_estimate(rec: &Record) -> bool {
     match (
