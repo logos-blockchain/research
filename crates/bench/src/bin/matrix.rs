@@ -9,7 +9,10 @@
 //! RUSTFLAGS="-C target-cpu=native" cargo run --release -p pq-bench --bin matrix -- \
 //!     [--query-pow 16] [--max-grinding 16] [--reps 3] [--out docs/benchmarks] [--csv <stem>] \
 //!     [--sections main,poq,baseline,grinding,fri-shape,model-check,fri-extended,air-opt] \
-//!     [--keys <row key>,… [--phase <name>]] [--pool-cpus 0-15|all] [--one-cpus 0-15|all] [--child-timeout 1800] [--dry-run]
+//!     [--keys <row key>,… [--phase <name>]] [--pool-cpus 0-15|all] [--one-cpus 0-15|all] [--pool-only] \
+//!     [--child-timeout 1800] [--dry-run]
+//! RUSTFLAGS="-C target-cpu=native" cargo run --release -p pq-bench --bin matrix -- \
+//!     --wallet [--pool-cpus 0,2,4,6] [--skip-over-budget] [--csv <stem>] [--reps 3]
 //! cargo run --release -p pq-bench --bin matrix -- --markdown [--out docs/benchmarks]
 //! ```
 //!
@@ -42,6 +45,22 @@
 //!   (`prove_ms_1t_ctr`, `prove_ms_pool_ctr`, `prove_ms_1t_chacha`,
 //!   `prove_ms_pool_chacha`). The grinding trade-off is measured in the pool
 //!   only.
+//! - `--pool-only` measures the pool children alone (both generators, the
+//!   faster kept), as the grinding trade-off always is.
+//! - `--wallet` is the wallet pass: every row of the CSV measured by the
+//!   run itself (not copied, not infeasible) is measured again by the pool
+//!   child alone, pinned to `--pool-cpus` (by default
+//!   `table::WALLET_CPUS`, CPUs 0, 2, 4, 6: four physical performance cores,
+//!   no hyper-thread siblings) with `RAYON_NUM_THREADS` their count, both
+//!   generators, the faster kept, as the phase `wallet-4t` (`--phase` to
+//!   rename it) into `target/pq-bench/<phase>.csv` (resumable). It prints
+//!   its time estimate first. Then the pass is merged into the CSV by key
+//!   (`table::merge_wallet`): `prove_ms_4t`, `prove_ms_4t_ctr`,
+//!   `prove_ms_4t_chacha`, `fast_rng_4t` and `within_budget` (PoL < 3 s,
+//!   ZKTransfer < 15 s; copies take their source's); no other column is
+//!   measured again or changed. `--skip-over-budget` leaves out the rows
+//!   whose one-thread time over 4.5 is over twice their budget, recorded
+//!   `skipped: over budget estimate`.
 //! - Every section runs on the current AIR: the main matrix, PoQ, the
 //!   baseline, the grinding trade-off, the FRI shape sweep and its top
 //!   ranks, the model check, the extended sweep, and the AIR
@@ -98,7 +117,12 @@ struct Args {
     keys: Vec<String>,
     phase: String,
     pool_cpus: Option<Vec<usize>>,
+    /// Whether `--pool-cpus` was given.
+    pool_cpus_set: bool,
     one_cpus: Option<Vec<usize>>,
+    pool_only: bool,
+    wallet: bool,
+    skip_over_budget: bool,
     dry_run: bool,
     markdown: bool,
     child: Option<String>,
@@ -173,7 +197,11 @@ fn args() -> Args {
         keys: Vec::new(),
         phase: "keys".to_string(),
         pool_cpus: performance_cores(),
+        pool_cpus_set: false,
         one_cpus: performance_cores(),
+        pool_only: false,
+        wallet: false,
+        skip_over_budget: false,
         dry_run: false,
         markdown: false,
         child: None,
@@ -207,6 +235,7 @@ fn args() -> Args {
             "--phase" => a.phase = value(),
             "--pool-cpus" => {
                 let v = value();
+                a.pool_cpus_set = true;
                 a.pool_cpus = if v == "all" {
                     None
                 } else {
@@ -221,6 +250,9 @@ fn args() -> Args {
                     Some(parse_cpus(&v).unwrap_or_else(|| panic!("--one-cpus: {v}")))
                 };
             }
+            "--pool-only" => a.pool_only = true,
+            "--wallet" => a.wallet = true,
+            "--skip-over-budget" => a.skip_over_budget = true,
             "--dry-run" => a.dry_run = true,
             "--markdown" => a.markdown = true,
             "--child" => a.child = Some(value()),
@@ -235,7 +267,8 @@ fn args() -> Args {
             "--progress" => a.progress = PathBuf::from(value()),
             _ => panic!(
                 "unknown flag {flag} (--out, --csv, --query-pow, --max-grinding, --reps, \
-                 --sections, --keys, --phase, --pool-cpus, --one-cpus, --child-timeout, --dry-run, --markdown, --progress)"
+                 --sections, --keys, --phase, --pool-cpus, --one-cpus, --pool-only, --wallet, \
+                 --skip-over-budget, --child-timeout, --dry-run, --markdown, --progress)"
             ),
         }
     }
@@ -243,7 +276,7 @@ fn args() -> Args {
 }
 
 fn main() {
-    let a = args();
+    let mut a = args();
     if let Some(key) = &a.child {
         if let Some(cpus) = &a.pin {
             // Before anything starts a thread: rayon's workers inherit it.
@@ -263,6 +296,15 @@ fn main() {
         markdown(&a);
         return;
     }
+    if a.wallet {
+        if !a.pool_cpus_set {
+            a.pool_cpus = Some(table::WALLET_CPUS.to_vec());
+        }
+        if a.phase == "keys" {
+            a.phase = "wallet-4t".to_string();
+        }
+        a.pool_only = true;
+    }
     if !a.dry_run {
         for (what, cpus) in [("--pool-cpus", &a.pool_cpus), ("--one-cpus", &a.one_cpus)] {
             if let Some(cpus) = cpus {
@@ -270,7 +312,7 @@ fn main() {
             }
         }
     }
-    let csv = if !a.keys.is_empty() && !a.csv_set {
+    let csv = if a.wallet || (!a.keys.is_empty() && !a.csv_set) {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../../target/pq-bench/{}.csv", a.phase))
     } else {
@@ -284,6 +326,7 @@ fn main() {
         dry_run: a.dry_run,
         pool_cpus: a.pool_cpus.clone(),
         one_cpus: a.one_cpus.clone(),
+        pool_only: a.pool_only,
         records: Vec::new(),
         progress: Progress::open((!a.dry_run).then_some(a.progress.as_path())),
         flip: false,
@@ -301,8 +344,20 @@ fn main() {
         None => eprintln!("pool: rayon's default pool, unpinned"),
     }
     match &run.one_cpus {
+        _ if run.pool_only => eprintln!("one thread: not measured (pool only)"),
         Some(cpus) => eprintln!("one thread: pinned to CPUs {}", cpus_string(cpus)),
         None => eprintln!("one thread: unpinned"),
+    }
+    if run.pool_only {
+        run.progress.pool_label = Some(
+            run.pool_cpus
+                .as_ref()
+                .map_or("pool".to_string(), |c| format!("{}t", c.len())),
+        );
+    }
+    if a.wallet {
+        wallet(&a, &mut run, &instances);
+        return;
     }
     if !a.keys.is_empty() {
         let rows: Vec<Row> = a
@@ -396,6 +451,66 @@ fn main() {
     eprintln!("done: {}", run.csv.display());
 }
 
+/// The wallet pass (module documentation): measures the CSV's own measured
+/// rows by the pool child alone into the runner's CSV, then merges them into
+/// the CSV.
+fn wallet(a: &Args, run: &mut Runner, instances: &Instances) {
+    let main_csv = a.out.join(format!("{}.csv", a.csv));
+    let mut records = table::read(&main_csv).expect("read the CSV");
+    let measured: Vec<&Record> = records
+        .iter()
+        .filter(|r| !r.get("bytes_mean").is_empty() && r.get("measured_as").is_empty())
+        .collect();
+    let (skipped, kept): (Vec<&Record>, Vec<&Record>) = measured
+        .into_iter()
+        .partition(|r| a.skip_over_budget && table::over_budget_estimate(r));
+    // Each generator's pool child makes a warm-up and `reps` proofs. The
+    // estimate takes four threads at one thread's time over 3.6 (a
+    // six-row calibration measured 3.4 to 4.1; the pool's time scaled by
+    // the threads for the grinding trade-off's rows, which have none), plus
+    // the setup and 0.7 s per child.
+    let threads = run.pool_cpus.as_ref().map_or(16, Vec::len) as f64;
+    let estimate: f64 = kept
+        .iter()
+        .map(|r| {
+            let four = r
+                .num("prove_ms_1t")
+                .map(|t| t / 3.6_f64.min(threads))
+                .or_else(|| r.num("prove_ms_pool").map(|t| t * 16.0 / threads))
+                .unwrap_or_default();
+            2.0 * ((a.reps + 1) as f64 * four + r.num("setup_ms").unwrap_or_default() + 700.0)
+        })
+        .sum();
+    eprintln!(
+        "wallet pass: {} rows to measure ({} skipped as over twice the budget), \
+         estimated {:.1} h; into {}",
+        kept.len(),
+        skipped.len(),
+        estimate / 3.6e6,
+        run.csv.display()
+    );
+    let rows: Vec<Row> = kept
+        .iter()
+        .map(|r| {
+            let key = r.get("key");
+            let spec = Spec::from_key(&key).unwrap_or_else(|| panic!("a row key: {key}"));
+            pq_bench::evaluate(&spec, instances.get(spec.suite_ext, spec.statement))
+        })
+        .collect();
+    if run.dry_run {
+        return;
+    }
+    run.progress.run_total(rows.len());
+    run.all(&a.phase, &rows);
+    let pass = table::read(&run.csv).expect("read the pass's CSV");
+    let merged = table::merge_wallet(&mut records, &pass, a.skip_over_budget);
+    table::write(&main_csv, &records).expect("rewrite the CSV");
+    eprintln!(
+        "merged: {merged} records with four-thread times into {}",
+        main_csv.display()
+    );
+}
+
 /// The AIR-version-1 document's tables (module documentation).
 fn markdown(a: &Args) {
     let csv = a.out.join(format!("{MATRIX_STEM}.csv"));
@@ -438,6 +553,8 @@ struct Runner {
     pool_cpus: Option<Vec<usize>>,
     /// The one-thread children's CPUs (`None`: unpinned).
     one_cpus: Option<Vec<usize>>,
+    /// Whether every row is measured by the pool children alone.
+    pool_only: bool,
     /// The longest a child may run.
     child_timeout: std::time::Duration,
     records: Vec<Record>,
@@ -512,7 +629,8 @@ impl Runner {
                 eprintln!("{key}: as {}", same.get("key"));
             } else {
                 let t = std::time::Instant::now();
-                match self.measure_generators(&key, row.spec.section == Section::Grinding) {
+                let pool_only = self.pool_only || row.spec.section == Section::Grinding;
+                match self.measure_generators(&key, pool_only) {
                     Ok(runs) => {
                         rec = table::record_generators(row, &runs);
                         done = Done::Measured(t.elapsed().as_secs_f64());

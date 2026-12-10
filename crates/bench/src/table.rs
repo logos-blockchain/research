@@ -73,6 +73,14 @@ pub const COLUMNS: &[&str] = &[
     "prove_ms_pool_ctr",
     "prove_ms_1t_chacha",
     "prove_ms_pool_chacha",
+    // The wallet pass (`matrix --wallet`): the pool child alone on the
+    // wallet's CPUs ([`WALLET_CPUS`]), both generators, the faster kept;
+    // merged into the record by key ([`merge_wallet`]).
+    "prove_ms_4t",
+    "prove_ms_4t_ctr",
+    "prove_ms_4t_chacha",
+    "fast_rng_4t",
+    "within_budget",
     "verify_ms_1t",
     "verify_ms_pool",
     "setup_ms",
@@ -377,6 +385,113 @@ fn set_breakdown(r: &mut Record, b: &Breakdown) {
     r.set("b_final_poly", f0(b.final_poly));
     r.set("b_pow", f0(b.pow));
     r.set("b_other", f0(b.other));
+}
+
+/// The wallet pass's CPUs: four distinct physical performance cores, no
+/// two hyper-threads of one core (CPUs 0, 2, 4, 6 of the benchmark machine,
+/// `lscpu -e`), with `RAYON_NUM_THREADS=4`.
+pub const WALLET_CPUS: [usize; 4] = [0, 2, 4, 6];
+
+/// The `within_budget` value of a row the wallet pass skipped: its prove time
+/// estimated from the one-thread column is over twice the budget.
+pub const SKIPPED_OVER_BUDGET: &str = "skipped: over budget estimate";
+
+/// The wallet's prove-time budget of `statement` on four threads, ms: PoL
+/// 3 s, ZKTransfer 15 s; none for the other statements (reported only).
+pub fn wallet_budget_ms(statement: &str) -> Option<f64> {
+    match statement {
+        "PoL" => Some(3000.0),
+        "ZKTransfer" => Some(15000.0),
+        _ => None,
+    }
+}
+
+/// A lower estimate of the four-thread prove time of a measured record, ms:
+/// the one-thread time over 4.5, or (without one, the grinding trade-off)
+/// the pool time, which four threads cannot beat.
+pub fn wallet_estimate_ms(rec: &Record) -> Option<f64> {
+    rec.num("prove_ms_1t")
+        .map(|t| t / 4.5)
+        .or_else(|| rec.num("prove_ms_pool"))
+}
+
+/// Whether the wallet pass may skip a measured record: even its lower
+/// estimate ([`wallet_estimate_ms`]) is over twice its budget.
+pub fn over_budget_estimate(rec: &Record) -> bool {
+    match (
+        wallet_budget_ms(&rec.get("statement")),
+        wallet_estimate_ms(rec),
+    ) {
+        (Some(budget), Some(est)) => est > 2.0 * budget,
+        _ => false,
+    }
+}
+
+/// Merges the wallet pass's records (`pass`, keyed by `key`; each pass
+/// record's `prove_ms_pool*` and `fast_rng` are its four-thread figures)
+/// into `records`: a record measured in the pass, or copied from one that
+/// was (`measured_as`), gets `prove_ms_4t`, `prove_ms_4t_ctr`,
+/// `prove_ms_4t_chacha`, `fast_rng_4t` and `within_budget` (`true` /
+/// `false` against [`wallet_budget_ms`], empty without a budget). With
+/// `skip_over_budget`, a measured record without a pass record and
+/// [`over_budget_estimate`] gets [`SKIPPED_OVER_BUDGET`]. No other column
+/// changes. The number of records given four-thread figures.
+pub fn merge_wallet(records: &mut [Record], pass: &[Record], skip_over_budget: bool) -> usize {
+    let mut merged = 0;
+    for rec in records.iter_mut() {
+        if rec.get("bytes_mean").is_empty() {
+            continue;
+        }
+        let source = match rec.get("measured_as") {
+            s if s.is_empty() => rec.get("key"),
+            s => s,
+        };
+        let measured = pass
+            .iter()
+            .find(|p| p.get("key") == source || p.get("key") == rec.get("key"))
+            .filter(|p| !p.get("prove_ms_pool").is_empty());
+        if let Some(p) = measured {
+            rec.set("prove_ms_4t", p.get("prove_ms_pool"));
+            rec.set("prove_ms_4t_ctr", p.get("prove_ms_pool_ctr"));
+            rec.set("prove_ms_4t_chacha", p.get("prove_ms_pool_chacha"));
+            rec.set("fast_rng_4t", p.get("fast_rng"));
+            let within = match (
+                wallet_budget_ms(&rec.get("statement")),
+                p.num("prove_ms_pool"),
+            ) {
+                (Some(budget), Some(ms)) => (ms < budget).to_string(),
+                _ => String::new(),
+            };
+            rec.set("within_budget", within);
+            merged += 1;
+        } else if skip_over_budget && over_budget_estimate(rec) {
+            for c in [
+                "prove_ms_4t",
+                "prove_ms_4t_ctr",
+                "prove_ms_4t_chacha",
+                "fast_rng_4t",
+            ] {
+                rec.set(c, "");
+            }
+            rec.set("within_budget", SKIPPED_OVER_BUDGET);
+        }
+    }
+    merged
+}
+
+/// Rewrites the CSV at `path` with `records`, in [`COLUMNS`] order (through
+/// a temporary file renamed over it).
+pub fn write(path: &Path, records: &[Record]) -> io::Result<()> {
+    let tmp = path.with_extension("csv.tmp");
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        writeln!(f, "{}", COLUMNS.join(","))?;
+        for r in records {
+            writeln!(f, "{}", r.line())?;
+        }
+        f.flush()?;
+    }
+    std::fs::rename(&tmp, path)
 }
 
 /// Appends `record` to the CSV at `path`, with the header if the file is new.

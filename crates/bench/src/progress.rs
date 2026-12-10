@@ -5,6 +5,13 @@
 //! <UTC time> [<phase>] <done>/<total> (<pct>%) <statement> <suite> <ext> <regime> b=<blowup> q=<queries> → <bytes> B, prove1 <ms> ms, pool <ms> ms [<fast generator>; ctr <1 thr>/<pool>, chacha <1 thr>/<pool>] | elapsed <h:mm> ETA <h:mm> run ETA <h:mm>
 //! ```
 //!
+//! A pool-only pass ([`Progress::pool_label`], the wallet pass: `4t`) logs
+//! its pool times under that label, with its budget verdict:
+//!
+//! ```text
+//! … → <bytes> B, 4t <ms> ms [<fast generator>; ctr <ms>, chacha <ms>] <within|over> budget <ms> ms | …
+//! ```
+//!
 //! The ETA is the mean time of the rows measured so far in the phase times
 //! the rows left; rows resumed from the CSV, copied or skipped count as done
 //! but not in the mean. The run ETA is the same over the whole run, its
@@ -47,6 +54,9 @@ pub struct Progress {
     run_done: usize,
     run_measured: usize,
     run_measured_secs: f64,
+    /// The label of the pool times of a pool-only pass (`4t`), which then
+    /// logs no one-thread times and each row's wallet budget verdict.
+    pub pool_label: Option<String>,
 }
 
 /// `YYYY-MM-DD HH:MM:SS` UTC of `secs` since the Unix epoch.
@@ -105,6 +115,7 @@ impl Progress {
             run_done: 0,
             run_measured: 0,
             run_measured_secs: 0.0,
+            pool_label: None,
         }
     }
 
@@ -199,6 +210,37 @@ impl Progress {
             (_, "infeasible" | "unbuildable") => {
                 format!("{}: {}", rec.get("status"), rec.get("reason"))
             }
+            (how, _) if self.pool_label.is_some() => format!(
+                "{} B, {} {} ms{}{}{}",
+                rec.get("bytes_mean"),
+                self.pool_label.as_deref().unwrap_or_default(),
+                or_dash(&rec.get("prove_ms_pool")),
+                if rec.get("fast_rng").is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " [{}; ctr {}, chacha {}]",
+                        rec.get("fast_rng"),
+                        or_dash(&rec.get("prove_ms_pool_ctr")),
+                        or_dash(&rec.get("prove_ms_pool_chacha")),
+                    )
+                },
+                match (
+                    crate::table::wallet_budget_ms(&rec.get("statement")),
+                    rec.num("prove_ms_pool")
+                ) {
+                    (Some(budget), Some(ms)) => format!(
+                        " {} budget {budget:.0} ms",
+                        if ms < budget { "within" } else { "over" }
+                    ),
+                    _ => String::new(),
+                },
+                if how == Done::Copied {
+                    format!(" (as {})", rec.get("measured_as"))
+                } else {
+                    String::new()
+                }
+            ),
             (how, _) => format!(
                 "{} B, prove1 {} ms, pool {} ms{}{}",
                 rec.get("bytes_mean"),
@@ -308,5 +350,38 @@ mod tests {
         // 90 s per measured row, 7 rows left of 10.
         assert_eq!(p.run_eta(), "0:11");
         assert!(p.line(&rec, Done::Skipped).ends_with("run ETA 0:11"));
+    }
+
+    #[test]
+    fn pool_only_line_shows_the_budget() {
+        let mut p = Progress::open(None);
+        p.pool_label = Some("4t".into());
+        p.phase("wallet-4t", 2);
+        let mut rec = Record::default();
+        for (c, v) in [
+            ("statement", "PoL"),
+            ("status", "feasible"),
+            ("bytes_mean", "500000"),
+            ("prove_ms_pool", "2900"),
+            ("fast_rng", "chacha12"),
+            ("prove_ms_pool_ctr", "3100"),
+            ("prove_ms_pool_chacha", "2900"),
+        ] {
+            rec.set(c, v);
+        }
+        p.row(&rec, Done::Measured(30.0));
+        let line = p.line(&rec, Done::Measured(30.0));
+        assert!(
+            line.contains(
+                "→ 500000 B, 4t 2900 ms [chacha12; ctr 3100, chacha 2900] within budget 3000 ms |"
+            ),
+            "{line}"
+        );
+        rec.set("statement", "ZKTransfer");
+        rec.set("prove_ms_pool", "15000");
+        assert!(
+            p.line(&rec, Done::Measured(30.0))
+                .contains("over budget 15000 ms")
+        );
     }
 }

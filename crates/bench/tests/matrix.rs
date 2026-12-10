@@ -783,6 +783,12 @@ fn zk_accounting_margins_are_the_calculators() {
 ///   generator (`fast_rng`), carries both generators' pool times (and both
 ///   one-thread times outside the grinding trade-off), and reports the
 ///   faster's times as its own.
+/// - Once the wallet pass is merged: every measured PoL and ZKTransfer row
+///   has four-thread times or is `skipped: over budget estimate` (then its
+///   estimate is over twice the budget); a row with four-thread times names
+///   the faster generator (`fast_rng_4t`), reports its time, and is within
+///   budget exactly when that time is under it (PoQ: no verdict); a copy
+///   carries its source's four-thread figures.
 #[test]
 fn committed_fast_csv_matches_the_calculator() {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -844,6 +850,44 @@ fn committed_fast_csv_matches_the_calculator() {
             }
         }
         *per_section.entry(rec.get("section")).or_default() += 1;
+    }
+    let wallet = records.iter().any(|r| !r.get("within_budget").is_empty());
+    for rec in records
+        .iter()
+        .filter(|r| wallet && !r.get("bytes_mean").is_empty())
+    {
+        let key = rec.get("key");
+        let budget = table::wallet_budget_ms(&rec.get("statement"));
+        let within = rec.get("within_budget");
+        if within == table::SKIPPED_OVER_BUDGET {
+            assert!(table::over_budget_estimate(rec), "{key}: skipped");
+            assert!(rec.get("prove_ms_4t").is_empty(), "{key}");
+            continue;
+        }
+        let four = rec
+            .num("prove_ms_4t")
+            .unwrap_or_else(|| panic!("{key}: no four-thread time"));
+        let fast = BulkRng::from_name(&rec.get("fast_rng_4t"))
+            .unwrap_or_else(|| panic!("{key}: fast_rng_4t {:?}", rec.get("fast_rng_4t")));
+        let t = |b: BulkRng| {
+            rec.num(&format!("prove_ms_4t_{}", table::generator_suffix(b)))
+                .unwrap_or_else(|| panic!("{key}: {} four-thread time", b.name()))
+        };
+        for b in BulkRng::ALL {
+            assert!(t(fast) <= t(b), "{key}: {} is not the faster", fast.name());
+        }
+        assert_eq!(four, t(fast), "{key}");
+        match budget {
+            Some(budget) => assert_eq!(within, (four < budget).to_string(), "{key}"),
+            None => assert_eq!(within, "", "{key}"),
+        }
+        let source = rec.get("measured_as");
+        if !source.is_empty() {
+            let from = records.iter().find(|r| r.get("key") == source).unwrap();
+            for c in ["prove_ms_4t", "fast_rng_4t", "within_budget"] {
+                assert_eq!(rec.get(c), from.get(c), "{key}: {c} (as {source})");
+            }
+        }
     }
     let complete = [
         ("main", 240),
@@ -911,4 +955,80 @@ fn generator_columns_report_the_faster() {
     table::copy_measurement(&mut copy, &rec);
     assert_eq!(copy.get("fast_rng"), "chacha12");
     assert_eq!(copy.get("prove_ms_pool_ctr"), "120");
+}
+
+/// The wallet pass merges into the CSV by key: the measured row and its copy
+/// get the pass's four-thread figures and verdict, a row over twice its
+/// budget is recorded skipped (never within budget), and no other column
+/// changes.
+#[test]
+fn wallet_pass_merges_by_key() {
+    let rec = |key: &str, statement: &str, as_: &str, one: &str| {
+        let mut r = Record::default();
+        for (c, v) in [
+            ("key", key),
+            ("statement", statement),
+            ("bytes_mean", "1000"),
+            ("prove_ms_1t", one),
+            ("prove_ms_pool", "100"),
+            ("fast_rng", "ctr-p2"),
+            ("measured_as", as_),
+        ] {
+            r.set(c, v);
+        }
+        r
+    };
+    let mut records = vec![
+        rec("a", "PoL", "", "9000"),
+        rec("b", "PoL", "a", "9000"),
+        rec("c", "ZKTransfer", "", "200000"),
+        rec("d", "PoQ Core", "", "500000"),
+        rec("e", "ZKTransfer", "", "90000"),
+    ];
+    let before = records.clone();
+    let mut pass = Record::default();
+    for (c, v) in [
+        ("key", "a"),
+        ("prove_ms_pool", "2950"),
+        ("fast_rng", "chacha12"),
+        ("prove_ms_pool_ctr", "3010"),
+        ("prove_ms_pool_chacha", "2950"),
+    ] {
+        pass.set(c, v);
+    }
+    let mut over = pass.clone();
+    over.set("key", "e");
+    over.set("prove_ms_pool", "15000");
+    let merged = table::merge_wallet(&mut records, &[pass, over], true);
+    assert_eq!(merged, 3);
+    for r in &records[..2] {
+        assert_eq!(r.get("prove_ms_4t"), "2950");
+        assert_eq!(r.get("prove_ms_4t_ctr"), "3010");
+        assert_eq!(r.get("prove_ms_4t_chacha"), "2950");
+        assert_eq!(r.get("fast_rng_4t"), "chacha12");
+        assert_eq!(r.get("within_budget"), "true");
+    }
+    // 200 000 / 4.5 ms is over twice 15 s.
+    assert_eq!(records[2].get("within_budget"), table::SKIPPED_OVER_BUDGET);
+    assert_eq!(records[2].get("prove_ms_4t"), "");
+    // No budget for PoQ; not measured: nothing.
+    assert_eq!(records[3].get("within_budget"), "");
+    assert_eq!(records[4].get("within_budget"), "false");
+    for (r, b) in records.iter().zip(&before) {
+        for c in table::COLUMNS {
+            if !c.contains("4t") && *c != "within_budget" {
+                assert_eq!(r.get(c), b.get(c), "{}: {c}", r.get("key"));
+            }
+        }
+    }
+    // A CSV rewritten with them reads back the same.
+    let dir = std::env::temp_dir().join(format!("pq-bench-wallet-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("m.csv");
+    table::write(&path, &records).unwrap();
+    let read = table::read(&path).unwrap();
+    for (r, b) in read.iter().zip(&records) {
+        assert_eq!(r.line(), b.line());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
