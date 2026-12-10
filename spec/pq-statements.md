@@ -172,9 +172,9 @@ Goldilocks: negligible, but a separate term.
 `KEY_NULLIFIER_V1` (the *statement tags*); then the *wallet tag*
 `REWARD_RANDOMNESS_V1` (logos-lips, branch `tl/unique_commitments`,
 `wallet-technical-standard.md` § "Leader Reward Notes"), which only the wallet
-derivation of `reward_randomness` uses (§11.3); then three tags reserved for
-proof-system hashing (§1.5), `PROOF_LEAF_V1`, `PROOF_TRANSCRIPT_V1` and `PROOF_RNG_V1`.
-No statement uses the last four (`crates/statements/tests/permutations.rs` checks every
+derivation of `reward_randomness` uses (§11.3); then four tags reserved for
+proof-system hashing (§1.5), `PROOF_LEAF_V1`, `PROOF_TRANSCRIPT_V1`, `PROOF_RNG_V1` and
+`PROOF_RNG_CTR_V1`. No statement uses the last five (`crates/statements/tests/permutations.rs` checks every
 hash of the three checkers).
 
 `tag(dst) ∈ F_p^{D−1}`:
@@ -187,8 +187,8 @@ hash of the three checkers).
 3. The tag is `state[D..2D−1]`, the first `D − 1` squeezed elements.
 
 The tags are constants of the suite (computed once). The derivation has no length
-encoding; it is only applied to the 17 fixed names, none of which ends in a NUL byte,
-and the resulting 17 tags are checked pairwise distinct and non-zero for every suite. A
+encoding; it is only applied to the 18 fixed names, none of which ends in a NUL byte,
+and the resulting 18 tags are checked pairwise distinct and non-zero for every suite. A
 non-zero tag also separates the main sponge (capacity `[n, tag]`) from the tag
 derivation itself (capacity zero).
 
@@ -277,6 +277,13 @@ Proof-system hashing applies `P` only to inputs built as follows:
   `≤ 1/(p^{W−2D} − q)`, as on the zero one). Plonky3's `TruncatedPermutation` as is
   (`P(l ‖ r ‖ 0)[0..D]`, on the inputs of J, no feed-forward) is excluded.
   `W − 2D ≥ 4` in every suite, so lane `2D` and lane `W − 1` are distinct.
+- *Counter-mode blocks* (the prover's bulk randomness, `PROOF_RNG_CTR_V1`, below). The
+  input is `x = [i] ‖ tag(PROOF_RNG_CTR_V1) ‖ k ‖ 0^{W−2D−1} ‖ [1]`: capacity
+  `[i, tag(PROOF_RNG_CTR_V1)]` with `i` a block index, a secret key `k` of `D` elements
+  over lanes `D..2D`, lanes `2D..W−1` zero and lane `W − 1` the reserved `1`. Its
+  permutation is Poseidon2 of the suite's field and width (Plonky3's default constants)
+  in every suite, so on `gl-p2` and `kb-p2` it is `P`, and on `gl-rpo` and `kb-rpo` it is
+  not `P` and these inputs are no inputs of `P`.
 
 **Leaf and RNG-hedge sponges** (fixed length `len`, bound by the capacity). Split the
 input into blocks of `R − 1` elements, the last one zero-filled. For each block,
@@ -343,8 +350,8 @@ in the seed they absorb (§2.6 O6).
 
 **RNG hedge (`PROOF_RNG_V1`).** A proof attempt draws all its randomness (the salts of
 the hiding Merkle trees, the trace randomization, the random codewords, the quotient
-masks, the randomizer polynomial) from, or keyed by, a *hedge stream*: the RNG-hedge
-sponge above, over the input
+masks, the randomizer polynomial) keyed by a *hedge stream*, through the bulk generators
+below: the RNG-hedge sponge above, over the input
 
 `binding ‖ [a] ‖ public values ‖ witness ‖ bytes_to_elems(e)`,
 
@@ -402,34 +409,92 @@ is the next stream element (no rejection), an extension element `k` successive o
   stream equals it only if the child's 32-byte seed is one fixed value
   (probability `≈ 2^{-247}`).
 
+*Bulk randomness (`PROOF_RNG_CTR_V1`; normative).* A *bulk generator* of a 32-byte seed
+`s` is keyed once by the hedge stream of `bytes_to_elems(s)` (the hedge generator seeded
+with `s`, above), which serves nothing else, and then serves the stream of one of two
+generators, the prover's choice:
+
+- **Counter-mode Poseidon2.** The key `k` is the first `D` elements of the hedge stream
+  (its digest `σ`). Block `i = 0, 1, 2, …` (`i < p`) is `P2(x)[D..W−1]`, lanes
+  `D, …, W−2` (`W − 1 − D` elements: 7 on Goldilocks, 14 on KoalaBear), with
+  `x = [i] ‖ tag(PROOF_RNG_CTR_V1) ‖ k ‖ 0^{W−2D−1} ‖ [1]` (the counter-mode blocks
+  above). **`P2` is the Poseidon2 permutation of the suite's field and width with
+  Plonky3's default constants (Poseidon2-GL-12, Poseidon2-KB-24) in every suite, the RPO
+  suites included.** The stream is `block_0 ‖ block_1 ‖ …`, read through Plonky3's `rand`
+  interface exactly as a hedge stream is: each sampled field element is the next stream
+  element (no rejection), and `next_u64`, `next_u32` and `fill_bytes` are as above.
+- **ChaCha12.** The key is the first 32 bytes of the hedge generator's `fill_bytes` (8
+  KoalaBear words, min-entropy `8 · log2 p ≈ 247.9` bits, or 4 Goldilocks words, `≈ 256`
+  bits), i.e. `ChaCha12Rng::from_rng` of the hedge generator. The generator is
+  `ChaCha12Rng::from_seed(key)` (crate `chacha20` 0.10, nonce 0; `rand`'s `StdRng`):
+  `next_u32`, `next_u64` and `fill_bytes` return its keystream as that generator does,
+  and Plonky3 samples field elements from it by its own rejection test.
+
+The blocks of either stream are independent, so the prover computes them ahead in
+batches, in parallel and (counter mode) packed; the stream is the one defined here, bit
+for bit, whatever the thread count (the references: `proof_rng_ctr_stream` of
+`pq-primitives`, and `ChaCha12Rng` itself). Neither generator is run, bound (§2.6 O6) or
+seen by a verifier: a proof made with either is verified identically, and the generator
+is a prover setting, not part of the configuration list. Prover A's default is ChaCha12
+in every suite: measured on the 16 performance-core threads of the benchmark machine
+(PoL and ZKTransfer, log blowup 1–3, proven-JB), it proves faster than counter mode on
+`gl-p2` (7–11 %), `gl-rpo` (up to 6 %, on most rows) and `kb-p2` (up to 10 %, on most
+rows), and within the noise on `kb-rpo` (the two within 2 % in total, either one ahead
+from run to run), where counter-mode Poseidon2 is also a valid choice; it adds
+no primitive to any suite's trust base, as ChaCha12 is already the hiding PCS's.
+
+Security assumption of each (a computational term of the zero-knowledge accounting
+below, one per bulk generator of a proof, i.e. three per attempt):
+
+- *Counter-mode Poseidon2*: `F_k(i) = P2([i] ‖ tag ‖ k ‖ 0 ‖ 1)[D..W−1]`, a truncated
+  keyed permutation in counter mode, is a pseudorandom function of `i` under the secret
+  key `k`. With `P2` a random permutation, `q` permutation queries find the key with
+  probability about `q/p^D` (`p^D ≈ 2^256` on Goldilocks, `2^278.9` on KoalaBear: at most
+  `2^-128`, resp. `2^-150.9`, at `q = 2^128`), and two of a proof's `C < 2^24` blocks
+  collide on the `D + 1` lanes the stream never reveals (`0..D` and `W − 1`) with
+  probability about `C²/p^{D+1}`, below `2^-260`. Beyond the sponge assumption of the hedge, this needs `P2`
+  to have no exploitable relation between permutation inputs that differ only in the
+  counter lane (chosen, structured inputs under a secret key: the assumption of keyed
+  counter or Farfalle-style modes on a permutation). On `gl-rpo` and `kb-rpo` it adds
+  Poseidon2 to the suite's trust base, for the prover's randomness only (soundness and
+  the verifier use RPO alone).
+- *ChaCha12*: ChaCha12 is a pseudorandom generator, the assumption already made for the
+  hiding PCS's masks (below).
+
 *Generators of an attempt (normative).* Each attempt builds a fresh proving
 configuration and its generators, in this order:
 
 1. the *root*: the hedge stream of the input above; it is used only for the two forks
    below;
-2. the hiding MMCS's generator: `from_rng(root)`, passed to `MerkleTreeHidingMmcs::new`
+2. the hiding MMCS's generator: the bulk generator seeded with 32 bytes of the root's
+   `fill_bytes`, passed to `MerkleTreeHidingMmcs::new`
    (`merkle-tree/src/hiding_mmcs.rs:72-82`); it draws the salts of every Merkle tree of
    the attempt's main, LogUp permutation-trace (`batch-stark/src/prover.rs:388`),
    quotient and randomizer commitments (`merkle-tree/src/hiding_mmcs.rs:172-179`);
-3. the FRI MMCS: a clone of that hiding MMCS (wrapped as the extension MMCS), whose
-   generator Plonky3 forks from the hiding MMCS's with `from_rng` when cloning
-   (`merkle-tree/src/hiding_mmcs.rs:99-106`), before any commitment; it draws the salts
+3. the FRI MMCS: a hiding MMCS of the same hash, compression and cap height (wrapped as
+   the extension MMCS), whose generator is the bulk generator seeded with the first 32
+   bytes of the hiding MMCS's generator, drawn before that generator serves anything
+   (the fork Plonky3's clone of the hiding MMCS makes with `from_rng`,
+   `merkle-tree/src/hiding_mmcs.rs:99-106`, before any commitment); it draws the salts
    of the FRI layers;
-4. the PCS's generator: `from_rng(root)`, passed to `HidingFriPcs::new`
-   (`fri/src/hiding_pcs.rs:149-164`); it draws the ChaCha12 keys below and the
-   randomizer polynomial's values (`fri/src/hiding_pcs.rs:766-773`).
+4. the PCS's generator: the bulk generator seeded with the next 32 bytes of the root,
+   passed to `HidingFriPcs::new` (`fri/src/hiding_pcs.rs:149-164`); it draws the
+   ChaCha12 keys below and the randomizer polynomial's values
+   (`fri/src/hiding_pcs.rs:766-773`).
 
-No other clone of the MMCS, the FRI MMCS or the PCS is made while proving (each would
-fork a further child at `merkle-tree/src/hiding_mmcs.rs:99-106` or
-`fri/src/hiding_pcs.rs:131-137` and must then be added to this list). Every generator is
-thus its own hedge stream (the root's `len` differs from the children's, and the
-children's 32-byte seeds are distinct except with probability `≈ 2^{-247}`), and every
-stream element is used once, either as a fork seed or a ChaCha12 key or as one random
-value: an opened salt reveals salts only, never a seed, a ChaCha12 key or the root. The
-verifying key's preprocessed commitment is not part of an attempt: it is built with
-public salts (plan 2c handover item 1, R2), which hide nothing (the preprocessed columns
-hold no secret). Its configuration takes its generators as items 2–4 do, from a
-*public root*: the hedge stream of `[|id|] ‖ bytes_to_elems(id) ‖ [|suite|] ‖
+No clone of the MMCS, the FRI MMCS or the PCS is made while proving (each would fork a
+further child, a hedge generator, at `merkle-tree/src/hiding_mmcs.rs:99-106` or
+`fri/src/hiding_pcs.rs:131-137`, and must then be added to this list). Every generator
+is thus its own stream (the root's `len` differs from the children's hedge inputs, and
+the children's 32-byte seeds, hence their keys, are distinct except with probability
+`≈ 2^{-247}`). Every root element is used once, as a fork seed; a fork's hedge stream
+only for its key; and every bulk-stream element once, either as a fork seed (item 3) or
+a ChaCha12 key or as one random value: an opened salt reveals salts only, never a seed,
+a key or the root. The verifying key's preprocessed commitment is not part of an
+attempt: it is built with public salts (plan 2c handover item 1, R2), which hide nothing
+(the preprocessed columns hold no secret). Its configuration takes hedge generators, no
+bulk generator, as items 2–4 do (`from_rng`, the FRI MMCS's forked by Plonky3's clone),
+from a *public root*: the hedge stream of `[|id|] ‖ bytes_to_elems(id) ‖ [|suite|] ‖
 bytes_to_elems(suite)`, the statement ID and the suite name encoded as in items 1–2 of
 the §2.6 O6 binding, with no secret, attempt counter or entropy. The salts are thus
 fixed by the statement, the suite and the configuration, and a verifier rebuilds the key
@@ -438,22 +503,24 @@ from them alone; its generators are never drawn from while verifying.
 **ChaCha12 in the hiding PCS (accepted, project ruling R5 of plan 2c; normative).**
 Prover A runs Plonky3 unpatched, and at the revision of §1.1 its hiding PCS forks a
 `StdRng` (ChaCha12) from the PCS's generator with `StdRng::from_rng`, i.e. keyed by 32
-bytes of that generator's stream (min-entropy `4 · log2 p ≈ 256` bits on Goldilocks,
-`8 · log2 p ≈ 247.9` on KoalaBear), once per call:
+bytes of that generator's bulk stream (in counter mode 4 Goldilocks or 8 KoalaBear
+stream elements, `4 · log2 p ≈ 256` or `8 · log2 p ≈ 247.9` bits; in ChaCha12 mode 32
+keystream bytes), once per call:
 
 - ChaCha12 output: the trace randomization rows and the random codewords of each
   committed batch, i.e. of the main trace and of the LogUp permutation trace
   (`batch-stark/src/prover.rs:388`), one key per batch (`fri/src/hiding_pcs.rs:263-275`),
   and the quotient chunks' random columns and their masks `t_i`
   (`fri/src/hiding_pcs.rs:538-551`);
-- straight from generator streams: the salts of every Merkle tree (the MMCS and FRI
+- straight from the bulk streams: the salts of every Merkle tree (the MMCS and FRI
   MMCS generators) and the randomizer polynomial's values (the PCS's generator).
 
-Prover A's zero knowledge is therefore statistical up to ChaCha12's advantage as a
-pseudorandom generator: the written zero-knowledge proof owes one PRG term per
-ChaCha12 key of a proof, on top of the statistical terms (D4, Z1, Z4). A prover that
-draws these values from a generator stream directly (prover B, plan 3) has no such
-term.
+Prover A's zero knowledge is therefore statistical up to these generators' advantages:
+the written zero-knowledge proof owes one PRG term per ChaCha12 key of the hiding PCS
+and one term per bulk generator of a proof (counter mode's PRF advantage or ChaCha12's
+PRG advantage, above), on top of the statistical terms (D4, Z1, Z4). A prover that
+draws the masks from its bulk streams directly (prover B, plan 3) has no hiding-PCS
+ChaCha12 term.
 
 **Zero-knowledge accounting (D4; informative).** The target is checked per proof and per
 random-oracle query: the distinguishing advantage `Q_P·(ε_HVZK + q·L/2^s)`, over `Q_P`
@@ -469,15 +536,16 @@ and `ζ` are random-oracle outputs conditioned on the good set, the distribution
 simulator samples and programs, and the attempt count is not in the proof, so these
 events cost no statistical distance. The one residual is the abort after the retry
 loop's 8 attempts, `Pr[bad]^8` (at most `2^-991.6` on KoalaBear and `2^-1024` on
-Goldilocks), which the statistical total includes. ChaCha12 is the computational term
-above, outside the statistical total.
+Goldilocks), which the statistical total includes. ChaCha12 and the bulk generators are
+the computational terms above, outside the statistical total.
 
 Properties. The binding and the counter make the streams of two attempts, and of two
 proofs of different statements, configurations or byte inputs, distinct even when `e`
 repeats or is constant, so no mask or salt is reused across two transcripts and the
 retry loop gets fresh randomness on each attempt. With `e` uniform the stream is
 uniform (`P` ideal); with `e` predictable it stays unpredictable to anyone without the
-witness. Each proof has one AIR instance, so Plonky3 draws from each generator in a
+witness. The bulk streams inherit both through their keys, under their generator's
+assumption. Each proof has one AIR instance, so Plonky3 draws from each generator in a
 fixed order (with several instances, the quotient forks at
 `fri/src/hiding_pcs.rs:533-538` would follow the thread schedule); hence identical
 inputs (the same statement, witness, attempt and `e`) give the same proof, which
@@ -485,21 +553,26 @@ reveals nothing more than one proof. `e` and the generators' states are never ab
 by the transcript or a Merkle tree; generator outputs enter the proof only as the random
 values they are drawn for (salts, masks). The hedge's permutation inputs are apart from
 the transcript's and the trees' by its tag (first blocks), lane `W − 1` (nodes) and the
-IV-hit term (below). No other hash uses the tag.
+IV-hit term (below), and so are the counter-mode blocks' by theirs (on the RPO suites
+they are not inputs of `P` at all). No other hash uses either tag.
 
 Disjoint by construction, for every block and every node:
 
-- a proof-sponge input and J: lane `W − 1` is `1`, in J it is `0`;
+- a proof-sponge or counter-mode input and J: lane `W − 1` is `1`, in J it is `0`;
 - a proof compression input and J: lane `2D` is `1`, in J it is `0`;
-- a proof sponge's first block and S1, S2: capacity lanes `1..D` hold a proof tag,
-  and the 17 tags are pairwise distinct and non-zero (checked for every suite);
+- a proof sponge's first block or a counter-mode block and S1, S2: capacity lanes
+  `1..D` hold a proof tag, and the 18 tags are pairwise distinct and non-zero (checked
+  for every suite);
 - an RNG hedge's first block and a leaf's or the transcript's first block: capacity
   lanes `1..D` hold `tag(PROOF_RNG_V1)`, resp. another proof tag;
-- a proof-sponge input and a proof compression input: lane `W − 1` is `1`, resp. `0`.
+- a counter-mode block and the first block of a leaf, the transcript or a hedge:
+  capacity lanes `1..D` hold `tag(PROOF_RNG_CTR_V1)`, resp. another proof tag;
+- a proof-sponge or counter-mode input and a proof compression input: lane `W − 1` is
+  `1`, resp. `0`.
 
 Three groups of inputs must stay apart: the statement inputs (S1–S3, J), the proof's
 public hashing (leaves, nodes and the transcript, which the verifier recomputes and a
-simulator programs), and the RNG hedge (secret inputs). Leaves, nodes and the transcript
+simulator programs), and the RNG hedge and the counter-mode blocks (secret inputs). Leaves, nodes and the transcript
 need not be separated from each other: all three are the proof's public random-oracle
 uses, which the verifier recomputes and the zero-knowledge simulator programs as one
 oracle; the secret data in leaves (trace rows) are hidden by their salts (security
@@ -511,20 +584,23 @@ or a later capacity of the hedge and of a leaf or transcript sponge hitting each
 starting capacities. Of the `p^D` capacities, the starting capacities number `14p + 1`
 for the statements (`[n, tag]` for the 13 statement tags and the wallet tag and any `n`,
 and the zero capacity of S2, which is not a tag), `p + 1` for the public proof hashing
-(`[len, tag(PROOF_LEAF_V1)]` for any `len`, and `[0, tag(PROOF_TRANSCRIPT_V1)]`) and `p`
-for the hedge (`[len, tag(PROOF_RNG_V1)]` for any `len`). A query of one group can hit
-the starting capacities of the other two: `(p + 1) + p = 2p + 1` for a statement query,
-`(14p + 1) + p = 15p + 1` for a public proof query, `(14p + 1) + (p + 1) = 15p + 2` for
-a hedge query (a node's `l` meets only the `14p + 1` statement capacities: a node and a
-hedge block differ in lane `W − 1`). All are `≤ 15p + 2 ≤ 16p`, so the probability is
-`≤ 16/p^{D−1}` per query (the IV-hit term of §1.2): `log2 16 − (D − 1) · log2 p` is
-`4 − 191.999999999 = −188.0` on Goldilocks and `4 − 247.91 = −243.9` on KoalaBear, i.e.
-`2^-188.0` and `2^-243.9` per query, `2^-60.0` and `2^-115.9` at `q = 2^128`. A later
+(`[len, tag(PROOF_LEAF_V1)]` for any `len`, and `[0, tag(PROOF_TRANSCRIPT_V1)]`) and `2p`
+for the secret inputs (`[len, tag(PROOF_RNG_V1)]` for any `len`, and
+`[i, tag(PROOF_RNG_CTR_V1)]` for any block index `i`; on the RPO suites the latter are
+not inputs of `P`, which only lowers the count). A query of one group can hit the
+starting capacities of the other two: `(p + 1) + 2p = 3p + 1` for a statement query,
+`(14p + 1) + 2p = 16p + 1` for a public proof query, `(14p + 1) + (p + 1) = 15p + 2` for
+a secret query (a node's `l` meets only the `14p + 1` statement capacities: a node and a
+hedge or counter-mode block differ in lane `W − 1`). All are `≤ 16p + 1 ≤ 17p`, so the
+probability is `≤ 17/p^{D−1}` per query (the IV-hit term of §1.2):
+`log2 17 − (D − 1) · log2 p` is `4.09 − 191.999999999 = −187.9` on Goldilocks and
+`4.09 − 247.91 = −243.8` on KoalaBear, i.e. `2^-187.9` and `2^-243.8` per query,
+`2^-59.9` and `2^-115.8` at `q = 2^128`. A later
 input of one group equal to one of `E` inputs evaluated by another has probability
 `≤ E/p^D` (a generic collision on the `D` output lanes). The zero-knowledge proof (plan
 2) assumes this separation, with these terms (reserved capacities, a reserved sponge
 lane and a reserved compression lane), rather than an independent permutation instance.
-No statement uses the three proof tags (`crates/statements/tests/permutations.rs` checks
+No statement uses the four proof tags (`crates/statements/tests/permutations.rs` checks
 every hash of the three checkers). The wiring into the prover is plan 2's.
 
 ## 2. Encodings
@@ -1136,9 +1212,10 @@ observes its seed into that state rather than resetting it
 **Keccak-256 in Plonky3's seed (accepted, project ruling R3 of plan 2c; normative).** At
 the revision of §1.1, Plonky3 computes the 32-byte pattern fingerprint of item 6 with
 Keccak-256 in every prove and every verify, and its seeds (item 6 and the FRI layer's)
-carry such a fingerprint. Apart from the hiding PCS's ChaCha12 (§1.5, plan 2c ruling
-R5), this is the only primitive other than the suite permutation in proving and
-verifying, and it is accepted, not patched, as a constant of the protocol's shape: its
+carry such a fingerprint. Apart from the prover's randomness (§1.5: the hiding PCS's
+ChaCha12, plan 2c ruling R5, and the bulk generator, ChaCha12 or Poseidon2 in counter
+mode, which on the RPO suites is not the suite permutation), this is the only primitive
+other than the suite permutation in proving and verifying, and it is accepted, not patched, as a constant of the protocol's shape: its
 input is the static interaction pattern, a function of the statement, the suite and the
 configuration, never of a witness, a public value or a prover message. No security
 property relies on Keccak. Fiat–Shamir runs only `P`, over the seed's bytes as over
