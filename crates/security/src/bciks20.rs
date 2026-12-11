@@ -6,8 +6,9 @@
 //!   per unit of curve degree (2020/654 Thm 5.1, as 2024/1553 Thm 2's
 //!   `ε₃`), `n` the evaluation domain's size. A batch of `N` words combined
 //!   by the powers of one challenge is a curve of degree `N − 1`: it costs
-//!   `(N − 1)·BC/|F|`, and so is one combined by independent challenges
-//!   (no credit is taken for those yet: [`crate::regimes`], *Batching*).
+//!   `(N − 1)·BC/|F|`; one combined by independent challenges is a uniform
+//!   point of an affine space, which 2020/654 Thm 1.6 bounds at one count,
+//!   `BC/|F|` ([`crate::regimes`], *Batching*).
 //! - [`fold_bits`]: one FRI fold of arity `a`, a curve of degree `a − 1`
 //!   plus the weighted-agreement term of 2020/654 Lemma 8.2, summed as
 //!   Thm 8.3 does: `((a − 1)·BC + a(2m + 1)(n + 1)/√ρ)/|F|`.

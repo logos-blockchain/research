@@ -58,20 +58,18 @@
 //!   (BCIKS20, ePrint 2020/654, correlated agreement for curves, Thm 5.1
 //!   in the Johnson regime; DKT26 for KoalaBear's proven-JB).
 //! - [`Batching::Independent`] (prover B's `batching = 1`): one independent
-//!   challenge per term, **charged as the powers** (`C·L/|F|`, `(N − 1)`
-//!   counts) in every regime, on both fields. A uniform combination is never
-//!   worse than the powers' curve, so the charge is sound, but it takes no
-//!   credit for the independence.
-//!
-//!   *Pending a source, not applied:* ALI as one uniform linear form,
-//!   `L/|F|`, and the batch as a uniform point of the affine space
-//!   `u_0 + span(u_1, …)`, one count, by BCIKS20's correlated agreement over
-//!   affine spaces (ePrint 2020/654; the theorem and its Johnson-regime error
-//!   are still to be checked against the paper). If the paper confirms it,
-//!   the credit applies to unique decoding, the conjectured regime and
-//!   Goldilocks' proven-JB only (`Ctx::charged`); on KoalaBear's
-//!   proven-JB no result extends DKT26's line count to affine spaces, so that
-//!   charge stays as the powers' regardless.
+//!   challenge per term. ALI is one uniform linear form of the constraint
+//!   values, nonzero on a non-satisfying list element: `L/|F|`. The batch is
+//!   a uniform point of the affine space `u_0 + span(u_1, …, u_N)`: BCIKS20's
+//!   correlated agreement over affine spaces (ePrint 2020/654, Thm 1.6,
+//!   proved in §6.3 from Lemma 6.3 and Thm 1.4) holds at Thm 1.2's `ε`,
+//!   `n/|F|` below the unique-decoding radius and eq. (1.2) up to `1 − √ρ`,
+//!   whatever the dimension (Thm 1.5, for curves, pays `l·ε`): one count, as
+//!   a line. The credit applies in unique decoding, the conjectured regime
+//!   and proven-JB on BCIKS20's bound (Goldilocks, and the BCIKS20 level
+//!   reported next to a KoalaBear figure). On DKT26's bound (KoalaBear's
+//!   proven-JB) it does not: DKT26 counts lines and curves only, so both
+//!   terms are charged as the powers' (`Ctx::charged`).
 
 use p3_security::air::composition_error;
 use p3_security::assumption::SecurityAssumption;
@@ -330,17 +328,17 @@ impl Ctx {
     }
 
     /// The constraints ALI charges and the words the batch term charges
-    /// (`p3-security`'s helpers count `n − 1` curve degrees): `C` and `N`
-    /// for either batching (module documentation, *Batching*).
-    ///
-    /// Pending a source, not applied: independent challenges would be
-    /// charged `(1, 2)` — one linear form, one line — in unique decoding, the
-    /// conjectured regime and Goldilocks' proven-JB (never on KoalaBear's
-    /// proven-JB). Re-enabling it is this function's `Independent` arm.
-    fn charged(&self) -> (usize, usize) {
+    /// (`p3-security`'s helpers count `n − 1` curve degrees) at the
+    /// Johnson multiplicity `jb` (proven-JB only) on `bound`: `C` and `N`
+    /// with the powers; with independent challenges one linear form and one
+    /// line, `(1, 2)`, except on DKT26's bound in proven-JB, which counts
+    /// lines and curves only (module documentation, *Batching*).
+    fn charged(&self, jb: Option<usize>, bound: JbBound) -> (usize, usize) {
         let all = (self.air.num_constraints, self.shape.num_batched_functions);
-        match self.batching {
-            Batching::Powers | Batching::Independent => all,
+        match (self.batching, jb, bound) {
+            (Batching::Powers, _, _)
+            | (Batching::Independent, Some(_), JbBound::Dkt26CurveExtension) => all,
+            (Batching::Independent, _, _) => (1, all.1.min(2)),
         }
     }
 
@@ -357,7 +355,7 @@ impl Ctx {
             _ => None,
         };
         let list = jb.map_or(1.0, |m| list_size_ldr_m(lb, m));
-        let (combined, n) = self.charged();
+        let (combined, n) = self.charged(jb, bound);
         let mut terms = vec![
             Term {
                 label: ALI_LABEL,

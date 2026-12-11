@@ -4,9 +4,14 @@
 //! - `b_powers_equals_a_terms_on_same_shape`: with the powers of one
 //!   challenge, one height and A's batch count, B's soundness terms are
 //!   `assess`'s, term by term.
-//! - `independent_batching_charged_as_powers`: independent challenges are
-//!   charged as the powers (`C` on ALI, `N − 1` on the batch term) until the
-//!   credit they may earn has a checked source; the search agrees.
+//! - `independent_batching_credited_in_proven_udr`,
+//!   `independent_batching_credited_in_conjectured`,
+//!   `independent_batching_credited_in_goldilocks_proven_jb`: independent
+//!   challenges are charged one linear form on ALI and one count on the
+//!   batch term (BCIKS20, ePrint 2020/654, Thm 1.6), the search following.
+//! - `independent_batching_charged_as_powers_on_koalabear_proven_jb`: on
+//!   DKT26's bound they are charged as the powers (`C` on ALI, `N − 1` on
+//!   the batch term).
 //! - `b_zk_budget_agrees_with_prover`: over 200 configurations,
 //!   `Prepared::new` refuses exactly those whose leakage budget the
 //!   calculator marks failing, and the calculator's derived sizes are the
@@ -255,64 +260,208 @@ fn b_powers_equals_a_terms_on_same_shape() {
     powers_equal_a::<KbRpo, Kb8>();
 }
 
-fn independent_as_powers<S: AirSuite, EF: BExt<S::F>>()
+/// Prover B's reports with the powers and with independent challenges, on
+/// PoL at a few configurations: `(log_blowup, dims, powers, independent)`.
+#[allow(clippy::type_complexity)]
+fn batchings<S: AirSuite, EF: BExt<S::F>>() -> Vec<(usize, prover_b::Dims, Vec<Report>, Vec<Report>)>
 where
     S::F: TwoAdicField + Ord,
 {
     let ext = ext_of::<S, EF>();
     let hash = HashConfig::of_suite::<S>();
     let inst = Instance::from_shape(&shape_of::<S, EF>(StatementId::POL, pol_circuit::<S>()));
-    for (lb, q, arity) in [(1, 100, 1), (3, 40, 3)] {
-        let f = fri(arity, 2, false);
-        let powers = params::<S>(Batching::Powers, lb, q);
-        let independent = params::<S>(Batching::Independent, lb, q);
-        let dims = inst.dims(&powers, &f, ext).expect("dims");
-        let rp = prover_b::assess_fri(&inst, &powers, &f, ext, &hash).expect("powers");
-        let ri = prover_b::assess_fri(&inst, &independent, &f, ext, &hash).expect("independent");
-        assert_eq!(
-            rp,
-            ri,
-            "{} lb{lb}: independent challenges charged as the powers",
-            S::NAME
-        );
-        // The charge is the powers': ALI counts the C constraints, the batch
-        // the N − 1 curve degrees (unique decoding: count |K|).
-        let udr = &rp[0];
-        assert_eq!(udr.regime, Regime::ProvenUdr);
-        let bits = ext.modulus_bits() as f64;
-        let ali = bits - (inst.n_constraints as f64).log2();
-        assert!((term(udr, ALI_LABEL) - ali).abs() < 1e-9, "{} ALI", S::NAME);
-        let batch = bits - dims.log_lde as f64 - ((dims.n_batched - 1) as f64).log2();
+    [(1, 100, 1), (3, 40, 3)]
+        .into_iter()
+        .map(|(lb, q, arity)| {
+            let f = fri(arity, 2, false);
+            let powers = params::<S>(Batching::Powers, lb, q);
+            let independent = params::<S>(Batching::Independent, lb, q);
+            let dims = inst.dims(&powers, &f, ext).expect("dims");
+            let rp = prover_b::assess_fri(&inst, &powers, &f, ext, &hash).expect("powers");
+            let ri =
+                prover_b::assess_fri(&inst, &independent, &f, ext, &hash).expect("independent");
+            (lb, dims, rp, ri)
+        })
+        .collect()
+}
+
+/// The report of `regime` in `reports`.
+fn of(reports: &[Report], regime: Regime) -> &Report {
+    reports
+        .iter()
+        .find(|r| r.regime == regime)
+        .expect("a report per regime")
+}
+
+/// In unique decoding and the conjectured regime (list size 1), independent
+/// challenges gain exactly `log2 C` on ALI (one uniform linear form) and
+/// `log2(N − 1)` on the batch term (one count: BCIKS20, ePrint 2020/654,
+/// Thm 1.6, correlated agreement over affine spaces at Thm 1.2's ε); every
+/// other term is the powers'.
+fn credited_at_list_size_1<S: AirSuite, EF: BExt<S::F>>(regime: Regime)
+where
+    S::F: TwoAdicField + Ord,
+{
+    let inst = Instance::from_shape(&shape_of::<S, EF>(StatementId::POL, pol_circuit::<S>()));
+    let bits = ext_of::<S, EF>().modulus_bits() as f64;
+    for (lb, dims, rp, ri) in batchings::<S, EF>() {
+        let (p, i) = (of(&rp, regime), of(&ri, regime));
+        let at = format!("{} {regime:?} lb{lb}", S::NAME);
+        assert!((term(i, ALI_LABEL) - bits).abs() < 1e-9, "{at}: ALI");
         assert!(
-            (term(udr, BATCH_LABEL) - batch).abs() < 1e-9,
-            "{} batch",
-            S::NAME
+            (term(i, BATCH_LABEL) - (bits - dims.log_lde as f64)).abs() < 1e-9,
+            "{at}: batch, one count"
         );
-    }
-    // And the search finds the same configuration, the batching aside.
-    let zk = ZkShape {
-        salt_elems: salt::<S>(),
-    };
-    for regime in Regime::ALL {
-        let mut target = b_target(regime, 3, 3, 3);
-        let p = prover_b::tune_fri(&inst, &target, ext, &hash, &zk).expect("tune");
-        target.batching = Batching::Powers;
-        let q = prover_b::tune_fri(&inst, &target, ext, &hash, &zk).expect("tune");
-        match (p, q) {
-            (BTuned::Feasible { params: a, .. }, BTuned::Feasible { params: b, .. }) => {
-                assert_eq!((a.num_queries, a.pow), (b.num_queries, b.pow), "{regime:?}")
+        let c = inst.n_constraints as f64;
+        let n = dims.n_batched as f64;
+        assert!(
+            (term(i, ALI_LABEL) - term(p, ALI_LABEL) - c.log2()).abs() < 1e-9,
+            "{at}: ALI gains log2 C"
+        );
+        assert!(
+            (term(i, BATCH_LABEL) - term(p, BATCH_LABEL) - (n - 1.0).log2()).abs() < 1e-9,
+            "{at}: batch gains log2(N − 1)"
+        );
+        for (s, t) in p.terms.iter().zip(&i.terms) {
+            if s.label != BATCH_LABEL && s.label != ALI_LABEL {
+                assert!((s.bits - t.bits).abs() < 1e-12, "{at}: {}", s.label);
             }
-            (a, b) => panic!("{regime:?}: {a:?} vs {b:?}"),
         }
     }
 }
 
+/// The search takes the credit: with independent challenges it never needs
+/// more queries or proof-of-work work than with the powers in a credited
+/// regime, and finds the same configuration where none is credited.
+fn search_follows_the_charge<S: AirSuite, EF: BExt<S::F>>(regime: Regime, credited: bool)
+where
+    S::F: TwoAdicField + Ord,
+{
+    let ext = ext_of::<S, EF>();
+    let hash = HashConfig::of_suite::<S>();
+    let inst = Instance::from_shape(&shape_of::<S, EF>(StatementId::POL, pol_circuit::<S>()));
+    let zk = ZkShape {
+        salt_elems: salt::<S>(),
+    };
+    let mut target = b_target(regime, 3, 3, 3);
+    let i = prover_b::tune_fri(&inst, &target, ext, &hash, &zk).expect("tune");
+    target.batching = Batching::Powers;
+    let p = prover_b::tune_fri(&inst, &target, ext, &hash, &zk).expect("tune");
+    match (i, p) {
+        (BTuned::Feasible { params: a, .. }, BTuned::Feasible { params: b, .. }) => {
+            let work = |x: &BParams| {
+                let rounds = fold_schedule(inst.log_degree(), 3, 3).len();
+                prover_b::grinding(&x.pow).work(rounds, true)
+            };
+            if credited {
+                assert!(a.num_queries <= b.num_queries, "{} {regime:?}", S::NAME);
+                assert!(work(&a) <= work(&b), "{} {regime:?}", S::NAME);
+            } else {
+                assert_eq!(
+                    (a.num_queries, a.pow),
+                    (b.num_queries, b.pow),
+                    "{} {regime:?}",
+                    S::NAME
+                );
+            }
+        }
+        (a, b) => panic!("{} {regime:?}: {a:?} vs {b:?}", S::NAME),
+    }
+}
+
 #[test]
-fn independent_batching_charged_as_powers() {
-    independent_as_powers::<GlP2, Gl3>();
-    independent_as_powers::<GlRpo, Gl5>();
-    independent_as_powers::<KbP2, Kb5>();
-    independent_as_powers::<KbRpo, Kb8>();
+fn independent_batching_credited_in_proven_udr() {
+    credited_at_list_size_1::<GlP2, Gl3>(Regime::ProvenUdr);
+    credited_at_list_size_1::<GlRpo, Gl5>(Regime::ProvenUdr);
+    credited_at_list_size_1::<KbP2, Kb5>(Regime::ProvenUdr);
+    credited_at_list_size_1::<KbRpo, Kb8>(Regime::ProvenUdr);
+    search_follows_the_charge::<GlP2, Gl3>(Regime::ProvenUdr, true);
+    search_follows_the_charge::<KbP2, Kb5>(Regime::ProvenUdr, true);
+}
+
+#[test]
+fn independent_batching_credited_in_conjectured() {
+    credited_at_list_size_1::<GlP2, Gl3>(Regime::Conjectured);
+    credited_at_list_size_1::<GlRpo, Gl5>(Regime::Conjectured);
+    credited_at_list_size_1::<KbP2, Kb5>(Regime::Conjectured);
+    credited_at_list_size_1::<KbRpo, Kb8>(Regime::Conjectured);
+    search_follows_the_charge::<GlP2, Gl3>(Regime::Conjectured, true);
+    search_follows_the_charge::<KbP2, Kb5>(Regime::Conjectured, true);
+}
+
+/// Goldilocks' proven-JB (BCIKS20's Johnson bound): at the report's own
+/// multiplicity `m`, independent challenges are charged ALI `L/|F|` with
+/// `L = (m + ½)/√ρ`, and the batch one count `BC/|F|`,
+/// `BC = (m + ½)^7·|K|²/(3ρ^{3/2})` (Thm 1.6 at Thm 1.2's Johnson ε);
+/// the level is never below the powers'.
+fn credited_on_goldilocks_jb<S: AirSuite, EF: BExt<S::F>>()
+where
+    S::F: TwoAdicField + Ord,
+{
+    let bits = ext_of::<S, EF>().modulus_bits() as f64;
+    for (lb, dims, rp, ri) in batchings::<S, EF>() {
+        let (p, i) = (of(&rp, Regime::ProvenJb), of(&ri, Regime::ProvenJb));
+        let at = format!("{} proven-JB lb{lb}", S::NAME);
+        assert_eq!(
+            i.jb_bound,
+            Some(pq_security::JbBound::Bciks20Curves),
+            "{at}"
+        );
+        let m = i.m.expect("a multiplicity") as f64;
+        let list = (m + 0.5).log2() + lb as f64 / 2.0;
+        assert!(
+            (term(i, ALI_LABEL) - (bits - list)).abs() < 1e-9,
+            "{at}: ALI"
+        );
+        let bc = 7.0 * (m + 0.5).log2() + 2.0 * dims.log_lde as f64 - 3f64.log2() + 1.5 * lb as f64;
+        assert!(
+            (term(i, BATCH_LABEL) - (bits - bc).max(0.0)).abs() < 1e-9,
+            "{at}: batch, one count"
+        );
+        assert!(i.algebraic_bits >= p.algebraic_bits, "{at}");
+    }
+}
+
+#[test]
+fn independent_batching_credited_in_goldilocks_proven_jb() {
+    credited_on_goldilocks_jb::<GlP2, Gl3>();
+    credited_on_goldilocks_jb::<GlRpo, Gl5>();
+    search_follows_the_charge::<GlP2, Gl3>(Regime::ProvenJb, true);
+    search_follows_the_charge::<GlRpo, Gl5>(Regime::ProvenJb, true);
+}
+
+/// KoalaBear's proven-JB (DKT26's line count, which covers lines and curves
+/// only): independent challenges are charged as the powers (`C` on ALI,
+/// `N − 1` counts on the batch term). The BCIKS20 level reported next to it
+/// is on BCIKS20's bound, where the credit applies.
+fn as_powers_on_koalabear_jb<S: AirSuite, EF: BExt<S::F>>()
+where
+    S::F: TwoAdicField + Ord,
+{
+    for (lb, _, rp, ri) in batchings::<S, EF>() {
+        let (p, i) = (of(&rp, Regime::ProvenJb), of(&ri, Regime::ProvenJb));
+        let at = format!("{} proven-JB lb{lb}", S::NAME);
+        assert_eq!(
+            i.jb_bound,
+            Some(pq_security::JbBound::Dkt26CurveExtension),
+            "{at}"
+        );
+        assert_eq!(p.m, i.m, "{at}");
+        assert_eq!(p.terms, i.terms, "{at}: charged as the powers");
+        assert_eq!(p.composed_bits, i.composed_bits, "{at}");
+        assert!(
+            i.bciks20_bits.expect("BCIKS20's level") >= p.bciks20_bits.expect("BCIKS20's level"),
+            "{at}: BCIKS20 credited"
+        );
+    }
+}
+
+#[test]
+fn independent_batching_charged_as_powers_on_koalabear_proven_jb() {
+    as_powers_on_koalabear_jb::<KbP2, Kb5>();
+    as_powers_on_koalabear_jb::<KbRpo, Kb8>();
+    search_follows_the_charge::<KbP2, Kb5>(Regime::ProvenJb, false);
+    search_follows_the_charge::<KbRpo, Kb8>(Regime::ProvenJb, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -901,10 +1050,11 @@ where
                 for log_arity in 1..=4 {
                     for lf in 0..=ranges.1 {
                         for coset in [false, true] {
-                            // Both batchings are charged alike: one suffices.
+                            // Independent challenges are never charged more
+                            // than the powers: they suffice.
                             let mut t = b_target(regime, lb, log_arity, lf);
                             t.coset_leaves = coset;
-                            t.batching = Batching::Powers;
+                            t.batching = Batching::Independent;
                             let Ok(BTuned::Feasible {
                                 params,
                                 fri,
