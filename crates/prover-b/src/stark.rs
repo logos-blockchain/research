@@ -620,7 +620,7 @@ where
     EF: BExt<S::F>,
 {
     id: StatementId,
-    circuit: Circuit<S>,
+    circuit: Held<S>,
     params: BParams,
     iopp: I::Params,
     program: Program<S::F>,
@@ -633,6 +633,25 @@ where
     /// The periodic columns on the quotient domain (stored order).
     periodic: Vec<Vec<S::F>>,
     _types: PhantomData<fn() -> (EF, I)>,
+}
+
+/// The circuit a [`Prepared`] holds: its own, or (test entry points,
+/// feature `test-config`) one shared with the caller, such as a case of the
+/// circuit's mutation inventory.
+enum Held<S: AirSuite> {
+    Owned(Box<Circuit<S>>),
+    #[cfg(feature = "test-config")]
+    Shared(std::sync::Arc<dyn AsRef<Circuit<S>> + Send + Sync>),
+}
+
+impl<S: AirSuite> Held<S> {
+    fn get(&self) -> &Circuit<S> {
+        match self {
+            Self::Owned(c) => c,
+            #[cfg(feature = "test-config")]
+            Self::Shared(c) => (**c).as_ref(),
+        }
+    }
 }
 
 /// Why an attempt stops.
@@ -676,7 +695,17 @@ where
         params: BParams,
         iopp: I::Params,
     ) -> Result<Self, ConfigError> {
-        let program = Program::compile(circuit.air());
+        Self::new_held(id, Held::Owned(Box::new(circuit)), params, iopp)
+    }
+
+    /// [`Self::new`] for the circuit `circuit` holds.
+    fn new_held(
+        id: StatementId,
+        circuit: Held<S>,
+        params: BParams,
+        iopp: I::Params,
+    ) -> Result<Self, ConfigError> {
+        let program = Program::compile(circuit.get().air());
         let layout = LogUpLayout::new(&program);
         let dims = configure::<S, EF, I>(&program, &layout, &params, &iopp)?;
         let iopp_params = I::config_elems(&iopp)
@@ -703,7 +732,7 @@ where
                 what: "a configuration value not below p",
             });
         }
-        let digest = circuit_digest(&circuit);
+        let digest = circuit_digest(circuit.get());
         let shift = ntt::default_shift::<S::F>();
         let prep = (program.prep().width > 0).then(|| {
             let coeffs = ntt::coeffs_from_evals(program.prep().clone());
@@ -749,7 +778,7 @@ where
 
     /// The circuit.
     pub fn circuit(&self) -> &Circuit<S> {
-        &self.circuit
+        self.circuit.get()
     }
 
     /// The shared parameters.
@@ -843,13 +872,13 @@ where
 
     /// The main trace of `witness`.
     fn trace(&self, publics: &[S::F], witness: &[S::F]) -> Result<Trace<S::F>, ProveError> {
-        if publics.len() != self.circuit.num_public() {
+        if publics.len() != self.circuit().num_public() {
             return Err(ProveError::Publics {
-                expected: self.circuit.num_public(),
+                expected: self.circuit().num_public(),
                 got: publics.len(),
             });
         }
-        self.circuit
+        self.circuit()
             .trace(publics, witness)
             .map_err(ProveError::Witness)
     }
@@ -1438,9 +1467,9 @@ where
         proof: &[u8],
         log: &mut Vec<Op>,
     ) -> Result<(), VerifyError> {
-        if publics.len() != self.circuit.num_public() {
+        if publics.len() != self.circuit().num_public() {
             return Err(VerifyError::Publics {
-                expected: self.circuit.num_public(),
+                expected: self.circuit().num_public(),
                 got: publics.len(),
             });
         }
@@ -1728,6 +1757,22 @@ where
     EF: BExt<S::F>,
     I: Iopp<S, EF>,
 {
+    /// [`Self::new`] for a circuit shared with the caller (a case of the
+    /// circuit's mutation inventory holds its circuit so).
+    ///
+    /// # Errors
+    ///
+    /// A [`ConfigError`] for a refused configuration.
+    #[doc(hidden)]
+    pub fn new_shared(
+        id: StatementId,
+        circuit: std::sync::Arc<dyn AsRef<Circuit<S>> + Send + Sync>,
+        params: BParams,
+        iopp: I::Params,
+    ) -> Result<Self, ConfigError> {
+        Self::new_held(id, Held::Shared(circuit), params, iopp)
+    }
+
     /// [`Self::prove`] with the entropy `entropy` on every attempt.
     #[doc(hidden)]
     pub fn prove_with_entropy(
@@ -1776,9 +1821,9 @@ where
         byte_inputs: &[&[u8]],
         entropy: [u8; 32],
     ) -> Result<Vec<u8>, ProveError> {
-        if publics.len() != self.circuit.num_public() {
+        if publics.len() != self.circuit().num_public() {
             return Err(ProveError::Publics {
-                expected: self.circuit.num_public(),
+                expected: self.circuit().num_public(),
                 got: publics.len(),
             });
         }

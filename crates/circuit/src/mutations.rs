@@ -197,6 +197,12 @@ impl<S: AirSuite> Case<S> {
         (*self.circuit).as_ref()
     }
 
+    /// The shared circuit: a prover that holds its circuit (prover B's
+    /// cross-check) shares it rather than rebuilding it.
+    pub fn circuit_ref(&self) -> &CircuitRef<S> {
+        &self.circuit
+    }
+
     /// The trace.
     pub fn trace(&self) -> Cow<'_, Trace<S::F>> {
         if self.edits.is_empty() {

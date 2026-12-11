@@ -468,6 +468,13 @@ where
                 .iter()
                 .zip(&layers)
                 .any(|(r, l)| r.cap.is_some() != l.committed)
+            // Each cap exactly 2^{c'} digests, c' = min(c, log2 L) (§12.3),
+            // whatever produced the proof, not only as the decoder reads it.
+            || proof.rounds.iter().zip(&layers).any(|(r, l)| {
+                r.cap.as_ref().is_some_and(|cap| {
+                    cap.len() != 1 << b.cap_height.min(l.log_height - l.log_arity)
+                })
+            })
         {
             return Err(VerifyError::Iopp("FRI proof shape"));
         }

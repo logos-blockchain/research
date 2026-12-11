@@ -16,6 +16,7 @@ pq-air.workspace = true
 pq-circuit.workspace = true
 pq-primitives.workspace = true
 pq-prover.workspace = true
+pq-prover-b.workspace = true
 pq-security.workspace = true
 pq-statements.workspace = true
 serde.workspace = true
@@ -25,4 +26,11 @@ serde_json.workspace = true
 default = ["parallel"]
 # Plonky3's multi-threaded prover and proof-of-work search (rayon): the matrix
 # measures one thread (`RAYON_NUM_THREADS=1`) and rayon's default pool.
-parallel = ["pq-circuit/parallel", "pq-prover/parallel"]
+parallel = ["pq-circuit/parallel", "pq-prover/parallel", "pq-prover-b/parallel"]
+
+[dev-dependencies]
+# The A/B cross-check (`tests/cross.rs`): the circuit's mutation inventory and
+# Keccak test configuration, and B proving a given (mutated) trace.
+pq-circuit = { workspace = true, features = ["test-config"] }
+pq-prover-b = { workspace = true, features = ["test-config"] }
+rayon.workspace = true

@@ -678,8 +678,10 @@ dependencies = [
  "pq-circuit",
  "pq-primitives",
  "pq-prover",
+ "pq-prover-b",
  "pq-security",
  "pq-statements",
+ "rayon",
  "serde",
  "serde_json",
 ]

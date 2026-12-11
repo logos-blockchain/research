@@ -14,6 +14,11 @@
 //!   against the input values of another is rejected at the first
 //!   comparison with a committed layer (the final polynomial if there is
 //!   none), every schedule;
+//! - `fri_rejects_a_deeper_inconsistent_layer`: a cheating prover whose
+//!   layer `i ≥ 1` is another low-degree word (everything after it
+//!   consistent with it) is rejected at that layer, every schedule;
+//! - `fri_verify_checks_the_cap_length`: the verifier itself refuses a
+//!   committed layer's cap of another length than the configuration's;
 //! - `fold_schedule_matches_spec_table`: the fold schedule is §12.7's table
 //!   (the calculator uses the same function);
 //! - `fri_trees_are_the_layers`: `tree_leaves` and `revealed_functionals`
@@ -269,6 +274,232 @@ where
             S::NAME
         );
     }
+}
+
+/// A binary fold of `word` on `shift·⟨ω_N⟩` (stored order) by `beta`, as
+/// §12.7 defines it: `(g(x) + g(−x))/2 + β·(g(x) − g(−x))/(2x)` at `x²`.
+fn fold_binary<F: TwoAdicField, EF: BExt<F>>(
+    word: &[EF],
+    log_n: usize,
+    shift: F,
+    beta: EF,
+) -> Vec<EF> {
+    let half = word.len() / 2;
+    let omega = F::two_adic_generator(log_n);
+    (0..half)
+        .map(|t| {
+            let x = shift * omega.exp_u64(rev(t, log_n - 1) as u64);
+            let (a, b) = (word[2 * t], word[2 * t + 1]);
+            (a + b) * F::TWO.inverse() + beta * (a - b) * x.double().inverse()
+        })
+        .collect()
+}
+
+/// A cheating FRI prover, built from the public pieces (trees, transcript,
+/// NTT): honest, except that with `bad = Some(i)` (`i ≥ 1`) layer `i` is a
+/// fresh low-degree word on its domain instead of the fold of layer
+/// `i − 1`. Every layer after it, the final polynomial and the openings
+/// are honest for the substituted word, so the one inconsistency is
+/// between layer `i − 1`'s fold and layer `i`.
+fn cheating_prove<S: Suite, EF: BExt<S::F>>(
+    b: &BParams,
+    p: &FriParams,
+    codeword: &[EF],
+    log_degree: usize,
+    bad: Option<usize>,
+    rng: &mut StdRng,
+    transcript: &mut Transcript<S>,
+) -> pq_prover_b::iopp::fri::FriProof<S, EF>
+where
+    S::F: TwoAdicField + Ord,
+{
+    use pq_prover_b::iopp::fri::{FriProof, FriRound};
+    use pq_prover_b::merkle;
+    let k = EF::DIMENSION;
+    let flatten = |w: &[EF]| {
+        Mat::new(
+            w.iter()
+                .flat_map(|e| e.as_basis_coefficients_slice().to_vec())
+                .collect(),
+            k,
+        )
+    };
+    let log_lde = codeword.len().trailing_zeros() as usize;
+    let layers = layers(log_lde, log_degree, p);
+    let mut salts = ProofRng::<S>::bulk_from_seed([4; 32], BulkRng::default_for::<S>());
+    let mut shift = ntt::default_shift::<S::F>();
+    let mut degree = log_degree;
+    let mut word = codeword.to_vec();
+    let mut rounds = Vec::new();
+    let mut trees = Vec::new();
+    for (i, layer) in layers.iter().enumerate() {
+        if bad == Some(i) {
+            let coeffs: Vec<EF> = (0..1 << degree)
+                .map(|_| random_ext::<S::F, EF>(rng))
+                .collect();
+            let mut flat = flatten(&coeffs).values;
+            flat.resize(k << layer.log_height, S::F::ZERO);
+            word = ntt::evals_on_coset(Mat::new(flat, k), 0, shift)
+                .values
+                .chunks_exact(k)
+                .map(|c| EF::from_basis_coefficients_fn(|j| c[j]))
+                .collect();
+        }
+        let cap = layer.committed.then(|| {
+            let leaves = 1usize << (layer.log_height - layer.log_arity);
+            let s = pq_prover_b::zk::rng::salts(&mut salts, leaves, b.salt_elems);
+            let (cap, tree) = merkle::commit::<S>(
+                &[&flatten(&word)],
+                Some(&s),
+                b.cap_height,
+                Some(1 << layer.log_arity),
+            );
+            cap.iter().for_each(|d| transcript.observe_digest(d));
+            trees.push(tree);
+            cap
+        });
+        let pow = transcript.grind(b.pow.commit);
+        let mut beta: EF = transcript.sample_ext();
+        for step in 0..layer.log_arity {
+            word = fold_binary(&word, layer.log_height - step, shift, beta);
+            shift = shift.square();
+            beta = beta.square();
+        }
+        degree -= layer.log_arity;
+        rounds.push(FriRound { cap, pow });
+    }
+    let coeffs = ntt::coeffs_from_coset_evals(flatten(&word), shift);
+    let final_coeffs: Vec<EF> = coeffs
+        .values
+        .chunks_exact(k)
+        .take(1 << p.log_final_len)
+        .map(|c| EF::from_basis_coefficients_fn(|j| c[j]))
+        .collect();
+    final_coeffs.iter().for_each(|c| transcript.observe_ext(c));
+    let query_pow = transcript.grind(b.pow.query);
+    let a = <Fri as Iopp<S, EF>>::input_leaf_arity(p);
+    let log_leaves = log_lde - a.trailing_zeros() as usize;
+    let mut index: Vec<usize> = (0..b.num_queries)
+        .map(|_| transcript.sample_index(log_leaves))
+        .collect();
+    let mut openings = Vec::new();
+    let mut trees = trees.into_iter();
+    for layer in &layers {
+        let mask = (1usize << (layer.log_height - layer.log_arity)) - 1;
+        index.iter_mut().for_each(|j| *j &= mask);
+        if layer.committed {
+            let mut leaves = index.clone();
+            leaves.sort_unstable();
+            leaves.dedup();
+            openings.push(
+                trees
+                    .next()
+                    .expect("a tree per committed layer")
+                    .open(&leaves),
+            );
+        }
+    }
+    FriProof {
+        rounds,
+        final_coeffs,
+        query_pow,
+        openings,
+    }
+}
+
+/// A cheating prover's inconsistency in a deeper layer (layer `i ≥ 1`
+/// replaced by another low-degree word, everything after it consistent
+/// with the replacement) is rejected at that layer's comparison, for every
+/// such `i` of every schedule with at least two folds; the same prover
+/// without a replacement verifies.
+fn rejects_deeper_layer<S: Suite, EF: BExt<S::F>>()
+where
+    S::F: TwoAdicField + Ord,
+{
+    let b = fri_params::<S>();
+    let log_lde = LOG_DEGREE + b.log_blowup;
+    let mut rng = StdRng::seed_from_u64(6);
+    let mut rejected = 0;
+    for p in shapes() {
+        let folds = layers(log_lde, LOG_DEGREE, &p).len();
+        let a = <Fri as Iopp<S, EF>>::input_leaf_arity(&p);
+        let log_a = a.trailing_zeros() as usize;
+        let coeffs: Vec<EF> = (0..1 << LOG_DEGREE)
+            .map(|_| random_ext::<S::F, EF>(&mut rng))
+            .collect();
+        let word = codeword::<S, EF>(&coeffs, log_lde);
+        for bad in core::iter::once(None).chain((1..folds).map(Some)) {
+            let binding = [S::F::from_u64(8)];
+            let mut tp = Transcript::<S>::new(&binding);
+            let proof = cheating_prove::<S, EF>(&b, &p, &word, LOG_DEGREE, bad, &mut rng, &mut tp);
+            let mut tv = Transcript::<S>::new(&binding);
+            let stride = word.len() / a;
+            let word = &word;
+            let mut input = |pos: &[usize]| -> Result<Vec<EF>, VerifyError> {
+                Ok(pos
+                    .iter()
+                    .flat_map(|&j| {
+                        (0..a).map(move |u| word[rev(j + rev(u, log_a) * stride, log_lde)])
+                    })
+                    .collect())
+            };
+            let r = <Fri as Iopp<S, EF>>::verify(&b, &p, &proof, LOG_DEGREE, &mut tv, &mut input);
+            match bad {
+                None => r.unwrap_or_else(|e| panic!("{} {p:?}: the honest run: {e}", S::NAME)),
+                Some(i) => {
+                    assert_eq!(
+                        r,
+                        Err(VerifyError::Iopp("FRI layer value")),
+                        "{} {p:?}: layer {i} replaced",
+                        S::NAME
+                    );
+                    rejected += 1;
+                }
+            }
+        }
+    }
+    assert!(rejected > 24, "deeper layers exercised: {rejected}");
+}
+
+/// `Fri::verify` checks each committed layer's cap length itself
+/// (`2^min(c, log2 L)`), not only the decoder: an honest proof made with
+/// cap height 1, consistent in every other respect, is refused by a
+/// verifier configured with cap height 2.
+fn cap_length_checked<S: Suite, EF: BExt<S::F>>()
+where
+    S::F: TwoAdicField + Ord,
+{
+    let b = fri_params::<S>();
+    assert_eq!(b.cap_height, 2);
+    let mut low = b.clone();
+    low.cap_height = 1;
+    let log_lde = LOG_DEGREE + b.log_blowup;
+    let mut rng = StdRng::seed_from_u64(7);
+    let coeffs: Vec<EF> = (0..1 << LOG_DEGREE)
+        .map(|_| random_ext::<S::F, EF>(&mut rng))
+        .collect();
+    let word = codeword::<S, EF>(&coeffs, log_lde);
+    let p = fri(2, 3, false);
+    let binding = [S::F::from_u64(9)];
+    let mut salts = ProofRng::<S>::bulk_from_seed([3; 32], BulkRng::default_for::<S>());
+    let mut tp = Transcript::<S>::new(&binding);
+    let (proof, _) = <Fri as Iopp<S, EF>>::prove(&low, &p, &word, LOG_DEGREE, &mut tp, &mut salts);
+    assert!(
+        proof
+            .rounds
+            .iter()
+            .all(|r| r.cap.as_ref().is_none_or(|c| c.len() == 2))
+    );
+    let verify = |b: &BParams| {
+        let mut tv = Transcript::<S>::new(&binding);
+        let word = &word;
+        let mut input = |pos: &[usize]| -> Result<Vec<EF>, VerifyError> {
+            Ok(pos.iter().map(|&j| word[rev(j, log_lde)]).collect())
+        };
+        <Fri as Iopp<S, EF>>::verify(b, &p, &proof, LOG_DEGREE, &mut tv, &mut input)
+    };
+    verify(&low).expect("the cap height it was made with");
+    assert_eq!(verify(&b), Err(VerifyError::Iopp("FRI proof shape")));
 }
 
 /// Spec §12.7's table: `(log_degree, log_arity, log_final_len)` → the
@@ -600,6 +831,16 @@ macro_rules! suite {
             #[test]
             fn fri_rejects_input_of_another_word() {
                 rejects_other_input::<$s, $ef>();
+            }
+
+            #[test]
+            fn fri_rejects_a_deeper_inconsistent_layer() {
+                rejects_deeper_layer::<$s, $ef>();
+            }
+
+            #[test]
+            fn fri_verify_checks_the_cap_length() {
+                cap_length_checked::<$s, $ef>();
             }
 
             #[test]
