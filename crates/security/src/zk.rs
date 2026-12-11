@@ -188,7 +188,7 @@ pub fn salt_check(field: BaseField, salt_elems: usize, log2_leaves: f64) -> Salt
 }
 
 /// `−log2(Σ 2^−b)`.
-fn sum_bits(bits: &[f64]) -> f64 {
+pub(crate) fn sum_bits(bits: &[f64]) -> f64 {
     -bits.iter().map(|b| (-b).exp2()).sum::<f64>().log2()
 }
 

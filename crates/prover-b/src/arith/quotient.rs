@@ -379,3 +379,41 @@ where
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use p3_goldilocks::Goldilocks;
+    use p3_koala_bear::KoalaBear;
+
+    use super::*;
+
+    /// The numerator's batch-inverted selectors are the verifier's
+    /// ([`Coset`]'s, which it evaluates at `ζ`): the first- and last-row
+    /// Lagrange polynomials of `H` and `X − ω^{−1}`, at every point of the
+    /// quotient domain (`tests/domain.rs` checks them off it).
+    fn selectors_match_domain<F: TwoAdicField>() {
+        for (log_n, log_q) in [(0, 1), (1, 2), (3, 5), (6, 7)] {
+            let n = 1usize << log_n;
+            let domain = Coset::new(log_q, ntt::default_shift::<F>());
+            let h = Coset::<F>::subgroup(log_n);
+            let [first, last, transition] = selectors(&domain, n);
+            let natural = domain.elements();
+            for r in 0..domain.size() {
+                let x = natural[reverse_bits(r, log_q)];
+                assert_eq!(first[r], h.first_row_selector_at(x), "L_0 at row {r}");
+                assert_eq!(last[r], h.last_row_selector_at(x), "L_(N-1) at row {r}");
+                assert_eq!(transition[r], x - h.generator().inverse(), "X - w^-1");
+            }
+        }
+    }
+
+    #[test]
+    fn selectors_match_domain_goldilocks() {
+        selectors_match_domain::<Goldilocks>();
+    }
+
+    #[test]
+    fn selectors_match_domain_koala_bear() {
+        selectors_match_domain::<KoalaBear>();
+    }
+}

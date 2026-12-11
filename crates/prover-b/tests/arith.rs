@@ -705,7 +705,9 @@ where
     let n = program.height();
     let log_q = q.domain.log_n();
     let natural = q.domain.elements();
-    let omega_last = S::F::two_adic_generator(n.trailing_zeros() as usize).inverse();
+    // The selectors as the verifier computes them at ζ (`domain.rs`), so
+    // that the numerator's batch-inverted selectors are tied to them.
+    let h = Coset::<S::F>::subgroup(n.trailing_zeros() as usize);
     let lift = |v: &[S::F]| -> Vec<EF> { v.iter().map(|&x| EF::from(x)).collect() };
     let row_of =
         |m: &Mat<S::F>, r: usize| -> Vec<EF> { lift(&m.values[r * m.width..(r + 1) * m.width]) };
@@ -713,9 +715,8 @@ where
     for (r, &got) in num.iter().enumerate() {
         let x = natural[rev(r, log_q)];
         let next = quotient::next_row(r, log_q, log_blowup);
-        let z = domain_vanishing(x, n);
-        let first = z * ((x - S::F::ONE) * S::F::from_usize(n)).inverse();
-        let last = z * omega_last * ((x - omega_last) * S::F::from_usize(n)).inverse();
+        let first = h.first_row_selector_at(x);
+        let last = h.last_row_selector_at(x);
         let (main, main_next) = (row_of(&q.main, r), row_of(&q.main, next));
         let (prep, prep_next) = (row_of(&q.prep, r), row_of(&q.prep, next));
         let periodic: Vec<EF> = q.periodic.iter().map(|c| EF::from(c[r])).collect();
@@ -728,7 +729,7 @@ where
             publics: &f.publics,
             first: EF::from(first),
             last: EF::from(last),
-            transition: EF::from(x - omega_last),
+            transition: EF::from(x - h.generator().inverse()),
         };
         let want = quotient::combine_at(
             &program,

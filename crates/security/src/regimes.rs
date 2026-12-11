@@ -45,7 +45,25 @@
 //!
 //! The fold term loses `log2(a/(a − 1))` when the FRI inputs have several
 //! heights (security review S9); the batch STARK commits every matrix of one
-//! instance at one height, so the circuits pay nothing.
+//! instance at one height, so the circuits pay nothing, and so does prover B,
+//! which commits every matrix on one LDE coset.
+//!
+//! **Batching** (security review S10). The constraint combination and the
+//! opening batch draw their coefficients per [`Batching`]:
+//! - [`Batching::Powers`] (prover A, and prover B's `batching = 0`): the
+//!   powers of one challenge. The `C` constraints combine as a polynomial of
+//!   degree `C − 1` in it: ALI charges `C·L/|F|` (`p3-security`'s
+//!   `composition_error`). The `N` batched words form a curve of degree
+//!   `N − 1`: the batch term charges `(N − 1)` times the regime's count
+//!   (BCIKS20, ePrint 2020/654, correlated agreement for curves, Thm 5.1
+//!   in the Johnson regime; DKT26 for KoalaBear's proven-JB).
+//! - [`Batching::Independent`] (prover B's `batching = 1`): one independent
+//!   challenge per term. ALI is one uniform linear form of the constraint
+//!   values, nonzero on a non-satisfying list element: `L/|F|`. The batch is a
+//!   uniform point of the affine space `u_0 + span(u_1, …)`: correlated
+//!   agreement over affine spaces (2020/654 Thm 1.6) bounds it at the
+//!   count of a line, `1` times the regime's count (the JB counts at curve
+//!   degree 1).
 
 use p3_security::air::composition_error;
 use p3_security::assumption::SecurityAssumption;
@@ -63,6 +81,7 @@ use p3_security::report::{
     ALI_LABEL, BATCH_LABEL, COLLISION_LABEL, DEEP_LABEL, LDT_COMMIT_LABEL, LDT_QUERY_LABEL,
 };
 use p3_security::shape::{InstanceShape, StarkAirParams};
+use pq_prover_b::Batching;
 
 use crate::composition::{self, composed_bits, required_algebraic_bits};
 use crate::hash::{HashConfig, HashTerm};
@@ -70,7 +89,7 @@ use crate::pow::credit_bits;
 use crate::zk::{self, ZkShape, ZkTerms};
 use crate::{
     BaseField, Error, Extension, FriShape, Grinding, Instance, JbBound, Regime, TARGET_BITS,
-    quantum,
+    bciks20, quantum,
 };
 
 /// Label of the proven-JB regime's only term when no multiplicity `m` is
@@ -183,22 +202,10 @@ impl Report {
     }
 }
 
-/// `log2` of BCIKS20's Johnson-regime count per unit of curve degree,
-/// `(m + ½)^7·n²/(3ρ^{3/2})` with `n = 2^{log_trace + log_blowup}`.
-fn bciks20_count_log2(log_trace: usize, log_blowup: usize, m: usize) -> f64 {
-    7.0 * (m as f64 + 0.5).log2() + 2.0 * (log_trace + log_blowup) as f64 - 3f64.log2()
-        + 1.5 * log_blowup as f64
-}
-
-/// `log2(2^a + 2^b)`.
-fn log2_sum(a: f64, b: f64) -> f64 {
-    let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
-    hi + (1.0 + (lo - hi).exp2()).log2()
-}
-
-/// One instance and FRI shape in `p3-security`'s types.
+/// One instance and FRI shape in `p3-security`'s types, with the batching
+/// of the constraint combination and the opening batch.
 #[derive(Clone)]
-struct Ctx {
+pub(crate) struct Ctx {
     air: StarkAirParams,
     shape: InstanceShape,
     fri: FriRegime,
@@ -209,22 +216,48 @@ struct Ctx {
     logup_shape: InstanceShape,
     /// The S9 multi-height penalty on the fold term, in bits.
     s9: f64,
+    /// How the constraint combination and the opening batch draw their
+    /// coefficients.
+    batching: Batching,
 }
 
 impl Ctx {
+    /// Prover A's: the powers of one challenge, the opening batch of the
+    /// hiding PCS, the S9 penalty when the instance has several heights.
     fn new(instance: &Instance, fri: &FriShape, ext: Extension, zk: &ZkShape) -> Self {
-        let s9 = if instance.multi_height() {
+        Self::with(
+            instance,
+            fri,
+            ext,
+            instance.n_batched(ext.degree, zk.num_random_codewords),
+            Batching::Powers,
+            !instance.multi_height(),
+        )
+    }
+
+    /// `instance` under `fri` and `ext` with `n_batched` words in the
+    /// opening batch, `batching` and, unless `single_height`, the S9
+    /// multi-height penalty.
+    pub(crate) fn with(
+        instance: &Instance,
+        fri: &FriShape,
+        ext: Extension,
+        n_batched: usize,
+        batching: Batching,
+        single_height: bool,
+    ) -> Self {
+        let s9 = if single_height {
+            0.0
+        } else {
             let a = (fri.log_folding_factor as f64).exp2();
             (a / (a - 1.0)).log2()
-        } else {
-            0.0
         };
         let shape = InstanceShape {
             log_trace_length: instance.log_trace,
             modulus_bits: ext.modulus_bits(),
             // Unused by the terms below: the hash term is our own.
             collision_resistance: 0,
-            num_batched_functions: instance.n_batched(ext.degree, zk.num_random_codewords),
+            num_batched_functions: n_batched,
         };
         Self {
             air: StarkAirParams {
@@ -254,11 +287,12 @@ impl Ctx {
                 ..shape
             },
             s9,
+            batching,
         }
     }
 
     /// The admissible Johnson multiplicities, as Plonky3's `ldr_candidates`.
-    fn jb_candidates(&self) -> core::ops::RangeInclusive<usize> {
+    pub(crate) fn jb_candidates(&self) -> core::ops::RangeInclusive<usize> {
         let upper = compute_upper_m(1usize << self.shape.log_trace_length, self.air.max_combo)
             .min(LDR_M_CAP);
         3..=upper
@@ -289,7 +323,7 @@ impl Ctx {
 
     /// The round terms of `regime` (at multiplicity `m` and on `bound` for
     /// proven-JB).
-    fn terms(&self, regime: Regime, m: Option<usize>, bound: JbBound) -> Vec<Term> {
+    pub(crate) fn terms(&self, regime: Regime, m: Option<usize>, bound: JbBound) -> Vec<Term> {
         let g = self.grinding;
         let lt = self.shape.log_trace_length;
         let lb = self.fri.log_blowup;
@@ -301,10 +335,16 @@ impl Ctx {
             _ => None,
         };
         let list = jb.map_or(1.0, |m| list_size_ldr_m(lb, m));
+        // The combination's coefficient polynomial: degree `C − 1` with the
+        // powers, one uniform linear form otherwise (module documentation).
+        let combined = match self.batching {
+            Batching::Powers => self.air.num_constraints,
+            Batching::Independent => 1,
+        };
         let mut terms = vec![
             Term {
                 label: ALI_LABEL,
-                bits: composition_error(self.air.num_constraints, list, bits).bits(),
+                bits: composition_error(combined, list, bits).bits(),
                 grinding: 0,
             },
             Term {
@@ -315,9 +355,16 @@ impl Ctx {
             },
         ];
         if n >= 2 {
+            // The batch as `p3-security`'s helpers count it, `n − 1` times the
+            // count: a curve of degree `N − 1` with the powers, a line (`n = 2`)
+            // with independent challenges (module documentation).
+            let n = match self.batching {
+                Batching::Powers => n,
+                Batching::Independent => 2,
+            };
             let batch = match (jb, bound) {
                 (Some(m), JbBound::Bciks20Curves) => {
-                    bits as f64 - ((n - 1) as f64).log2() - bciks20_count_log2(lt, lb, m)
+                    bits as f64 - ((n - 1) as f64).log2() - bciks20::count_log2(lt, lb, m)
                 }
                 (Some(m), JbBound::Dkt26CurveExtension) => {
                     SecurityAssumption::prox_gaps_error_jb_at_m(lt, lb, bits, n, m)
@@ -398,26 +445,19 @@ impl Ctx {
     /// documentation), its grinding at the exact credit; nothing without a
     /// fold.
     fn bciks20_fold(&self, m: usize) -> Option<f64> {
-        let lt = self.shape.log_trace_length;
-        let lb = self.fri.log_blowup;
-        let a = (self.fri.max_log_arity as f64).exp2();
-        if a <= 1.0 {
-            return None;
-        }
-        let lde = (lt + lb) as f64;
-        let curve = (a - 1.0).log2() + bciks20_count_log2(lt, lb, m);
-        let weighted = a.log2()
-            + (2.0 * m as f64 + 1.0).log2()
-            + lde
-            + (1.0 + (-lde).exp2()).log2()
-            + 0.5 * lb as f64;
-        let bits = self.shape.modulus_bits as f64 - log2_sum(curve, weighted);
-        Some(bits.max(0.0) + self.credit(self.grinding.commit_per_round))
+        bciks20::fold_bits(
+            self.shape.modulus_bits,
+            self.shape.log_trace_length,
+            self.fri.log_blowup,
+            self.fri.max_log_arity,
+            m,
+        )
+        .map(|bits| bits + self.credit(self.grinding.commit_per_round))
     }
 
     /// The best proven-JB terms on `bound` over the admissible `m` (the
     /// largest `m` among equals), if any `m` is admissible.
-    fn best_jb(&self, bound: JbBound) -> Option<(usize, Vec<Term>)> {
+    pub(crate) fn best_jb(&self, bound: JbBound) -> Option<(usize, Vec<Term>)> {
         self.jb_candidates()
             .map(|m| (m, self.terms(Regime::ProvenJb, Some(m), bound)))
             .reduce(|a, b| {
@@ -431,7 +471,7 @@ impl Ctx {
 
     /// The BCIKS20 composed level next to a KoalaBear proven-JB figure, at
     /// its own best `m` (`None` on Goldilocks, where it is the figure).
-    fn bciks20_bits(&self, hash: &HashTerm) -> Option<f64> {
+    pub(crate) fn bciks20_bits(&self, hash: &HashTerm) -> Option<f64> {
         match JbBound::for_field(self.field) {
             JbBound::Bciks20Curves => None,
             JbBound::Dkt26CurveExtension => Some(
@@ -468,6 +508,18 @@ pub fn assess(
 ) -> Result<Vec<Report>, Error> {
     let (hash_term, zk_terms) = validate(instance, fri, ext, hash, zk)?;
     let ctx = Ctx::new(instance, fri, ext, zk);
+    Ok(reports(&ctx, fri.grinding, ext, &hash_term, &zk_terms))
+}
+
+/// A [`Report`] per regime of `ctx` (in [`Regime::ALL`]'s order), proven-JB
+/// at its best multiplicity.
+pub(crate) fn reports(
+    ctx: &Ctx,
+    grinding: Grinding,
+    ext: Extension,
+    hash_term: &HashTerm,
+    zk_terms: &ZkTerms,
+) -> Vec<Report> {
     let at = |regime, m, bciks20_bits| Evaluation {
         regime,
         field: ext.field,
@@ -475,18 +527,18 @@ pub fn assess(
         bciks20_bits,
     };
     let bound = JbBound::for_field(ext.field);
-    Ok(Regime::ALL
+    Regime::ALL
         .into_iter()
         .map(|regime| match regime {
             Regime::ProvenJb => {
-                let bciks20 = ctx.bciks20_bits(&hash_term);
+                let bciks20 = ctx.bciks20_bits(hash_term);
                 match ctx.best_jb(bound) {
                     Some((m, terms)) => Report::new(
                         at(regime, Some(m), bciks20),
                         terms,
-                        fri.grinding,
-                        &hash_term,
-                        &zk_terms,
+                        grinding,
+                        hash_term,
+                        zk_terms,
                     ),
                     None => Report::new(
                         at(regime, None, bciks20),
@@ -495,21 +547,21 @@ pub fn assess(
                             bits: 0.0,
                             grinding: 0,
                         }],
-                        fri.grinding,
-                        &hash_term,
-                        &zk_terms,
+                        grinding,
+                        hash_term,
+                        zk_terms,
                     ),
                 }
             }
             _ => Report::new(
                 at(regime, None, None),
                 ctx.terms(regime, None, bound),
-                fri.grinding,
-                &hash_term,
-                &zk_terms,
+                grinding,
+                hash_term,
+                zk_terms,
             ),
         })
-        .collect())
+        .collect()
 }
 
 /// The proven-JB report of one configuration at the multiplicity `m` rather
@@ -572,7 +624,7 @@ pub(crate) fn validate(
     Ok((hash_term, zk_terms))
 }
 
-fn validate_instance(instance: &Instance) -> Result<(), Error> {
+pub(crate) fn validate_instance(instance: &Instance) -> Result<(), Error> {
     let fail = |why: &str| Err(Error::InvalidShape(why.into()));
     if instance.n_constraints == 0 || instance.degree == 0 {
         return fail("an instance without constraints");
@@ -735,7 +787,7 @@ pub fn tune(
 /// The fewest queries and the least grinding per site at multiplicity `m`
 /// reaching `required` algebraic bits, read from the terms without grinding
 /// (`raw`).
-fn tune_at(
+pub(crate) fn tune_at(
     raw: &Ctx,
     target: &TuneTarget,
     m: Option<usize>,

@@ -1,6 +1,6 @@
 //! Soundness, grinding, quantum and zero-knowledge calculator of prover A
 //! (Plonky3's batch STARK with the hiding FRI PCS, unpatched, in zero
-//! knowledge).
+//! knowledge) and of prover B with FRI ([`prover_b`]).
 //!
 //! Every figure comes from the configuration and the instance shape: no bit
 //! count is entered by hand.
@@ -38,16 +38,23 @@
 //!   that compose to 128 bits in a regime, confirmed by [`assess`], or
 //!   [`Tuned::Infeasible`].
 //! - **Size** ([`size::size`]): the expected bytes of a serialized proof.
+//! - **Prover B** with FRI ([`prover_b`], [`prover_b_size`]): the same terms
+//!   on B's shape (`pq-prover-b`'s `ProofShape`), with its batching modes,
+//!   its zero-knowledge terms (spec §12.6), its parameter search and its
+//!   proof size.
 //!
 //! The calculator fails closed: a configuration below 128 bits is reported as
 //! failing whatever the margin (no bit count is rounded up), and an unknown
 //! field or extension, a hash configuration without a derivable hash term or
 //! an unbuildable FRI shape is an [`Error`].
 
+mod bciks20;
 pub mod composition;
 pub mod hash;
 mod instance;
 pub mod pow;
+pub mod prover_b;
+pub mod prover_b_size;
 pub mod quantum;
 pub mod regimes;
 pub mod size;
@@ -146,6 +153,12 @@ impl BaseField {
             Self::Goldilocks => 8,
             Self::KoalaBear => 4,
         }
+    }
+
+    /// `log2` of the largest power-of-two subgroup of `F*`: 32 on
+    /// Goldilocks, 24 on KoalaBear.
+    pub const fn two_adicity(self) -> usize {
+        (self.order() - 1).trailing_zeros() as usize
     }
 
     /// The largest proof-of-work difficulty an honest prover always meets

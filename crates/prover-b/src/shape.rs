@@ -16,6 +16,8 @@ pub struct LogUpShape {
     pub interactions: usize,
     /// `Σ_i w_i`, the AIR's declared per-row multiplicity bounds.
     pub count_weight: u64,
+    /// The widest tuple `w` (a fingerprint is of degree `w` in `β_L`).
+    pub max_message_width: usize,
     /// The fraction columns (the LogUp trace has one more, `φ`).
     pub fraction_cols: usize,
     /// LogUp's constraints (fraction columns, transition, boundary).
@@ -102,6 +104,12 @@ impl ProofShape {
                 .iter()
                 .map(|i| u64::from(i.count_weight))
                 .sum(),
+            max_message_width: program
+                .interactions()
+                .iter()
+                .map(|i| i.fields.len())
+                .max()
+                .unwrap_or(0),
             fraction_cols: layout.fractions().len(),
             constraints: layout.num_constraints(),
             degree: layout.degree(),

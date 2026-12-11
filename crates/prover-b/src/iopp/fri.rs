@@ -4,7 +4,8 @@
 //!   input coset leaves (`iopp_params` of §12.2).
 //! - [`fold_schedule`]: the log-arity of each fold, full folds then a last
 //!   partial one; the calculator uses it, not a copy. [`layers`]: the layers it
-//!   gives on an LDE coset, and which of them FRI commits.
+//!   gives on an LDE coset, and which of them FRI commits. [`check`]: FRI's
+//!   configuration checks, which the calculator also calls.
 //! - [`Fri`]: the [`Iopp`]. Each committed layer is a salted tree whose
 //!   leaves are fold cosets (§12.3); commit grinding precedes each fold
 //!   challenge and query grinding the queries; the final polynomial is sent
@@ -63,6 +64,38 @@ pub fn fold_schedule(log_degree: usize, log_arity: usize, log_final_len: usize) 
         log -= r;
     }
     out
+}
+
+/// FRI's own configuration checks (spec §12.7) for the tested degree
+/// `2^log_degree`: `log_arity ≥ 1`; `log_arity ≤ log_degree`, which keeps
+/// the parameters far below `p`, so that no two configurations share a
+/// binding (§12.2); `log_final_len < log_degree` (at least one fold); with
+/// input coset leaves, a full first fold. [`Fri`]'s [`Iopp::check`] and the
+/// calculator both call it.
+///
+/// # Errors
+///
+/// [`ConfigError::Iopp`] for the first check that fails.
+pub fn check(p: &FriParams, log_degree: usize) -> Result<(), ConfigError> {
+    if p.log_arity == 0 {
+        return Err(ConfigError::Iopp("FRI's log_arity must be at least 1"));
+    }
+    if p.log_arity > log_degree {
+        return Err(ConfigError::Iopp(
+            "FRI's fold arity exceeds the tested degree",
+        ));
+    }
+    if p.log_final_len >= log_degree {
+        return Err(ConfigError::Iopp(
+            "FRI folds at least once: log_final_len below log_degree",
+        ));
+    }
+    if p.input_coset_leaves && log_degree - p.log_final_len < p.log_arity {
+        return Err(ConfigError::Iopp(
+            "FRI's input coset leaves need a full first fold",
+        ));
+    }
+    Ok(())
 }
 
 /// One fold's layer: the word `f_i` on a coset of `2^log_height` points,
@@ -327,25 +360,7 @@ where
         log_degree: usize,
         _log_lde: usize,
     ) -> Result<(), ConfigError> {
-        if p.log_arity == 0 {
-            return Err(ConfigError::Iopp("FRI's log_arity must be at least 1"));
-        }
-        if p.log_arity > log_degree {
-            return Err(ConfigError::Iopp(
-                "FRI's fold arity exceeds the tested degree",
-            ));
-        }
-        if p.log_final_len >= log_degree {
-            return Err(ConfigError::Iopp(
-                "FRI folds at least once: log_final_len below log_degree",
-            ));
-        }
-        if p.input_coset_leaves && log_degree - p.log_final_len < p.log_arity {
-            return Err(ConfigError::Iopp(
-                "FRI's input coset leaves need a full first fold",
-            ));
-        }
-        Ok(())
+        check(p, log_degree)
     }
 
     fn revealed_functionals(b: &BParams, p: &FriParams, _: usize) -> usize {

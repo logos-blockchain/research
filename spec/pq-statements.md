@@ -2983,6 +2983,10 @@ polynomial concern `f` alone, which `R_EF` masks (HAK Lemma 2), and are not coun
 The leaf counts of FRI's own trees (D4) are `N_i/a_i` for each committed layer.
 
 **Configuration checks** (FRI's own, at configuration time): `log_arity ≥ 1`;
-`log_final_len < log_degree` (at least one fold); with `input_coset_leaves = 1`, a full
-first fold, `log_degree − log_final_len ≥ log_arity`. The proof-of-work cap, the salt
-rule, the blowup and the domains are §12.6's.
+`log_arity ≤ log_degree` (the schedule would clamp a larger arity anyway; refusing it
+keeps every parameter far below `p`, so that no two configurations share a binding
+through the reduction of `iopp_params` modulo `p`, §12.2); `log_final_len < log_degree`
+(at least one fold); with `input_coset_leaves = 1`, a full first fold, `log_degree −
+log_final_len ≥ log_arity`. The proof-of-work cap, the salt rule, the blowup and the
+domains are §12.6's. `pq_prover_b::iopp::fri::check` makes these checks; the
+calculator calls it, so it refuses exactly the configurations FRI refuses.

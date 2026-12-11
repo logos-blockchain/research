@@ -792,6 +792,7 @@ dependencies = [
  "pq-circuit",
  "pq-primitives",
  "pq-prover",
+ "pq-prover-b",
  "pq-statements",
 ]
 

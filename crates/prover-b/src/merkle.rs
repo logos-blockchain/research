@@ -598,8 +598,8 @@ pub fn verify_opening<S: Suite>(
 /// `log_height` below a cap of height `cap_height`: at level `ℓ`, each of
 /// the `2^{t−ℓ−1}` parents sends one sibling iff exactly one of its two
 /// children is on the path set, with probability
-/// `2·((1 − a)^q − (1 − 2a)^q)`, `a = 2^{ℓ−t}`. The same formula as
-/// `pq_security::size::expected_digests(t, q, cap)`, for B's size model.
+/// `2·((1 − a)^q − (1 − 2a)^q)`, `a = 2^{ℓ−t}`. The one formula of the
+/// size models: `pq-security`'s (prover A's and prover B's) call it.
 pub fn expected_siblings(log_height: usize, cap_height: usize, queries: usize) -> f64 {
     let t = log_height;
     let q = queries as f64;
