@@ -10,11 +10,17 @@ publish.workspace = true
 # matrices, the AIR builder traits and the symbolic interaction types); every
 # protocol crate is refused there.
 [dependencies]
+# The AIR's interface only: the builder traits (`AirBuilder`, `WindowAccess`,
+# `Air`, `BaseAir`) and `InteractionBuilder` / `Count` (`tests/deps.rs`).
+p3-air.workspace = true
 p3-dft.workspace = true
 p3-field.workspace = true
 p3-goldilocks.workspace = true
 p3-koala-bear.workspace = true
+p3-lookup.workspace = true
 p3-matrix.workspace = true
+# The suite trait of the statement AIRs (`AirSuite`).
+pq-air.workspace = true
 pq-circuit.workspace = true
 # The proof hash and the §1.5 duplex reference (`ProofTranscript`), the
 # protocol strings and `bytes_to_elems`.
@@ -35,5 +41,7 @@ parallel = ["p3-dft/parallel", "p3-matrix/parallel", "dep:rayon"]
 log = []
 
 [dev-dependencies]
+# The mutation inventory and the statements' honest instances (`tests/arith.rs`).
+pq-circuit = { workspace = true, features = ["test-config"] }
 rand = { workspace = true, features = ["std_rng"] }
 rayon.workspace = true

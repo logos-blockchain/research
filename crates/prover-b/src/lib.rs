@@ -4,6 +4,9 @@
 //! symbolic interaction types (`tests/deps.rs` enforces it); everything from
 //! the arithmetization to Fiat–Shamir is its own.
 //!
+//! - [`arith`]: the arithmetization — the AIR compiled into B's constraint
+//!   program ([`arith::Program`]), B's LogUp ([`arith::logup`]) and the
+//!   quotient's numerator ([`arith::quotient`]).
 //! - [`field`]: the four permitted extensions ([`BExt`]: GL³, GL⁵, KB⁵,
 //!   KB⁸), the configuration-time check [`field::permitted`] and
 //!   [`field::combine_basis`].
@@ -24,6 +27,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod arith;
 pub mod binding;
 pub mod domain;
 pub mod encode;
