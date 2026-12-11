@@ -22,11 +22,12 @@
 //! ```text
 //! RUSTFLAGS="-C target-cpu=native" cargo run --release -p pq-bench --features profile-b \
 //!     --bin profile_b -- [--reps 7] [--csv <path>] [--only <key substring>] \
-//!     [--progress <path>] [--dry-run]
+//!     [--progress <path>] [--threads 16t,4t,1t] [--provers B,A] [--phase <name>] [--dry-run]
 //! ```
 //!
 //! Every row appends one line to `target/pq-bench/progress.log`
-//! (`--progress` elsewhere).
+//! (`--progress` elsewhere), under the phase `b-profile` (`--phase`).
+//! `--threads` and `--provers` measure a subset of the columns.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -541,6 +542,9 @@ fn main() {
     let mut csv = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/benchmarks/2026-12-11-prover-b-profile.csv");
     let mut only: Option<String> = None;
+    let mut threads_only: Option<Vec<String>> = None;
+    let mut provers: Vec<String> = vec!["B".into(), "A".into()];
+    let mut phase = "b-profile".to_string();
     let mut dry_run = false;
     let mut progress =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/pq-bench/progress.log");
@@ -554,6 +558,9 @@ fn main() {
             "--reps" => reps = val().parse().expect("--reps"),
             "--csv" => csv = PathBuf::from(val()),
             "--only" => only = Some(val()),
+            "--threads" => threads_only = Some(val().split(',').map(str::to_string).collect()),
+            "--provers" => provers = val().split(',').map(str::to_string).collect(),
+            "--phase" => phase = val(),
             "--dry-run" => dry_run = true,
             "--progress" => progress = PathBuf::from(val()),
             "--child" => {
@@ -578,7 +585,14 @@ fn main() {
         .into_iter()
         .filter(|c| only.as_ref().is_none_or(|o| c.key().contains(o.as_str())))
         .collect();
-    let configs = thread_configs();
+    let configs: Vec<Threads> = thread_configs()
+        .into_iter()
+        .filter(|t| {
+            threads_only
+                .as_ref()
+                .is_none_or(|l| l.iter().any(|x| x == t.label))
+        })
+        .collect();
     // Both provers' configurations, printed first.
     let mut b_conf = Vec::new();
     let mut a_conf = Vec::new();
@@ -649,14 +663,14 @@ fn main() {
             .open(&progress)
             .ok(),
     };
-    let total = cells.len() * configs.len() * 2 * BulkRng::ALL.len();
-    log.line(&format!("[b-profile] start: {total} rows"));
+    let total = cells.len() * configs.len() * provers.len() * BulkRng::ALL.len();
+    log.line(&format!("[{phase}] start: {total} rows"));
     let start = Instant::now();
     let mut n = 0usize;
     let (mut measured, mut measured_secs) = (0usize, 0f64);
     for (ci, cell) in cells.iter().enumerate() {
         for threads in &configs {
-            for prover in ["B", "A"] {
+            for prover in provers.iter().map(String::as_str) {
                 // The generators alternate from cell to cell.
                 let gens = if ci % 2 == 0 {
                     BulkRng::ALL
@@ -763,7 +777,7 @@ fn main() {
                         hmm(measured_secs / measured as f64 * left)
                     };
                     log.line(&format!(
-                        "[b-profile] {n}/{total} ({:.0}%) {} {} {} {} b={} {prover} {} {} q={queries} \
+                        "[{phase}] {n}/{total} ({:.0}%) {} {} {} {} b={} {prover} {} {} q={queries} \
                          {summary} | elapsed {} ETA {eta}",
                         100.0 * n as f64 / total as f64,
                         cell.statement.name(),
@@ -780,7 +794,7 @@ fn main() {
         }
     }
     log.line(&format!(
-        "[b-profile] done: {total} rows, {}",
+        "[{phase}] done: {total} rows, {}",
         hmm(start.elapsed().as_secs_f64())
     ));
 }
