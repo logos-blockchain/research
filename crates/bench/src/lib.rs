@@ -23,6 +23,7 @@
 //! - [`fast_report`]: the 2026-12-10 document's tables (the wallet budget,
 //!   the re-pin on calculator v2).
 //! - [`progress`]: the progress log of a long run.
+//! - [`cpus`]: CPU lists and the children's pinning (`matrix`, `profile_b`).
 //! - [`trace_map`]: the trace maps (binary `trace_map`): where each
 //!   statement circuit's trace goes, by component, with its proof bytes.
 //!
@@ -30,6 +31,7 @@
 //! extensions are GL³, GL⁵, KB⁵ and KB⁸ (never GL², KB⁴: security review
 //! §4.7).
 
+pub mod cpus;
 pub mod fast_report;
 pub mod measure;
 pub mod progress;

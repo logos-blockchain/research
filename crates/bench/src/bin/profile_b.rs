@@ -37,8 +37,10 @@ use std::time::Instant;
 
 use p3_field::TwoAdicField;
 use pq_air::AirSuite;
+use pq_bench::cpus::{cpus_string, parse_cpus, performance_cores, pin_to};
 use pq_bench::progress::{hmm, utc};
 use pq_bench::spec::{Section, Spec, Statement, SuiteExt, regime_name};
+use pq_bench::table;
 use pq_bench::{measure, rows};
 use pq_circuit::statements::pol::pol_circuit;
 use pq_primitives::{GlP2, KbP2};
@@ -350,53 +352,6 @@ fn child(prover: &str, key: &str, reps: usize, bulk: BulkRng) {
 }
 
 // ---------------------------------------------------------------------------
-// Pinning (as the matrix's children).
-
-fn parse_cpus(list: &str) -> Option<Vec<usize>> {
-    let mut cpus = Vec::new();
-    for part in list.trim().split(',') {
-        match part.split_once('-') {
-            Some((a, b)) => cpus.extend(a.trim().parse::<usize>().ok()?..=b.trim().parse().ok()?),
-            None => cpus.push(part.trim().parse().ok()?),
-        }
-    }
-    (!cpus.is_empty()).then_some(cpus)
-}
-
-fn cpus_string(cpus: &[usize]) -> String {
-    cpus.iter()
-        .map(usize::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-/// Pins this process (its calling thread, and every thread it starts from
-/// now on) to `cpus`.
-fn pin_to(cpus: &[usize]) -> Result<(), String> {
-    // SAFETY: `cpu_set_t` is plain data, zeroed then filled by `CPU_SET` for
-    // CPUs below `CPU_SETSIZE`; `sched_setaffinity` only reads it.
-    let rc = unsafe {
-        let mut set: libc::cpu_set_t = core::mem::zeroed();
-        for &cpu in cpus {
-            if cpu >= libc::CPU_SETSIZE as usize {
-                return Err(format!("CPU {cpu} out of range"));
-            }
-            libc::CPU_SET(cpu, &mut set);
-        }
-        libc::sched_setaffinity(0, core::mem::size_of::<libc::cpu_set_t>(), &set)
-    };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "sched_setaffinity({}): {}",
-            cpus_string(cpus),
-            std::io::Error::last_os_error()
-        ))
-    }
-}
-
-// ---------------------------------------------------------------------------
 // The run.
 
 /// A thread configuration: label, `RAYON_NUM_THREADS`, pinned CPUs.
@@ -407,10 +362,7 @@ struct Threads {
 }
 
 fn thread_configs() -> Vec<Threads> {
-    let p_cores = std::fs::read_to_string("/sys/devices/cpu_core/cpus")
-        .ok()
-        .and_then(|l| parse_cpus(&l))
-        .unwrap_or_else(|| (0..16).collect());
+    let p_cores = performance_cores().unwrap_or_else(|| (0..16).collect());
     vec![
         Threads {
             label: "16t",
@@ -468,18 +420,9 @@ fn spawn(
     }
 }
 
+/// The median of `v` (`table::median`), NaN if empty.
 fn median(v: &[f64]) -> f64 {
-    if v.is_empty() {
-        return f64::NAN;
-    }
-    let mut s = v.to_vec();
-    s.sort_by(f64::total_cmp);
-    let n = s.len();
-    if n % 2 == 1 {
-        s[n / 2]
-    } else {
-        (s[n / 2 - 1] + s[n / 2]) / 2.0
-    }
+    table::median(v.to_vec()).unwrap_or(f64::NAN)
 }
 
 fn header() -> String {
