@@ -25,6 +25,7 @@ impl<S: Suite> Forks<S> {
     /// The five generators `bulk` forked from the attempt's `root`, each
     /// seeded with the next 32 bytes of the root's `fill_bytes`.
     pub fn new(root: &mut ProofRng<S>, bulk: BulkRng) -> Self {
+        nested_phase!(Randomness);
         let mut fork = || ProofRng::bulk_from_rng(root, bulk);
         Self {
             trace: fork(),
@@ -38,6 +39,7 @@ impl<S: Suite> Forks<S> {
 
 /// `n` successive elements of `rng`.
 pub fn elements<S: Suite>(rng: &mut ProofRng<S>, n: usize) -> Vec<S::F> {
+    nested_phase!(Randomness);
     (0..n).map(|_| rng.next_element()).collect()
 }
 

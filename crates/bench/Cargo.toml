@@ -27,6 +27,13 @@ default = ["parallel"]
 # Plonky3's multi-threaded prover and proof-of-work search (rayon): the matrix
 # measures one thread (`RAYON_NUM_THREADS=1`) and rayon's default pool.
 parallel = ["pq-circuit/parallel", "pq-prover/parallel", "pq-prover-b/parallel"]
+# Prover B's per-phase timers, for the `profile_b` binary.
+profile-b = ["pq-prover-b/profile"]
+
+# Prover B's profile next to prover A (per-phase times of B).
+[[bin]]
+name = "profile_b"
+required-features = ["profile-b"]
 
 [dev-dependencies]
 # The A/B cross-check (`tests/cross.rs`): the circuit's mutation inventory and

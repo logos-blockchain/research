@@ -388,6 +388,7 @@ impl<S: Suite> Tree<S> {
     ///
     /// If an index is not below the leaf count.
     pub fn open(&self, indices: &[usize]) -> MultiOpening<S> {
+        nested_phase!(Openings);
         let mut path = indices.to_vec();
         path.sort_unstable();
         path.dedup();

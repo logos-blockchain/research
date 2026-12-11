@@ -394,6 +394,7 @@ where
             let cap = layer.committed.then(|| {
                 let leaves = 1usize << (layer.log_height - layer.log_arity);
                 let s = salts(salt_rng, leaves, b.salt_elems);
+                nested_phase!(FriMerkle);
                 let (cap, tree) = merkle::commit::<S>(
                     &[&flatten::<S::F, EF>(&word)],
                     Some(&s),

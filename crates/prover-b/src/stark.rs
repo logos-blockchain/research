@@ -857,6 +857,7 @@ where
         witness: &[S::F],
         byte_inputs: &[&[u8]],
     ) -> Result<Vec<u8>, ProveError> {
+        phase!(Witness);
         let trace = self.trace(publics, witness)?;
         self.prove_inner(
             publics,
@@ -896,8 +897,10 @@ where
         hooks: &Hooks,
         check: bool,
     ) -> Result<Proved<S::F, EF>, ProveError> {
+        phase!(Other);
         let binding = self.binding(byte_inputs).map_err(ProveError::ByteInputs)?;
         let main = &trace.main;
+        phase!(TraceLde);
         let main_coeffs = ntt::coeffs_from_evals(main.clone());
         let inputs = Inputs {
             publics,
@@ -942,6 +945,7 @@ where
         let leaves = 1usize << d.log_leaves();
         let eval_blowup = d.log_eval - d.log_t;
 
+        phase!(Randomness);
         let mut root = ProofRng::<S>::attempt_root(
             inputs.binding,
             attempt as u64,
@@ -952,7 +956,9 @@ where
         let mut forks = Forks::new(&mut root, self.bulk);
 
         // Step 1.
+        phase!(Other);
         let mut transcript = Transcript::<S>::new(inputs.binding);
+        phase!(TraceLde);
 
         // Step 2: the masked main trace and the randomizer, one tree.
         let r = masks::draw_trace(&mut forks.trace, d.trace_mask, w);
@@ -976,10 +982,12 @@ where
         let rand_lde = randomizer::lde(rand_values, p.log_blowup, shift);
         let main_k = prefix(&main_eval, lde);
         let salts1 = salts(&mut forks.input_salts, leaves, p.salt_elems);
+        phase!(Merkle);
         let (cap1, tree1) =
             merkle::commit::<S>(&[&main_k, &rand_lde], Some(&salts1), p.cap_height, a);
 
         // Step 3.
+        phase!(Other);
         transcript.observe_slice(inputs.publics);
         if let Some(prep) = &self.prep {
             observe_cap(&mut transcript, prep.tree.cap());
@@ -1000,6 +1008,7 @@ where
                 alpha
             };
             challenges = (alpha, beta);
+            phase!(LogUp);
             let aux = logup::aux_trace(
                 program,
                 &self.layout,
@@ -1017,7 +1026,9 @@ where
             let eval = ntt::evals_on_coset(coeffs.clone(), eval_blowup, shift);
             let on_k = prefix(&eval, lde);
             let s = salts(&mut forks.input_salts, leaves, p.salt_elems);
+            phase!(Merkle);
             let (cap, tree) = merkle::commit::<S>(&[&on_k], Some(&s), p.cap_height, a);
+            phase!(Other);
             observe_cap(&mut transcript, &cap);
             aux_parts = Some((coeffs, eval, cap, tree));
         }
@@ -1033,6 +1044,7 @@ where
         };
 
         // Step 7: the quotient, its masked chunks.
+        phase!(Quotient);
         let q = 1usize << d.log_q;
         let domain = Coset::new(d.log_q, shift);
         let prep_q = self.prep.as_ref().map(|pk| prefix(&pk.evals, q));
@@ -1094,7 +1106,9 @@ where
             .collect();
         let chunk_lde = ntt::evals_on_coset(chunk_coeffs.clone(), p.log_blowup, shift);
         let sq = salts(&mut forks.input_salts, leaves, p.salt_elems);
+        phase!(Merkle);
         let (cap_q, tree_q) = merkle::commit::<S>(&[&chunk_lde], Some(&sq), p.cap_height, a);
+        phase!(Other);
         observe_cap(&mut transcript, &cap_q);
 
         // Step 8.
@@ -1117,6 +1131,7 @@ where
         let zeta_next = zeta * g;
 
         // Step 10: the openings.
+        phase!(Ood);
         let prep_z = self
             .prep
             .as_ref()
@@ -1161,12 +1176,14 @@ where
         if self.has_bus() {
             opened.push(aux_zn[self.layout.accumulator()]);
         }
+        phase!(Other);
         for v in &opened {
             transcript.observe_ext(v);
         }
 
         // Step 11.
         let batch_pow = transcript.grind(p.pow.batch);
+        phase!(Deep);
         let gammas = self.gammas(&mut transcript, opened.len());
         let deep = self.deep(&gammas, &opened, zeta, zeta_next);
 
@@ -1185,6 +1202,7 @@ where
         );
 
         // Step 13.
+        phase!(Fri);
         let (iopp_proof, positions) = I::prove(
             p,
             &self.iopp,
@@ -1195,6 +1213,7 @@ where
         );
 
         // Step 14.
+        phase!(Openings);
         let mut sorted = positions;
         sorted.sort_unstable();
         sorted.dedup();

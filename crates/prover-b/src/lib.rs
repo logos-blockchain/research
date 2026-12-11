@@ -34,8 +34,28 @@
 //!   ([`BTransfer`], [`BPol`], [`BPoq`]), FRI by default.
 //! - [`shape`]: a proof's shape ([`ProofShape`]), for the calculators.
 //! - [`ConfigError`]: a configuration B refuses.
+//! - `profile` (feature `profile`): per-phase timers of the prover, for the
+//!   benchmarks.
 
 #![forbid(unsafe_code)]
+
+/// Moves the prover's phase timer to the phase `$p` (feature `profile`,
+/// [`profile::switch`]; nothing otherwise).
+macro_rules! phase {
+    ($p:ident) => {
+        #[cfg(feature = "profile")]
+        $crate::profile::switch($crate::profile::Phase::$p);
+    };
+}
+
+/// Opens the nested phase `$p` until the end of the enclosing block (feature
+/// `profile`, [`profile::enter`]; nothing otherwise).
+macro_rules! nested_phase {
+    ($p:ident) => {
+        #[cfg(feature = "profile")]
+        let _phase = $crate::profile::enter($crate::profile::Phase::$p);
+    };
+}
 
 pub mod arith;
 pub mod binding;
@@ -47,6 +67,8 @@ pub mod iopp;
 pub mod mat;
 pub mod merkle;
 pub mod ntt;
+#[cfg(feature = "profile")]
+pub mod profile;
 pub mod shape;
 pub mod stark;
 pub mod statements;

@@ -158,6 +158,7 @@ impl<S: Suite> Transcript<S> {
     ///
     /// If `2^bits ≥ p`.
     pub fn grind(&mut self, bits: usize) -> S::F {
+        nested_phase!(Grinding);
         let witness = if bits == 0 {
             S::F::ZERO
         } else {
