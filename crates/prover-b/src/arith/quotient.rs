@@ -141,6 +141,14 @@ where
     Mat::new(values, m.width)
 }
 
+/// The largest constraint degree `D`, the AIR's and LogUp's, in units of
+/// the trace length (a cell, a periodic column and a selector of degree 1):
+/// the numerator has degree at most `D` times the degree of its inputs, so
+/// on the unmasked trace the quotient has degree `< (D − 1)·N`.
+pub fn quotient_degree<F: Field>(program: &Program<F>, layout: &LogUpLayout) -> usize {
+    program.degree().max(layout.degree())
+}
+
 /// The total number of constraints: the AIR's then LogUp's.
 pub fn num_constraints<F: Field>(program: &Program<F>, layout: &LogUpLayout) -> usize {
     program.constraints().len() + layout.num_constraints()
@@ -230,8 +238,9 @@ fn selectors<F: TwoAdicField>(domain: &Coset<F>, n: usize) -> [Vec<F>; 3] {
 /// # Panics
 ///
 /// If a matrix is not on the domain (height `Q`, the program's widths), if
-/// `Q` is not a multiple of `N`, if a domain point is in `H` (`s^Q = 1`),
-/// or for independent challenges of another count.
+/// `Q` is not a multiple of `N` or below `(D − 1)·N` ([`quotient_degree`]:
+/// the domain would not determine the quotient), if a domain point is in
+/// `H` (`s^Q = 1`), or for independent challenges of another count.
 pub fn numerator<F, EF>(
     program: &Program<F>,
     layout: &LogUpLayout,
@@ -250,6 +259,11 @@ where
     assert!(
         q >= n && q.is_multiple_of(n),
         "quotient domain of {q} points"
+    );
+    let degree = quotient_degree(program, layout);
+    assert!(
+        q >= degree.saturating_sub(1) * n,
+        "quotient domain of {q} points below (D − 1)·N = ({degree} − 1)·{n}"
     );
     let log_blowup = log_q - n.trailing_zeros() as usize;
     assert!(

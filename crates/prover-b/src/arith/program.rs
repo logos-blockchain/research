@@ -81,6 +81,7 @@ pub struct Program<F> {
     interactions: Vec<Interaction>,
     nodes: Vec<Node<F>>,
     next_main: Vec<usize>,
+    next_prep: Vec<usize>,
     degree: usize,
     node_degree: Vec<usize>,
     buses: Vec<String>,
@@ -240,12 +241,15 @@ impl<F: Field> Program<F> {
         let nodes = interner.nodes;
         let mut node_degree = Vec::with_capacity(nodes.len());
         let mut next_main = Vec::new();
+        let mut next_prep = Vec::new();
         for node in &nodes {
             let d = match *node {
                 Node::Const(_) => 0,
                 Node::Input(i) => {
-                    if let Input::Next(c) = i {
-                        next_main.push(c);
+                    match i {
+                        Input::Next(c) => next_main.push(c),
+                        Input::PrepNext(c) => next_prep.push(c),
+                        _ => {}
                     }
                     i.degree()
                 }
@@ -257,6 +261,8 @@ impl<F: Field> Program<F> {
         }
         next_main.sort_unstable();
         next_main.dedup();
+        next_prep.sort_unstable();
+        next_prep.dedup();
         let degree = constraints
             .iter()
             .map(|&c| node_degree[c])
@@ -267,6 +273,7 @@ impl<F: Field> Program<F> {
             interactions,
             nodes,
             next_main,
+            next_prep,
             degree,
             node_degree,
             buses,
@@ -297,6 +304,13 @@ impl<F: Field> Program<F> {
     /// row, sorted.
     pub fn next_main(&self) -> &[usize] {
         &self.next_main
+    }
+
+    /// The preprocessed columns a constraint or an interaction reads on the
+    /// next row, sorted (none in the statement AIRs; opened at `ζ·g` like
+    /// [`Self::next_main`], spec §12.6).
+    pub fn next_prep(&self) -> &[usize] {
+        &self.next_prep
     }
 
     /// The largest constraint degree (as a multiple of the trace length).
@@ -424,5 +438,54 @@ impl<F: TwoAdicField> Program<F> {
             let values = self.trace_row_values(main, publics, r);
             self.constraints.iter().any(|&c| !values[c].is_zero())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use p3_air::{Air, AirBuilder, BaseAir, WindowAccess};
+    use p3_field::PrimeCharacteristicRing;
+    use p3_goldilocks::Goldilocks;
+
+    use super::*;
+
+    type F = Goldilocks;
+
+    /// A toy AIR that reads main column 1 and preprocessed column 2 on the
+    /// next row, column 0 of both on the current row.
+    struct NextReads;
+
+    impl BaseAir<F> for NextReads {
+        fn width(&self) -> usize {
+            2
+        }
+
+        fn preprocessed_trace(&self) -> Option<Mat<F>> {
+            Some(Mat::new(vec![F::ZERO; 3 * 4], 3))
+        }
+
+        fn preprocessed_width(&self) -> usize {
+            3
+        }
+    }
+
+    impl Air<SymBuilder<F>> for NextReads {
+        fn eval(&self, b: &mut SymBuilder<F>) {
+            let main = b.main();
+            let prep = b.preprocessed().clone();
+            let (m, p) = (main.current_slice(), prep.current_slice());
+            let (mn, pn) = (main.next_slice(), prep.next_slice());
+            b.assert_zero(mn[1] - pn[2]);
+            b.assert_zero(m[0] * p[0]);
+        }
+    }
+
+    /// The next-row reads are collected for both traces: the openings at
+    /// `ζ·g` (spec §12.6, step 10) are exactly these and the accumulator.
+    #[test]
+    fn next_row_reads_of_main_and_preprocessed() {
+        let program = Program::compile_air(&NextReads, 4);
+        assert_eq!(program.next_main(), &[1]);
+        assert_eq!(program.next_prep(), &[2]);
     }
 }

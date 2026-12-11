@@ -23,6 +23,14 @@
 //!   multi-openings (spec §12.3).
 //! - [`encode`]: the canonical proof encoding of spec §12.4 ([`encode::Writer`],
 //!   [`encode::Reader`]).
+//! - [`zk`]: the zero-knowledge machinery of spec §12.6 (after
+//!   Haböck–Al Kindi, ePrint 2024/1037): the leakage budget, the masks, the
+//!   randomizer, an attempt's generators and the restart rule.
+//! - [`iopp`]: the low-degree test of the DEEP polynomial, one [`Iopp`] per
+//!   candidate.
+//! - [`stark`]: the STARK layer ([`Prepared`]: configuration checks, the
+//!   prover with its restart loop, the verifier).
+//! - [`shape`]: a proof's shape ([`ProofShape`]), for the calculators.
 //! - [`ConfigError`]: a configuration B refuses.
 
 #![forbid(unsafe_code)]
@@ -33,14 +41,21 @@ pub mod domain;
 pub mod encode;
 mod error;
 pub mod field;
+pub mod iopp;
 pub mod mat;
 pub mod merkle;
 pub mod ntt;
+pub mod shape;
+pub mod stark;
 pub mod transcript;
+pub mod zk;
 
 pub use binding::{BConfig, Batching, binding};
 pub use domain::Coset;
 pub use error::ConfigError;
 pub use field::BExt;
+pub use iopp::Iopp;
 pub use mat::Mat;
+pub use shape::ProofShape;
+pub use stark::{BParams, PowSites, Prepared, ProveError, VerifyError};
 pub use transcript::Transcript;

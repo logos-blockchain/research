@@ -162,7 +162,26 @@ fn beta_powers<F: Field, EF: ExtensionField<F>>(program: &Program<F>, beta: EF) 
     beta.powers().take(width + 1).collect()
 }
 
-/// The fingerprint `d_i` of interaction `i` from the node values.
+/// The combined tuple `b_i + Σ_j β^j · f_{i,j}` of interaction `i` from the
+/// node values (`powers` = `1, β, β², …`).
+fn combined<F, V, E, EF>(program: &Program<F>, i: usize, values: &[V], powers: &[EF]) -> E
+where
+    F: Field,
+    EF: ExtensionField<F>,
+    V: Algebra<F> + Copy,
+    E: Algebra<V> + Algebra<EF> + Copy,
+{
+    let interaction = &program.interactions()[i];
+    let bus = E::from(EF::from_usize(interaction.bus));
+    interaction
+        .fields
+        .iter()
+        .zip(&powers[1..])
+        .fold(bus, |acc, (&f, &p)| acc + E::from(p) * values[f])
+}
+
+/// The fingerprint `d_i = α − (b_i + Σ_j β^j·f_{i,j})` of interaction `i`
+/// from the node values.
 fn fingerprint<F, V, E, EF>(
     program: &Program<F>,
     i: usize,
@@ -176,14 +195,22 @@ where
     V: Algebra<F> + Copy,
     E: Algebra<V> + Algebra<EF> + Copy,
 {
-    let interaction = &program.interactions()[i];
-    let bus = E::from(EF::from_usize(interaction.bus));
-    let tuple = interaction
-        .fields
-        .iter()
-        .zip(&powers[1..])
-        .fold(bus, |acc, (&f, &p)| acc + E::from(p) * values[f]);
-    E::from(alpha) - tuple
+    E::from(alpha) - combined::<F, V, E, EF>(program, i, values, powers)
+}
+
+/// The `α` that zeroes the fingerprint of interaction `i` on row `r` of the
+/// trace `main` for `β`: `b_i + Σ_j β^j·f_{i,j}(row r)`. Test hooks force a
+/// zero denominator with it (spec §12.6, restarts).
+pub fn zeroing_alpha<F: TwoAdicField, EF: ExtensionField<F>>(
+    program: &Program<F>,
+    main: &Mat<F>,
+    publics: &[F],
+    (i, r): (usize, usize),
+    beta: EF,
+) -> EF {
+    let powers = beta_powers(program, beta);
+    let values = program.trace_row_values(main, publics, r);
+    combined::<F, F, EF, EF>(program, i, &values, &powers)
 }
 
 /// The sum `Σ_i m_i / d_i` of row `r` of the trace `main`, from its

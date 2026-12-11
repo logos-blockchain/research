@@ -2620,7 +2620,12 @@ follows.
   fix (row widths, from the AIR; `SALT_ELEMS`; the number of grinding witnesses; the
   IOPP's layer and final-polynomial sizes) is not encoded. The lengths
   that depend on the query positions (the number of opened leaves and of sibling
-  digests of each multi-opening) are encoded.
+  digests of each multi-opening) are encoded, each just before the list it counts: a
+  multi-opening is `[#leaves] ‖ (contents ‖ salt)* ‖ [#siblings] ‖ siblings`, the
+  leaves in index order, each leaf its contents then its salt (no salt in a public
+  tree), the siblings in the order of §12.3. A cap is not length-prefixed: it is
+  exactly `2^{c'}` digests, `c' = min(c, log2 L)` (§12.3), and the decoder reads exactly
+  that many.
 - **Rejections.** The decoder rejects trailing bytes and any length that disagrees with
   the configuration (more opened leaves than `num_queries`, more siblings than
   `num_queries · (log2 L − c')`). A verifier decodes the whole proof before absorbing
@@ -2660,3 +2665,211 @@ computational terms (one per bulk generator; A has three) is five for B. B has n
 ChaCha12 inside a PCS, so the hiding-PCS term of §1.5 does not apply to B. The
 preprocessed tree is unsalted, being public, so B has no public root and no verifying-key
 generator.
+
+### 12.6 Protocol and zero knowledge
+
+B's protocol is a DEEP-ALI STARK made zero knowledge after Haböck–Al Kindi, "A note on
+adding zero-knowledge to STARK", ePrint 2024/1037 (revision of February 20, 2025; *HAK*
+below), with HAK's four measures: trace polynomials randomized over the base field,
+the masked quotient decomposition, a randomizer polynomial in the DEEP batch, and
+salted trees. Every candidate shares this subsection; the low-degree test of the DEEP
+polynomial is the candidate's IOPP (§12.7).
+
+**Notation.** `F` is the base field, `EF` the extension of degree `k` (§12.2), and `H =
+⟨g⟩` the trace domain of `|H|` rows (`g` of order `|H|`). The *tested degree* is `T =
+2·|H|` (`log_degree = log2 |H| + 1`), and `H′ = ⟨ω_T⟩ ⊇ H`. Every committed matrix is
+evaluated on the *LDE coset* `K = s·⟨ω_K⟩` of `|K| = T · 2^{log_blowup}` points, `s` the
+multiplicative generator of `F` (`F::GENERATOR`; `K ∩ H′ = ∅`), with the row order and
+leaves of §12.3; `a ≥ 1` is the IOPP's input leaf arity (`2^{log_arity}` with FRI's
+`input_coset_leaves = 1`, else `1`). `D` is the largest constraint degree, the AIR's and
+LogUp's, counted with a trace cell, a periodic column and the selectors `L_0`,
+`L_{|H|−1}` and `X − g^{−1}` each of degree 1 (in units of `|H|`). `Z_H = X^{|H|} − 1`.
+
+#### The construction, step by step against HAK
+
+| B (this subsection) | HAK | Code |
+|---|---|---|
+| Trace columns randomized over `F`: `ŵ = w + Z_H·r`, `r ←$ F[X]_{<h_w}` | §3, Protocol 3 (`ŵ_i = w_i + v_H·r_i`); Lemma 1 | `zk/masks.rs` (`mask_trace`) |
+| Trace mask degree `2·(k + n_D) ≤ h_w ≤ |H|` | §4.1, eq. (10), with `e = k`, `n_F = 1`; Lemma 4 | `zk/mod.rs` (`Masks`) |
+| Quotient split `q = Σ X^{i·k̂} q_i`, masked by `t_i ←$ EF[X]_{<h_q}` | §4.1, eqs. (7)–(8) (canonical decomposition); Theorem 7 | `zk/masks.rs` (`split_quotient`) |
+| Quotient mask degree `h_q ≥ 1 + n_D` | §4.1, eq. (9) | `zk/mod.rs` (`Masks`) |
+| Randomizer `R_EF ←$ EF[X]_{<T}` added to the DEEP batch | §2, Protocol 2, step 1 and eq. (2); Lemma 2, Remark 3 | `zk/randomizer.rs`, `stark.rs` (`deep`) |
+| `ζ ∉ H′ ∪ K`, else a restart | Protocol 1, step 2 (`z ∉ D ∪ H`); Theorem 7's simulator | `zk/retry.rs` (`zeta_ok`) |
+| The query bound `n_D` | Lemma 1 (`Q_D`), Remark 2 (zero knowledge against query bound `n_D`) | `iopp/mod.rs` (`revealed_functionals`) |
+| LogUp's zero fingerprint: a restart, a statistical term | Appendix A (incompleteness of the permutation argument) | `stark.rs` (`attempt`), `arith/logup.rs` |
+| Salted trees | none: HAK is stated for oracles; salts make the compiled commitments hiding (§1.5, D4) | `merkle.rs` |
+
+HAK's §3 decomposes the quotient FFT-style (eq. (5)), which cannot be masked; B uses
+the canonical decomposition of §4.1 instead, which HAK masks and proves (Lemma 4,
+Theorem 7). HAK's Protocol 2 tests the degree `|H| + h − 1`; B tests the power of two
+`T ≥ |H| + h_w`, which changes nothing in Lemma 2 (`R_EF` is uniform over a space that
+contains the DEEP polynomial, and `|K| > T`). HAK treats one round of witness columns;
+B's LogUp columns (round 2) are witness columns committed after the LogUp challenges,
+masked by the same rule with masks drawn independently of the challenges, so
+HAK's lemmas apply to them unchanged.
+
+#### Masks and the leakage budget (normative)
+
+Let `n_D` be the IOPP's `revealed_functionals` (§12.7): an upper bound on the number of
+distinct points of `K` at which its queries open the input trees (FRI:
+`num_queries · a`). B's masks cover exactly these functionals:
+
+- **Trace masks** (every column of the main trace, and every base coordinate of every
+  LogUp column), degree `h_w = 2·(k + n_D)`. They cover the Galois closure of `ζ` and
+  of `ζ·g` (`2k` base functionals) and the points `x` and `x·g` of every opened input
+  point `x` (`2·n_D`). The factor 2 on `n_D` is load-bearing: the quotient chunks opened
+  at `x` give the quotient's value there, which reads the trace at `x·g`.
+- **Quotient masks**, degree `h_q = 1 + n_D` over `EF`: one `EF` value of each chunk at
+  `ζ`, and its value at each of the `n_D` input points.
+- **The randomizer** `R_EF` covers the DEEP polynomial and everything the IOPP reveals
+  about it (HAK Lemma 2): the IOPP's own layers, queries and final polynomial need no
+  mask, and `revealed_functionals` does not count them.
+
+`Prepared::new` refuses the configuration (`LeakageBudget`) unless `2·(k + n_D) ≤ |H|`
+(HAK's `h ≤ |H|`; then `h_q < h_w ≤ |H|` as well). It also refuses, at configuration
+time:
+
+- **Salts (D4).** `⌊SALT_ELEMS · log2 p⌋ ≥ 128 + log2 L`, `L` every leaf of every
+  private tree of one proof: round 1, the LogUp trace and the quotient chunks (`|K|/a`
+  leaves each) and every leaf of the IOPP's own trees (FRI's layers included).
+- **Proof of work.** Every site's bits `g` satisfy `⌊(p − 1)/2^g⌋ + 1
+  ≥ 89`, so that a grind has a witness except with probability below `2^{−128}`: at most
+  24 bits on KoalaBear and 57 on Goldilocks.
+- **Domains.** `|K|` and the prover's quotient domain within the two-adicity of `F`; on
+  KoalaBear, `log2(|K|/a) ≤ 24` (query indices, §1.5).
+- **LogUp multiplicities.** `|H| · Σ_i w_i < p`, `w_i` the AIR's declared per-row bound
+  of interaction `i`'s multiplicity (`count_weight`): the multiplicity of any tuple
+  summed over the trace is then below `p` in absolute value, so the LogUp sum being zero
+  implies the multiset relation over the integers.
+
+The mask degrees, `T`, the quotient chunking below and the domains are functions of
+the configuration list (§12.2, item 3) and of the AIR (item 4), so item 3 carries no
+mask field: the binding already fixes them.
+
+#### LogUp (normative)
+
+The LogUp challenges are `α_L` then `β_L`, each one `EF` sample, in that order.
+Interaction `i` (bus index `b_i`, its order of first use in the AIR; tuple `f_{i,1..w}`;
+multiplicity `m_i`) has the fingerprint `d_i = α_L − (b_i + Σ_j β_L^j·f_{i,j})`. The
+interactions are grouped, in AIR order, into fraction columns `G_j` (a group grows while
+its constraint degree stays within `max(AIR degree, 2)`), each with the constraint
+`g_j·Π_{i∈G_j} d_i − Σ_{i∈G_j} m_i·Π_{k∈G_j,k≠i} d_k = 0`. The accumulator `φ` is
+*exclusive*: `φ(row 0) = 0`, `φ(row r + 1) = φ(row r) + Σ_j g_j(row r)`. Its constraints,
+on every row of `H` (the next row of the last being row 0):
+
+- the transition `φ(g·x) − φ(x) − Σ_j g_j(x) = 0`. Out of the last row it compares the
+  whole running sum with `φ(row 0)`, so summed over `H` it holds iff `Σ_rows Σ_j g_j =
+  0`: **soundness rests on this transition**;
+- the boundary `L_0(x)·φ(x) = 0`, which only normalizes `φ` (the transition alone fixes
+  `φ` up to an additive constant); it is not the closing check.
+
+`φ(row |H| − 1) = −Σ_j g_j(row |H| − 1)`, in general not 0, and no partial sum is
+published (security review Z2). The LogUp columns are `EF` columns, opened at `ζ`; the accumulator also
+at `ζ·g`. The constraints are appended after the AIR's: the fraction columns', the
+transition, the boundary. If a fingerprint is zero on some row, the prover restarts
+(below). An AIR without bus interactions draws no LogUp challenge and commits no
+LogUp trace, but keeps the lookup grinding site: its witness is in the proof, ground at
+`pow_lookup` bits (a configuration sets 0 there).
+
+#### The quotient (normative)
+
+Let `K_q = D·(|H| + h_w − 1) − |H| + 1`, a bound on the number of coefficients of the
+quotient `q = (Σ_c a_c·C_c)/Z_H` (`C_c` the constraints, AIR then LogUp, on the masked
+polynomials). With `k̂ = T − h_q` and `d = ⌈K_q / k̂⌉` (fixed by the configuration, not by
+the actual degree), `q = Σ_{i<d} X^{i·k̂}·q_i`, `q_i ∈ EF[X]_{<k̂}` the coefficient ranges.
+With masks `t_0, …, t_{d−2} ←$ EF[X]_{<h_q}` the committed chunks are
+
+`q̂_0 = q_0 + X^{k̂}·t_0`, `q̂_i = q_i + X^{k̂}·t_i − t_{i−1}` (`0 < i < d − 1`),
+`q̂_{d−1} = q_{d−1} − t_{d−2}`
+
+(`q̂_0 = q_0` if `d = 1`), each in `EF[X]_{<T}`, with `Σ_i X^{i·k̂}·q̂_i = q`. The verifier
+accepts the constraints iff `Σ_c a_c·C_c(ζ) = Z_H(ζ)·Σ_i ζ^{i·k̂}·q̂_i(ζ)`, the left side
+from the openings, the public values, the periodic columns and the selectors at `ζ`.
+
+#### Protocol order (normative)
+
+1. The binding (§12.2).
+2. **Round 1**: the masked main trace and the randomizer's `k` base columns
+   `R_0, …, R_{k−1} ←$ F[X]_{<T}` (`R_EF = Σ_i e_i·R_i`, `e_i` the basis of
+   `BasedVectorSpace`), in this matrix order, one tree, salted.
+3. Absorb the public values (in the AIR's order, one element each), then the
+   preprocessed cap (from the key; omitted if the AIR has no preprocessed column), then
+   the round-1 cap.
+4. Lookup grinding (`pow_lookup`), then `α_L`, `β_L` (with bus interactions).
+5. The LogUp trace (fraction columns, then `φ`), masked, as `EF` columns, salted; absorb
+   its cap.
+6. The constraint challenges: with `batching = 0` one `α` (coefficient `α^c` for
+   constraint `c`), with `batching = 1` one challenge per constraint, in constraint
+   order.
+7. The quotient chunks `q̂_0, …, q̂_{d−1}`, as `EF` columns, salted; absorb the cap.
+8. Out-of-domain grinding (`pow_ood`), then `ζ`.
+9. If `ζ^T = 1` (`ζ ∈ H′`) or `(ζ/s)^{|K|} = 1` (`ζ ∈ K`), the prover restarts; a
+   verifier rejects.
+10. The openings, each one `EF` value, absorbed in this order: at `ζ`, every
+    preprocessed column, every main column, every LogUp column, every quotient chunk;
+    then at `ζ·g`, the preprocessed columns the AIR reads on the next row, the main
+    columns it reads on the next row (ascending), and `φ`. An `EF` column's value is that
+    of its `EF` polynomial (`Σ_i e_i` times its coordinates' values).
+11. Batch grinding (`pow_batch`), then the DEEP coefficients `γ_j`, one per opening of
+    step 10 in its order: `γ^j` of one `γ` with `batching = 0`, independent with
+    `batching = 1`.
+12. The DEEP polynomial `f = Σ_j γ_j·(c_j − v_j)/(X − z_j) + R_EF`, `c_j` the opened
+    polynomial, `v_j` its value at `z_j ∈ {ζ, ζ·g}`; `f ∈ EF[X]_{<T}`.
+13. The IOPP on `f` over `K` with degree bound `T` (§12.7); it returns the query
+    positions, leaf indices of the input trees (leaves of `a` rows, §12.3).
+14. The multi-openings of every input tree at those positions (sorted, deduplicated):
+    the preprocessed tree (unsalted), round 1, the LogUp trace, the quotient chunks.
+    The verifier computes `f` at each opened point from them and hands the values to the
+    IOPP's verifier.
+
+The proof (§12.4) is: the round-1 cap, the lookup witness, the LogUp cap (with bus
+interactions), the quotient cap, the out-of-domain witness, the values of step 10, the
+batch witness, the IOPP's proof, then the multi-openings of step 14 in that order.
+
+#### Restarts
+
+An attempt restarts (counter `a + 1`, fresh entropy, so all five forks of §12.5 are
+fresh) exactly when a LogUp fingerprint is zero on a row of `H` (step 4), or when `ζ ∈
+H′ ∪ K` (step 9). After `MAX_ATTEMPTS = 8` rejected attempts the prover returns an error
+(`TooManyRetries`); it never releases a proof of a rejected attempt.
+
+- `ζ ∈ H` would open the unmasked trace (`Z_H(ζ) = 0`) and `ζ ∈ K` makes the DEEP
+  quotient undefined at an evaluation point; HAK takes `z ∉ D ∪ H` (Protocol 1). B rejects
+  all of `H′ ∪ K` (as prover A, security review Z4), with probability `(T + |K|)/|EF|` per attempt.
+  The simulator samples `ζ` from the same good set, so the restart costs only the abort
+  term `Pr[bad]^8`.
+- A zero LogUp fingerprint makes the trace unprovable (HAK, Appendix A): the restart
+  reveals that `α_L` avoids the witness fingerprints, a witness-dependent event of
+  probability at most `|H|·Σ_i w_i / |EF|`, counted in the statistical zero-knowledge
+  total.
+- **No restart on a challenge** `α` **or** `γ`. HAK's Lemma 4 and
+  Theorem 7 hold for every fixed constraint challenge, and Lemma 2 for every fixed
+  batching randomness: `R_EF` is a uniform element of `EF[X]_{<T}`, added with
+  coefficient 1, not base columns combined by a challenge. Prover A's retry on a
+  batching challenge in a proper subfield (Plonky3's randomizer is base columns combined
+  by the FRI challenge, security review Z1) has no counterpart in B.
+
+#### Randomness (refines §12.5)
+
+The generators of §12.5 draw, each element the next of its stream:
+
+1. trace masks: the main trace's, coefficient by coefficient (`j = 0, …, h_w − 1`),
+   each over the main columns in order; then the LogUp trace's likewise, over its base
+   coordinates (`EF` column `j`'s coordinate `i` at position `j·k + i`);
+2. quotient masks: `t_0, …, t_{d−2}`, each coefficient by coefficient, each coefficient
+   its `k` coordinates;
+3. the randomizer: the values of `R_0, …, R_{k−1}` on `H′` in natural order, point by
+   point, each point the `k` columns in order (uniform values on `H′` are a uniform
+   polynomial of degree `< T`);
+4. the input salts: round 1, the LogUp trace, the quotient chunks (§12.5);
+5. the IOPP's salts, as §12.7 draws them.
+
+#### The IOPP contract
+
+A candidate (§12.7) defines its protocol string and parameter list (§12.2), its input
+leaf arity `a`, `revealed_functionals` (`n_D` above, an upper bound on the distinct input
+points its queries open), the leaf counts of its own salted trees (for D4), its own
+configuration checks, its prover (given `f` on `K`, it returns its proof and the query
+positions) and its verifier (given a callback that returns `f` at the points of the
+positions it asks for, `a` values per position in leaf order, from the input
+openings), and its proof's encoding, inside the proof after the batch witness.

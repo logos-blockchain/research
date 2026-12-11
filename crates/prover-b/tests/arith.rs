@@ -694,7 +694,9 @@ where
     let ch = challenges::<S::F, EF>(9);
     let aux = logup::aux_trace(&program, &layout, &f.trace.main, &f.publics, ch)
         .expect("no zero fingerprint");
-    let log_blowup = 1;
+    // The smallest domain the numerator accepts: Q ≥ (D − 1)·N.
+    let d = quotient::quotient_degree(&program, &layout);
+    let log_blowup = (d - 1).next_power_of_two().trailing_zeros() as usize;
     let q = Quotient::new(&program, &f.trace.main, &aux, log_blowup);
     let total = quotient::num_constraints(&program, &layout);
     let alphas = Alphas::Independent((0..total).map(|_| random_ef(&mut rng)).collect());

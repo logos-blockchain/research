@@ -76,6 +76,25 @@ pub fn coeffs_from_evals<F: TwoAdicField + Ord>(m: Mat<F>) -> Mat<F> {
     Radix2DitParallel::default().idft_batch(m)
 }
 
+/// The coefficients of `m`'s columns, each the evaluations of a polynomial
+/// of degree `< h` (`h` the height) on the coset `shift · H` in bit-reversed
+/// row order, as [`lde_batch`] and [`evals_on_coset`] store them: row `i` of
+/// the result holds the coefficients of `x^i`.
+///
+/// # Panics
+///
+/// If the height is not a power of two or exceeds the two-adicity.
+pub fn coeffs_from_coset_evals<F: TwoAdicField + Ord>(m: Mat<F>, shift: F) -> Mat<F> {
+    check_shape(&m, 0);
+    let natural = m.bit_reverse_rows().to_row_major_matrix();
+    let mut coeffs = Radix2DitParallel::default().idft_batch(natural);
+    // q(shift · y) has the coefficients c_i · shift^i: undo the scaling.
+    if shift != F::ONE {
+        scale_rows(&mut coeffs, shift.inverse());
+    }
+    coeffs
+}
+
 /// The evaluations on `shift · H'` (`|H'| = h · 2^log_blowup`), in
 /// bit-reversed row order, of the polynomials whose coefficients are the
 /// columns of `coeffs` (row `i` the coefficients of `x^i`).

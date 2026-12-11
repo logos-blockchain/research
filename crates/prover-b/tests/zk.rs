@@ -1,0 +1,462 @@
+//! Prover B's zero-knowledge machinery (spec §12.6, after Haböck–Al Kindi,
+//! ePrint 2024/1037), with the direct low-degree test of `tests/common`.
+//!
+//! - `two_proofs_share_no_salt_or_mask` (Z8): two proofs of one witness
+//!   share no salt, no mask, no randomizer value and no commitment; the
+//!   masks drawn are the ones in the committed polynomials.
+//! - `randomizer_is_extension_valued` (Z1): `R_EF` has a nonzero coordinate
+//!   in every basis direction, for 100 seeds, and it is in the DEEP
+//!   polynomial: `f`'s coefficient of `X^{T−1}` is `R_EF`'s (every other
+//!   term has degree `< T − 1`), with every coordinate nonzero.
+//! - `retry_on_forced_zeta`, `retry_on_forced_logup_zero` (Review Focus 3,
+//!   S11): `ζ` forced into `H′` or the LDE coset, or the LogUp
+//!   challenge forced onto a fingerprint (the real `ZeroDenominator` path),
+//!   on the first `n` attempts: the prover retries with fresh randomness,
+//!   the proof verifies and carries none of the rejected values; at
+//!   `n = 7` the eighth attempt succeeds, at `n = 8` it is
+//!   `Err(TooManyRetries)`, no panic.
+//! - `budget_refused_when_queries_exceed_mask`, `salt_rule_refused_at_kb_2_24`
+//!   (Review Focus 4): the leakage budget and the D4 salt rule fail closed,
+//!   at configuration time, at their exact boundaries.
+//! - `revealed_values_are_uniform` (release, ignored by default): over 4 000
+//!   proofs each of two witnesses of the gate circuit, the opened values at
+//!   `ζ` and at the queries are uniform and indistinguishable (χ²).
+
+mod common;
+
+use common::{Direct, entropy, gate, gate_circuit, hash, params};
+use p3_field::{Field, PrimeCharacteristicRing, PrimeField64, TwoAdicField};
+use pq_air::AirSuite;
+use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo};
+use pq_prover_b::arith::{LogUpLayout, Program};
+use pq_prover_b::field::{BExt, Gl3, Kb5};
+use pq_prover_b::stark::{Hooks, Prepared, ProveError, Restart, configure};
+use pq_prover_b::zk::retry::MAX_ATTEMPTS;
+use pq_prover_b::zk::salt_rule;
+use pq_prover_b::{Batching, ConfigError, ntt};
+
+fn prepare<S: AirSuite, EF: BExt<S::F>>(
+    inst: &common::Instance<S>,
+    batching: Batching,
+) -> Prepared<S, EF, Direct>
+where
+    S::F: TwoAdicField + Ord,
+{
+    Prepared::new(inst.id, (inst.circuit)(), params::<S>(batching, 16), ()).expect("configuration")
+}
+
+fn no_shared_salt_or_mask<S: AirSuite, EF: BExt<S::F>>()
+where
+    S::F: TwoAdicField + Ord,
+{
+    let inst = hash::<S>();
+    let prepared = prepare::<S, EF>(&inst, Batching::Powers);
+    let prove = |i| {
+        prepared
+            .prove_with_hooks(
+                &inst.publics,
+                &inst.witness,
+                &[],
+                entropy(i),
+                &Hooks::default(),
+            )
+            .expect("prove")
+    };
+    let (pa, ra) = prove(1);
+    let (pb, rb) = prove(2);
+    let (a, b) = (
+        prepared.parts(&pa).expect("parts"),
+        prepared.parts(&pb).expect("parts"),
+    );
+    // Salts: every opened salt of the private trees, in both proofs.
+    let salts = |p: &pq_prover_b::stark::Parts<S, EF, common::DirectProof<S::F, EF>>| {
+        let mut v: Vec<Vec<S::F>> = Vec::new();
+        for o in [Some(&p.round1), p.aux.as_ref(), Some(&p.quotient)]
+            .into_iter()
+            .flatten()
+        {
+            assert_eq!(o.salts.len(), o.rows.len(), "one salt per leaf");
+            v.extend(o.salts.iter().cloned());
+        }
+        v
+    };
+    let (sa, sb) = (salts(&a), salts(&b));
+    assert!(!sa.is_empty());
+    for s in &sa {
+        assert!(!sb.contains(s), "{}: a salt shared by two proofs", S::NAME);
+    }
+    // No salt repeats within one proof either.
+    let mut sorted = sa.clone();
+    sorted.sort_by_key(|s| s.iter().map(|x| x.as_canonical_u64()).collect::<Vec<_>>());
+    sorted.dedup();
+    let distinct_leaves: usize = [Some(&a.round1), a.aux.as_ref(), Some(&a.quotient)]
+        .into_iter()
+        .flatten()
+        .map(|o| o.rows.len())
+        .sum();
+    assert_eq!(sorted.len(), distinct_leaves);
+    // The masks are in the committed polynomials: `ŵ`'s coefficients from
+    // `X^{|H|}` on are `r`'s, `q̂_0`'s from `X^{k̂}` on are `t_0`'s.
+    for r in [&ra, &rb] {
+        assert_eq!(r.trace_mask, r.trace_mask_applied);
+        assert_eq!(r.quotient_mask, r.quotient_mask_applied);
+    }
+    // Masks and the randomizer: fresh in each proof.
+    assert!(!ra.trace_mask.is_empty() && !ra.quotient_mask.is_empty());
+    assert_ne!(ra.trace_mask, rb.trace_mask);
+    assert_ne!(ra.quotient_mask, rb.quotient_mask);
+    assert_ne!(ra.randomizer, rb.randomizer);
+    for (x, y) in ra.trace_mask.iter().zip(&rb.trace_mask) {
+        assert_ne!(x, y, "{}: a trace-mask coefficient repeats", S::NAME);
+    }
+    // Commitments and the values at ζ.
+    assert_ne!(a.caps, b.caps);
+    assert_ne!(a.zeta_values, b.zeta_values);
+}
+
+fn randomizer_extension_valued<S: AirSuite, EF: BExt<S::F>>()
+where
+    S::F: TwoAdicField + Ord,
+{
+    let inst = gate::<S>(3);
+    let prepared = prepare::<S, EF>(&inst, Batching::Powers);
+    let w = prepared.program().main_width();
+    let k = EF::DIMENSION;
+    for seed in 0..100 {
+        let proof = prepared
+            .prove_with_entropy(&inst.publics, &inst.witness, &[], entropy(1000 + seed))
+            .expect("prove");
+        let parts = prepared.parts(&proof).expect("parts");
+        // The round-1 leaf: the main row, then the randomizer's k columns.
+        let values: Vec<EF> = parts
+            .round1
+            .rows
+            .iter()
+            .map(|row| {
+                assert_eq!(row.len(), w + k);
+                EF::from_basis_coefficients_slice(&row[w..]).expect("k coordinates")
+            })
+            .collect();
+        for i in 0..k {
+            assert!(
+                values
+                    .iter()
+                    .any(|v| !v.as_basis_coefficients_slice()[i].is_zero()),
+                "{} seed {seed}: R_EF has no coordinate {i}",
+                S::NAME
+            );
+        }
+        // The DEEP polynomial's top coefficient is R_EF's.
+        let top = *parts.iopp.coeffs.last().expect("coefficients");
+        assert_eq!(parts.iopp.coeffs.len(), prepared.dims().t());
+        for i in 0..k {
+            assert!(
+                !top.as_basis_coefficients_slice()[i].is_zero(),
+                "{} seed {seed}: f's top coefficient has no coordinate {i}",
+                S::NAME
+            );
+        }
+    }
+}
+
+/// Whether `z` is in `H′` (order `2^log_t`) or in the LDE coset
+/// (`shift · ⟨ω⟩` of order `2^log_lde`).
+fn bad_zeta<S: AirSuite, EF: BExt<S::F>>(z: EF, log_t: usize, log_lde: usize) -> bool
+where
+    S::F: TwoAdicField,
+{
+    let shift = ntt::default_shift::<S::F>();
+    z.exp_power_of_2(log_t) == EF::ONE || (z * shift.inverse()).exp_power_of_2(log_lde) == EF::ONE
+}
+
+fn retry<S: AirSuite, EF: BExt<S::F>>(zeta: bool)
+where
+    S::F: TwoAdicField + Ord,
+{
+    assert_eq!(MAX_ATTEMPTS, 8);
+    let inst = if zeta { gate::<S>(3) } else { hash::<S>() };
+    let prepared = prepare::<S, EF>(&inst, Batching::Independent);
+    let dims = prepared.dims().clone();
+    for n in [1, 3, 7] {
+        let hooks = if zeta {
+            Hooks {
+                bad_zeta: n,
+                ..Hooks::default()
+            }
+        } else {
+            Hooks {
+                logup_zero: n,
+                ..Hooks::default()
+            }
+        };
+        let (proof, record) = prepared
+            .prove_with_hooks(&inst.publics, &inst.witness, &[], entropy(9), &hooks)
+            .expect("prove after retries");
+        assert_eq!(record.attempts, n + 1, "{} n = {n}", S::NAME);
+        assert_eq!(record.restarts.len(), n);
+        let reason = if zeta {
+            Restart::Zeta
+        } else {
+            Restart::LogUpZero
+        };
+        assert!(record.restarts.iter().all(|r| *r == reason));
+        prepared
+            .verify(&inst.publics, &[], &proof)
+            .expect("a retried proof verifies");
+        // The released ζ is none of the rejected ones, and good.
+        assert!(!bad_zeta::<S, EF>(record.zeta, dims.log_t, dims.log_lde));
+        if zeta {
+            assert_eq!(record.rejected_zetas.len(), n);
+            for z in &record.rejected_zetas {
+                assert!(bad_zeta::<S, EF>(*z, dims.log_t, dims.log_lde));
+                assert_ne!(*z, record.zeta);
+            }
+        }
+        // The proof is the one of attempt n's fresh randomness: not the
+        // proof of attempt 0 with the forced value.
+        let first = prepared
+            .prove_with_entropy(&inst.publics, &inst.witness, &[], entropy(9))
+            .expect("prove");
+        assert_ne!(first, proof);
+    }
+    let hooks = if zeta {
+        Hooks {
+            bad_zeta: 8,
+            ..Hooks::default()
+        }
+    } else {
+        Hooks {
+            logup_zero: 8,
+            ..Hooks::default()
+        }
+    };
+    assert!(matches!(
+        prepared.prove_with_hooks(&inst.publics, &inst.witness, &[], entropy(9), &hooks),
+        Err(ProveError::TooManyRetries { attempts: 8 })
+    ));
+}
+
+fn budget<S: AirSuite, EF: BExt<S::F>>()
+where
+    S::F: TwoAdicField + Ord,
+{
+    // The gate circuit has N = 256 rows: the trace mask has at most N
+    // coefficients and must cover 2·(k + q) functionals (k at ζ, q at the
+    // queries, each also at its g-translate).
+    let n = gate_circuit::<S>().height();
+    assert_eq!(n, 256);
+    let k = EF::DIMENSION;
+    let q_max = n / 2 - k;
+    for (q, ok) in [(q_max, true), (q_max + 1, false)] {
+        let p = params::<S>(Batching::Powers, q);
+        let r = Prepared::<S, EF, Direct>::new(common::GATE, gate_circuit::<S>(), p, ());
+        if ok {
+            let prepared = r.expect("within the budget");
+            assert_eq!(prepared.dims().trace_mask, n);
+            assert_eq!(prepared.dims().quotient_mask, 1 + q);
+        } else {
+            assert!(
+                matches!(r, Err(ConfigError::LeakageBudget { needed, available, .. })
+                    if needed == 2 * (k + q) && available == n),
+                "{} q = {q}",
+                S::NAME
+            );
+        }
+    }
+    // The blowup does not change the budget.
+    let mut p = params::<S>(Batching::Powers, q_max + 1);
+    p.log_blowup = 3;
+    assert!(matches!(
+        Prepared::<S, EF, Direct>::new(common::GATE, gate_circuit::<S>(), p, ()),
+        Err(ConfigError::LeakageBudget { .. })
+    ));
+}
+
+#[test]
+fn salt_rule_refused_at_kb_2_24() {
+    type S = KbP2;
+    type EF = Kb5;
+    let circuit = gate_circuit::<S>();
+    let program = Program::compile(circuit.air());
+    let layout = LogUpLayout::new(&program);
+    // N = 2^8, the tested degree 2^9: blowup 2^15 puts the LDE at 2^24, the
+    // two-adicity of KoalaBear.
+    let mut p = params::<S>(Batching::Powers, 16);
+    p.log_blowup = 15;
+    // Five salt elements: ⌊5·log2 p⌋ = 154 ≥ 128 + log2(3·2^24) = 153.58
+    // (the round-1, LogUp and quotient trees; the direct test has no tree).
+    let dims = configure::<S, EF, Direct>(&program, &layout, &p, &()).expect("5 elements");
+    assert_eq!(dims.log_lde, 24);
+    assert_eq!(dims.private_leaves, 3 << 24);
+    // Four: 123 bits, refused, at configuration time.
+    p.salt_elems = 4;
+    assert!(matches!(
+        Prepared::<S, EF, Direct>::new(common::GATE, gate_circuit::<S>(), p.clone(), ()),
+        Err(ConfigError::Salt { salt_bits: 123, .. })
+    ));
+    // The rule's boundary at five elements: 2^26 leaves pass, one more not.
+    assert!(salt_rule::<p3_koala_bear::KoalaBear>(5, 1 << 26).is_ok());
+    assert!(matches!(
+        salt_rule::<p3_koala_bear::KoalaBear>(5, (1 << 26) + 1),
+        Err(ConfigError::Salt { salt_bits: 154, .. })
+    ));
+    // Goldilocks: three elements (192 bits) pass, two (127 bits) never do.
+    assert!(salt_rule::<p3_goldilocks::Goldilocks>(3, 1 << 30).is_ok());
+    assert!(salt_rule::<p3_goldilocks::Goldilocks>(2, 1).is_err());
+    // Beyond the two-adicity: refused, not a panic.
+    p.salt_elems = 5;
+    p.log_blowup = 16;
+    assert!(matches!(
+        Prepared::<S, EF, Direct>::new(common::GATE, gate_circuit::<S>(), p, ()),
+        Err(ConfigError::Domain { .. })
+    ));
+}
+
+/// χ² statistic of `counts` against the uniform distribution.
+fn chi2_uniform(counts: &[u64]) -> f64 {
+    let total: u64 = counts.iter().sum();
+    let e = total as f64 / counts.len() as f64;
+    counts.iter().map(|&c| (c as f64 - e).powi(2) / e).sum()
+}
+
+/// Two-sample χ² statistic (equal sample sizes).
+fn chi2_two(a: &[u64], b: &[u64]) -> f64 {
+    a.iter()
+        .zip(b)
+        .filter(|(x, y)| **x + **y > 0)
+        .map(|(&x, &y)| (x as f64 - y as f64).powi(2) / (x + y) as f64)
+        .sum()
+}
+
+fn uniform<S: AirSuite, EF: BExt<S::F>>()
+where
+    S::F: TwoAdicField + Ord,
+{
+    const PROOFS: u64 = 4000;
+    const BUCKETS: usize = 16;
+    // χ² with 15 degrees of freedom: P[χ² > 37.70] = 0.001.
+    const CRITICAL: f64 = 37.70;
+    let (a, b) = (gate::<S>(3), gate::<S>(5));
+    let prepared = prepare::<S, EF>(&a, Batching::Powers);
+    let dims = prepared.dims().clone();
+    let w = prepared.program().main_width();
+    // Step 10's order: preprocessed, main, LogUp, then the chunks.
+    let chunks_at = prepared.program().prep().width + w + prepared.layout().num_columns();
+    let bucket = |x: S::F| (x.as_canonical_u64() % BUCKETS as u64) as usize;
+    // For each witness, per main column: the low 4 bits of (coordinate 0
+    // of) its value at ζ and at the first opened point, and of the same
+    // values minus the unmasked column's (`ŵ − w = Z_H·r`, zero without
+    // masks); and the first quotient chunk's, at ζ and at that point.
+    const KINDS: [&str; 4] = ["ζ", "query", "ζ, ŵ − w", "query, ŵ − w"];
+    let histograms = |inst: &common::Instance<S>, seed: u64| {
+        let trace = (inst.circuit)()
+            .trace(&inst.publics, &inst.witness)
+            .expect("trace");
+        let coeffs = ntt::coeffs_from_evals(trace.main.clone());
+        let column =
+            |c: usize| -> Vec<S::F> { coeffs.values.iter().skip(c).step_by(w).copied().collect() };
+        let columns: Vec<Vec<S::F>> = (0..w).map(column).collect();
+        let mut h = vec![vec![vec![0u64; BUCKETS]; w]; KINDS.len()];
+        let mut chunk = vec![vec![0u64; BUCKETS]; 2];
+        for i in 0..PROOFS {
+            let (proof, record) = prepared
+                .prove_with_hooks(
+                    &inst.publics,
+                    &inst.witness,
+                    &[],
+                    entropy(seed + i),
+                    &Hooks::default(),
+                )
+                .expect("prove");
+            let parts = prepared.parts(&proof).expect("parts");
+            let x = common::lde_point::<S::F>(dims.log_lde, record.positions[0]);
+            for c in 0..w {
+                let at_zeta = parts.main_at_zeta[c];
+                let at_x = parts.round1.rows[0][c];
+                let w_zeta: EF = columns[c]
+                    .iter()
+                    .rev()
+                    .fold(EF::ZERO, |acc, &v| acc * record.zeta + v);
+                let w_x: S::F = columns[c]
+                    .iter()
+                    .rev()
+                    .fold(S::F::ZERO, |acc, &v| acc * x + v);
+                h[0][c][bucket(at_zeta.as_basis_coefficients_slice()[0])] += 1;
+                h[1][c][bucket(at_x)] += 1;
+                h[2][c][bucket((at_zeta - w_zeta).as_basis_coefficients_slice()[0])] += 1;
+                h[3][c][bucket(at_x - w_x)] += 1;
+            }
+            let q0 = parts.zeta_values[chunks_at];
+            chunk[0][bucket(q0.as_basis_coefficients_slice()[0])] += 1;
+            chunk[1][bucket(parts.quotient.rows[0][0])] += 1;
+        }
+        (h, chunk)
+    };
+    let (ha, ca) = histograms(&a, 1 << 32);
+    let (hb, cb) = histograms(&b, 2 << 32);
+    let check = |what: String, x: &[u64], y: &[u64]| {
+        let (ua, ub, two) = (chi2_uniform(x), chi2_uniform(y), chi2_two(x, y));
+        println!(
+            "{} {what}: χ² {ua:.1} / {ub:.1} uniform, {two:.1} between",
+            S::NAME
+        );
+        assert!(
+            ua < CRITICAL && ub < CRITICAL,
+            "{} {what}: not uniform",
+            S::NAME
+        );
+        assert!(two < CRITICAL, "{} {what}: the witnesses differ", S::NAME);
+    };
+    for (kind, name) in KINDS.iter().enumerate() {
+        for c in 0..w {
+            check(format!("column {c} at {name}"), &ha[kind][c], &hb[kind][c]);
+        }
+    }
+    check("quotient chunk 0 at ζ".into(), &ca[0], &cb[0]);
+    check("quotient chunk 0 at query".into(), &ca[1], &cb[1]);
+}
+
+macro_rules! suite {
+    ($m:ident, $s:ty, $ef:ty) => {
+        mod $m {
+            use super::*;
+
+            #[test]
+            fn two_proofs_share_no_salt_or_mask() {
+                no_shared_salt_or_mask::<$s, $ef>();
+            }
+
+            #[test]
+            fn randomizer_is_extension_valued() {
+                randomizer_extension_valued::<$s, $ef>();
+            }
+
+            #[test]
+            fn retry_on_forced_zeta() {
+                retry::<$s, $ef>(true);
+            }
+
+            #[test]
+            fn retry_on_forced_logup_zero() {
+                retry::<$s, $ef>(false);
+            }
+
+            #[test]
+            fn budget_refused_when_queries_exceed_mask() {
+                budget::<$s, $ef>();
+            }
+        }
+    };
+}
+
+suite!(gl_p2, GlP2, Gl3);
+suite!(gl_rpo, GlRpo, Gl3);
+suite!(kb_p2, KbP2, Kb5);
+suite!(kb_rpo, KbRpo, Kb5);
+
+#[test]
+#[ignore = "release: 16 000 proofs; run once per change of the ZK layer"]
+fn revealed_values_are_uniform() {
+    uniform::<GlP2, Gl3>();
+    uniform::<KbP2, Kb5>();
+}
