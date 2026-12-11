@@ -11,7 +11,9 @@
 //!   the blowup) are in **bit-reversed** row order: row `r` holds the value
 //!   at `shift · ω'^{rev(r)}`, `rev` the reversal of `log2 |H'|` bits. A FRI
 //!   fold coset, and the coset leaf of spec §12.3, is then a run of
-//!   consecutive rows;
+//!   consecutive rows: with `N = 2^m` rows and `a = 2^s` rows per leaf,
+//!   §12.3's (natural-order) leaf `j` is stored chunk `rev_{m−s}(j)`, and
+//!   single-row leaf `i` is stored row `rev_m(i)` ([`crate::merkle`]);
 //! - the LDE shift is [`default_shift`] (`F::GENERATOR`) unless the caller
 //!   passes another.
 //!

@@ -16,15 +16,21 @@
 //!   duplex), query indices and grinding.
 //! - [`binding`](mod@binding): the transcript binding of spec §12.2
 //!   ([`binding()`], [`BConfig`]).
+//! - [`merkle`]: salted Merkle commitments with caps and pruned
+//!   multi-openings (spec §12.3).
+//! - [`encode`]: the canonical proof encoding of spec §12.4 ([`encode::Writer`],
+//!   [`encode::Reader`]).
 //! - [`ConfigError`]: a configuration B refuses.
 
 #![forbid(unsafe_code)]
 
 pub mod binding;
 pub mod domain;
+pub mod encode;
 mod error;
 pub mod field;
 pub mod mat;
+pub mod merkle;
 pub mod ntt;
 pub mod transcript;
 
