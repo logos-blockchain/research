@@ -1,5 +1,7 @@
 # AIR optimization options
 
+> Figures computed with calculator v1 (rev `02faf7e`); superseded by calculator v2, see the [2026-12-10 document](2026-12-10-prover-a-fast.md#calculator-v2).
+
 > **Options, not results.** Every byte figure here is the calculator's expected size (`pq_security::size`), not a measured proof. Each option's shape is derived from the circuit layout by hand, and the calculator re-tunes it at the FRI shapes the matrix found smallest. Nothing in this memo is implemented. The size model is within −1.6 … +2.93 % of the real proofs on the matrix's 506 configurations. The differences between options are computed inside the model, on shapes of the same kind.
 
 The [benchmark matrix](2026-12-09-prover-a-matrix.md) shows where the bytes of the smallest zero-knowledge proofs go: Merkle paths are 52–61 % of them, opened rows and salts most of the rest. Each committed column costs one base element per query. Each halving of the trace removes one level from every Merkle path. This memo lists AIR changes that cut those bytes without changing any statement: spec §2.6 obligations O1–O6 and the statement semantics stay as they are. Only the suites' own permutations (Poseidon2, RPO) appear, the extensions are GL³, GL⁵, KB⁵ and KB⁸, and every configuration reaches 128 classical bits.
@@ -94,7 +96,7 @@ The regime winners are in bold. The degree-3 variants of A cost more and show wh
 - **Prover time.** Expected 40–50 % less prove time. Every committed matrix and every FRI layer has half the rows, and the proof hash over Merkle leaves and nodes dominates the prove time. The hash-AIR table shows ×1.8–2.0 prove time per doubling of the height on both RPO suites. The main rows are also narrower: −17 % on gl-rpo, −28 % on kb-rpo. Witness generation computes the same S-boxes, including the inverse roots. kb-rpo's round check cubes two width-24 vectors per row, but on half the rows. Verification gets one Merkle level fewer per path. Step 3 measures it.
 - **Soundness and zero knowledge.** By the calculator:
   - The level stays at 128.00 bits in every regime, still bound by the hash term, with the same queries (123 / 33 / 17).
-  - The smaller LDE helps the algebraic terms. kb-rpo conjectured needs 2 bits of out-of-domain grinding instead of 3. kb-rpo proven-JB becomes feasible at the 16-bit cap (35 queries; batch 16, commit 10, lookup 1).
+  - The smaller LDE helps the algebraic terms. kb-rpo conjectured needs 2 bits of batch grinding instead of 3. kb-rpo proven-JB becomes feasible at the 16-bit cap (35 queries; batch 16, commit 10, lookup 1).
   - The zero-knowledge total rises by 0.9 bit (kb-rpo proven-UDR 135.0 → 135.9; gl-rpo proven-JB 169.0 → 169.9), since `log2 L` falls by one. The salts and the masking budget pass.
   - Degree 4 changes nothing the calculator sees (above). The round relations are those of the native permutation, checked against it as today.
 - **Implementation.** The largest option. Two commits, one per suite; either alone gives its suite's savings.

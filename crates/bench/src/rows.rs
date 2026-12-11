@@ -161,12 +161,14 @@ impl Instances {
 /// preprocessed, preprocessed read on the next row]`.
 ///
 /// The row-0 tuples (the count opening their section of the circuit
-/// digest's AIR serialization) and the count weights
-/// (`Circuit::logup_count_weight`) were read from the AIR-v1 circuits at the
-/// commit before the AIR optimization: 75 / 36 / 41 tuples on Goldilocks and
-/// 142 / 73 / 77 on KoalaBear for ZKTransfer / PoL / PoQ, as in the
-/// proof-system review of 2026-12-10 (V1, A2), and the weights of
-/// `docs/benchmarks/2026-12-08-statement-air-costs.csv`.
+/// digest's AIR serialization, item 3) and the count weights
+/// (`Circuit::logup_count_weight`) were read from the AIR-v1 circuits, built
+/// at the commit before the AIR optimization: 75 / 36 / 41 tuples on
+/// Goldilocks and 142 / 73 / 77 on KoalaBear for ZKTransfer / PoL / PoQ.
+/// The proof-system review of 2026-12-10 (V1, A2) states the KoalaBear
+/// ZKTransfer and PoL counts, 142 and 73, which these match; the Goldilocks
+/// and PoQ counts come from those circuits alone. The weights equal
+/// `docs/benchmarks/2026-12-08-statement-air-costs.csv`'s.
 #[rustfmt::skip]
 const AIR_V1: &[(&str, CircuitKind, [usize; 14])] = &[
     ("gl-p2", CircuitKind::Transfer, [14, 134, 4, 8, 2, 4, 83, 2, 75, 308, 58, 1, 45, 0]),
@@ -353,7 +355,8 @@ pub struct Figures {
     /// The honest prover's expected proof-of-work permutations
     /// (`Grinding::work`: `2^g` per site, the commit site once per round).
     pub expected_hashes: f64,
-    /// Bits per regime, in `Regime::ALL` order.
+    /// The composed level per regime (`Report::composed_bits`), in
+    /// `Regime::ALL` order.
     pub bits: [f64; 3],
     /// The binding term per regime.
     pub binding: [&'static str; 3],

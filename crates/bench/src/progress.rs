@@ -14,7 +14,9 @@
 //!
 //! The ETA is the mean time of the rows measured so far in the phase times
 //! the rows left; rows resumed from the CSV, copied or skipped count as done
-//! but not in the mean. The run ETA is the same over the whole run, its
+//! but not in the mean. When the runner announces the rows left to do
+//! ([`Progress::pending`], [`Progress::run_pending`]), the rows left are
+//! those, so the resumed rows of a re-pinned CSV do not inflate it. The run ETA is the same over the whole run, its
 //! rows announced first ([`Progress::run_total`]); rows it counts as left
 //! that end up copied or skipped make it an overestimate.
 
@@ -57,6 +59,14 @@ pub struct Progress {
     /// The label of the pool times of a pool-only pass (`4t`), which then
     /// logs no one-thread times and each row's wallet budget verdict.
     pub pool_label: Option<String>,
+    /// The rows left to do when the phase started, if known
+    /// ([`Progress::pending`]), and the phase's rows done since that were
+    /// not resumed.
+    pending: Option<usize>,
+    fresh: usize,
+    /// The same over the whole run ([`Progress::run_pending`]).
+    run_pending: Option<usize>,
+    run_fresh: usize,
 }
 
 /// `YYYY-MM-DD HH:MM:SS` UTC of `secs` since the Unix epoch.
@@ -116,7 +126,30 @@ impl Progress {
             run_measured: 0,
             run_measured_secs: 0.0,
             pool_label: None,
+            pending: None,
+            fresh: 0,
+            run_pending: None,
+            run_fresh: 0,
         }
+    }
+
+    /// Announces how many of the phase's rows are left to do (the others
+    /// are resumed from the CSV): the ETA then counts only those, not the
+    /// resumed rows still to be passed over (a re-pinned CSV is mostly
+    /// resumed).
+    pub fn pending(&mut self, rows: usize) {
+        self.pending = Some(rows);
+    }
+
+    /// [`Self::pending`] for the whole run.
+    pub fn run_pending(&mut self, rows: usize) {
+        self.run_pending = Some(rows);
+    }
+
+    /// The rows the ETA counts as left: the announced pending rows not yet
+    /// done, else every row not yet passed.
+    fn left(total: usize, done: usize, pending: Option<usize>, fresh: usize) -> f64 {
+        pending.map_or(total.saturating_sub(done), |p| p.saturating_sub(fresh)) as f64
     }
 
     /// Announces the whole run's `total` rows (every phase), for the run
@@ -133,7 +166,12 @@ impl Progress {
         if self.run_measured == 0 || self.run_total == 0 {
             return "?".into();
         }
-        let left = self.run_total.saturating_sub(self.run_done) as f64;
+        let left = Self::left(
+            self.run_total,
+            self.run_done,
+            self.run_pending,
+            self.run_fresh,
+        );
         hmm(self.run_measured_secs / self.run_measured as f64 * left)
     }
 
@@ -151,6 +189,8 @@ impl Progress {
         self.done = 0;
         self.measured = 0;
         self.measured_secs = 0.0;
+        self.pending = None;
+        self.fresh = 0;
         self.start = Instant::now();
         let line = format!("{} [{name}] start: {total} rows", now());
         self.write(&line);
@@ -161,7 +201,7 @@ impl Progress {
         if self.measured == 0 {
             return "?".into();
         }
-        let left = self.total.saturating_sub(self.done) as f64;
+        let left = Self::left(self.total, self.done, self.pending, self.fresh);
         hmm(self.measured_secs / self.measured as f64 * left)
     }
 
@@ -295,6 +335,10 @@ impl Progress {
     pub fn row(&mut self, rec: &Record, how: Done) {
         self.done += 1;
         self.run_done += 1;
+        if how != Done::Resumed {
+            self.fresh += 1;
+            self.run_fresh += 1;
+        }
         if let Done::Measured(secs) = how {
             self.measured += 1;
             self.measured_secs += secs;
@@ -350,6 +394,29 @@ mod tests {
         // 90 s per measured row, 7 rows left of 10.
         assert_eq!(p.run_eta(), "0:11");
         assert!(p.line(&rec, Done::Skipped).ends_with("run ETA 0:11"));
+    }
+
+    #[test]
+    fn eta_counts_the_pending_rows_only() {
+        let mut p = Progress::open(None);
+        p.run_total(100);
+        p.run_pending(3);
+        p.phase("main", 100);
+        p.pending(3);
+        let rec = Record::default();
+        for _ in 0..10 {
+            p.row(&rec, Done::Resumed);
+        }
+        p.row(&rec, Done::Measured(600.0));
+        // Two pending rows left, not 89.
+        assert_eq!(p.eta(), "0:20");
+        assert_eq!(p.run_eta(), "0:20");
+        p.row(&rec, Done::Copied);
+        assert_eq!(p.eta(), "0:10");
+        // A new phase forgets the previous phase's pending count.
+        p.phase("poq", 4);
+        p.row(&rec, Done::Measured(60.0));
+        assert_eq!(p.eta(), "0:03");
     }
 
     #[test]

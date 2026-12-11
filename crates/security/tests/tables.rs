@@ -693,10 +693,33 @@ fn matches_plonky3_composites() {
                     algebraic(Regime::Conjectured),
                     conj.security_bits()
                 ));
+                // Proven-JB: never above Plonky3's (DEEP charged L², the
+                // credit below g, BCIKS20 on Goldilocks).
+                let ldr = proven.ldr.as_ref().expect("ldr");
+                let ours = algebraic(Regime::ProvenJb);
+                let theirs = ldr.security_bits();
                 assert!(
-                    algebraic(Regime::ProvenJb)
-                        <= proven.ldr.as_ref().expect("ldr").security_bits() + 1e-9
+                    ours <= theirs + 1e-9,
+                    "{ext:?} 2^{log_trace}: {ours} > {theirs}"
                 );
+                // On KoalaBear the terms are Plonky3's (DKT26) but DEEP, charged
+                // L² instead of L: at Plonky3's own m, every term is within the
+                // credit shortfall of Plonky3's and DEEP loses log2 L more, so
+                // our best m is at most that below. On Goldilocks the batch and
+                // fold terms are BCIKS20's, not Plonky3's, so no lower bound
+                // follows from Plonky3: those are pinned two-sided against the
+                // proof-system review's figures in `tests/v2.rs`
+                // (`gl3_jb_headline_bciks20`, `gl3_jb_retuned_holds_composed`).
+                if ext.field == BaseField::KoalaBear {
+                    let p3_security::report::Regime::ListDecoding { m } = ldr.regime else {
+                        panic!("a list-decoding regime");
+                    };
+                    let log2_list = ((m as f64 + 0.5) / (-(lb as f64) / 2.0).exp2()).log2();
+                    assert!(
+                        ours >= theirs - log2_list - shortfall - 1e-9,
+                        "{ext:?} 2^{log_trace} lb{lb}: {ours} < {theirs} − {log2_list} − {shortfall}"
+                    );
+                }
             }
         }
     }

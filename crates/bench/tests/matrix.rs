@@ -548,43 +548,34 @@ fn committed() -> Vec<Record> {
     table::read(&path).expect("the committed CSV")
 }
 
-/// The committed artifact against the calculator: every row of the CSV, in
-/// every section, sized again by `rows::evaluate` (`tune`, `assess`, D4,
-/// `size`) gives the same status and the same calculator columns (every
-/// bit figure, binding term, `m`, grinding, queries, zero-knowledge term and
-/// expected bytes). Calculator only: nothing is proven.
+/// The CSVs of 2026-12-09 (the matrix on AIR version 1 and the AIR
+/// optimization's configurations on the current AIR) are calculator v1's:
+/// they have no `calculator` column, so every record reads as
+/// [`table::CALCULATOR_V1`], and their calculator columns are no longer
+/// compared with the calculator (v2 re-tunes many of their rows; the
+/// 2026-12-10 fast CSV is the re-pinned one). Their row sets stay pinned:
+/// the section counts, the AIR optimization's rows exactly
+/// `rows::air_opt_rows` of the matrix CSV, and every measured row verified
+/// with a rebuilt key.
 #[test]
-fn committed_csv_matches_the_calculator() {
-    // The committed rows describe AIR version 1 (`Instances::air_v1`).
-    let instances = Instances::air_v1();
+fn historical_csvs_are_calculator_v1() {
     let records = committed();
-    let first_measured = table::COLUMNS
-        .iter()
-        .position(|c| *c == table::FIRST_MEASURED)
-        .unwrap();
-    let calculator = &table::COLUMNS[..first_measured];
+    let air_opt = committed_air_opt();
+    for rec in records.iter().chain(&air_opt) {
+        assert_eq!(rec.calculator(), table::CALCULATOR_V1, "{}", rec.get("key"));
+        assert_eq!(rec.get("calculator"), "", "{}", rec.get("key"));
+        // Every measured row verified with a rebuilt key.
+        if !rec.get("bytes_mean").is_empty() {
+            assert_eq!(rec.get("fresh_key_ok"), "true", "{}", rec.get("key"));
+        }
+    }
     let mut per_section = std::collections::BTreeMap::<String, usize>::new();
     for rec in &records {
         let key = rec.get("key");
-        let spec = Spec::from_key(&key).unwrap_or_else(|| panic!("a row key: {key}"));
-        let row = pq_bench::evaluate(&spec, instances.get(spec.suite_ext, spec.statement));
-        let fresh = table::record(&row, None, None);
-        let unbuildable = rec.get("status") == "unbuildable";
-        if unbuildable {
-            assert_eq!(row.status, Status::Feasible, "{key}");
-        }
-        for c in calculator {
-            if unbuildable && (*c == "status" || *c == "reason") {
-                continue;
-            }
-            assert_eq!(rec.get(c), fresh.get(c), "{key}: column {c}");
-        }
-        // Every measured row verified with a rebuilt key.
-        if !rec.get("bytes_mean").is_empty() {
-            assert_eq!(rec.get("fresh_key_ok"), "true", "{key}");
-        }
+        assert!(Spec::from_key(&key).is_some(), "a row key: {key}");
         *per_section.entry(rec.get("section")).or_default() += 1;
     }
+    assert_eq!(records.len(), 731);
     assert_eq!(per_section["main"], 240);
     assert_eq!(per_section["poq"], 9);
     assert_eq!(per_section["baseline"], 40);
@@ -592,48 +583,27 @@ fn committed_csv_matches_the_calculator() {
     assert_eq!(per_section["fri-shape"], 48 * rows::FRI_TOP);
     assert_eq!(per_section["model-check"], 10);
     assert_eq!(per_section["fri-extended"], 12 * rows::FRI_TOP);
-}
+    assert!(records.iter().all(|r| r.get("section") != "air-opt"));
 
-/// The AIR optimization's committed CSV
-/// (`docs/benchmarks/2026-12-09-prover-a-air-opt.csv`), measured on the
-/// current AIR (version 2: RPO one round per row, the compressed schedule
-/// columns, kb-rpo's degree-1 port values): its rows are exactly
-/// `rows::air_opt_rows` of the matrix CSV, each sized again on the current
-/// circuits gives the same status and calculator columns, and each was
-/// measured and verified with a rebuilt key. The matrix CSV holds no such
-/// row: it stays AIR version 1's (`committed_csv_matches_the_calculator`).
-#[test]
-fn committed_air_opt_csv_matches_the_calculator() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/benchmarks/2026-12-09-prover-a-air-opt.csv");
-    let records = table::read(&path).expect("the AIR optimization CSV");
-    let v1 = committed();
-    assert!(v1.iter().all(|r| r.get("section") != "air-opt"));
+    // The AIR optimization's rows: the matrix CSV's picks (by measured bytes,
+    // whatever the calculator), each measured.
     let instances = Instances::build();
-    let expected: BTreeSet<String> = rows::air_opt_rows(&instances, &v1)
+    let expected: BTreeSet<String> = rows::air_opt_rows(&instances, &records)
         .iter()
         .map(|r| r.spec.key())
         .collect();
-    let got: BTreeSet<String> = records.iter().map(|r| r.get("key")).collect();
-    assert_eq!(got.len(), records.len(), "no duplicate row");
+    let got: BTreeSet<String> = air_opt.iter().map(|r| r.get("key")).collect();
+    assert_eq!(got.len(), air_opt.len(), "no duplicate row");
     assert_eq!(got, expected);
-    assert_eq!(records.len(), 14);
-    let first_measured = table::COLUMNS
-        .iter()
-        .position(|c| *c == table::FIRST_MEASURED)
-        .unwrap();
-    for rec in &records {
+    assert_eq!(air_opt.len(), 14);
+    for rec in &air_opt {
         let key = rec.get("key");
-        let spec = Spec::from_key(&key).unwrap_or_else(|| panic!("a row key: {key}"));
-        assert_eq!(spec.section, Section::AirOpt);
-        let row = pq_bench::evaluate(&spec, instances.get(spec.suite_ext, spec.statement));
-        let fresh = table::record(&row, None, None);
-        for c in &table::COLUMNS[..first_measured] {
-            assert_eq!(rec.get(c), fresh.get(c), "{key}: column {c}");
-        }
+        assert_eq!(
+            Spec::from_key(&key).map(|s| s.section),
+            Some(Section::AirOpt)
+        );
         assert_eq!(rec.get("status"), "feasible", "{key}");
         assert!(!rec.get("bytes_mean").is_empty(), "{key}: measured");
-        assert_eq!(rec.get("fresh_key_ok"), "true", "{key}");
     }
 }
 
@@ -871,6 +841,8 @@ fn committed_fast_csv_matches_the_calculator() {
     for rec in &records {
         let key = rec.get("key");
         assert!(keys.insert(key.clone()), "{key}: duplicate");
+        // Re-pinned on calculator v2: every row.
+        assert_eq!(rec.get("calculator"), table::CALCULATOR, "{key}");
         let spec = Spec::from_key(&key).unwrap_or_else(|| panic!("a row key: {key}"));
         let row = pq_bench::evaluate(&spec, instances.get(spec.suite_ext, spec.statement));
         let fresh = table::record(&row, None, None);
@@ -952,11 +924,24 @@ fn committed_fast_csv_matches_the_calculator() {
             }
         }
     }
+    // The KB⁵ proven-JB PoL sweep is not repeated when that row is the
+    // smallest proven-JB PoL (`rows::grinding_rows`); on the current AIR it
+    // is not, so the section keeps its seven sweeps.
+    let main = rows::main_rows(&instances, QUERY_POW, MAX_GRINDING);
+    let kb5 = rows::smallest_by(&main, |s| {
+        s.statement == Statement::Pol
+            && s.suite_ext.ext() == Extension::KB5
+            && s.regime == Some(Regime::ProvenJb)
+    })
+    .expect("a KB⁵ proven-JB row");
+    let kb5_is_smallest = rows::smallest(&main, Statement::Pol, Regime::ProvenJb)
+        .is_some_and(|best| best.spec == kb5.spec);
+    assert!(!kb5_is_smallest);
     let complete = [
         ("main", 240),
         ("poq", 9),
         ("baseline", 40),
-        ("grinding", (3 * 2 + 1) * 36),
+        ("grinding", (3 * 2 + usize::from(!kb5_is_smallest)) * 36),
         ("model-check", 10),
         ("air-opt", 14),
     ];
@@ -1094,4 +1079,375 @@ fn wallet_pass_merges_by_key() {
         assert_eq!(r.line(), b.line());
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A synthetic calculator-v1 CSV of three measured main rows: the first
+/// recorded at the configuration calculator v2 re-tunes it to, the second
+/// one query short of it, the third with one bit less batch grinding. Its
+/// header has no calculator-v2 column, as the CSVs written before.
+fn synthetic_v1_csv(instances: &Instances) -> (Vec<Row>, Vec<Record>) {
+    let rows: Vec<Row> = [
+        main_spec(Statement::Pol, SuiteExt::KbRpoKb5, Regime::Conjectured, 3),
+        main_spec(Statement::Pol, SuiteExt::GlRpoGl3, Regime::ProvenUdr, 3),
+        main_spec(
+            Statement::ZkTransfer,
+            SuiteExt::KbP2Kb5,
+            Regime::ProvenJb,
+            4,
+        ),
+    ]
+    .iter()
+    .map(|s| pq_bench::evaluate(s, instances.get(s.suite_ext, s.statement)))
+    .collect();
+    let mut records = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row.status, Status::Feasible, "{:?}", row.spec);
+        let mut rec = table::record(row, None, None);
+        for (c, v) in [
+            ("proofs", "4"),
+            ("bytes_mean", "100000"),
+            ("prove_ms_1t", "9000"),
+            ("prove_ms_pool", "1000"),
+            ("fast_rng", "chacha12"),
+            ("prove_ms_4t", "2500"),
+            ("within_budget", "true"),
+            ("fresh_key_ok", "true"),
+            // A calculator-v1 figure, which a re-pin replaces.
+            ("zk_total", "999.00"),
+        ] {
+            rec.set(c, v);
+        }
+        let fri = row.fri.expect("a configuration");
+        match i {
+            1 => rec.set("queries", (fri.num_queries - 1).to_string()),
+            2 => {
+                assert!(fri.grinding.batch > 0, "{:?}", row.spec);
+                rec.set("g_batch", (fri.grinding.batch - 1).to_string());
+            }
+            _ => {}
+        }
+        records.push(rec);
+    }
+    // Written with calculator v1's columns, then read back.
+    let dir = std::env::temp_dir().join(format!("pq-bench-repin-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v1.csv");
+    let v2_only = [
+        "calculator",
+        "algebraic_bits",
+        "composed_bits",
+        "jb_bound",
+        "bciks20_bits",
+        "zk_logup_bits",
+    ];
+    let header: Vec<&str> = table::COLUMNS
+        .iter()
+        .copied()
+        .filter(|c| !v2_only.contains(c))
+        .collect();
+    let mut text = header.join(",") + "\n";
+    for rec in &records {
+        let line: Vec<String> = header.iter().map(|c| rec.get(c)).collect();
+        text += &(line.join(",") + "\n");
+    }
+    std::fs::write(&path, text).unwrap();
+    let read = table::read(&path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(read.len(), 3);
+    for rec in &read {
+        assert_eq!(rec.calculator(), table::CALCULATOR_V1);
+    }
+    (rows, read)
+}
+
+/// The re-pin keeps the measurement of a row whose re-tuned configuration
+/// (queries and every grinding site) is the recorded one, and gives it the
+/// calculator-v2 columns.
+#[test]
+fn repin_keeps_measurements_of_unchanged_rows() {
+    let instances = Instances::build();
+    let (rows, records) = synthetic_v1_csv(&instances);
+    let plan = pq_bench::repin::repin(&records, &instances);
+    assert_eq!(plan.unchanged.len(), 1);
+    let kept = &plan.unchanged[0];
+    assert_eq!(kept.get("key"), rows[0].spec.key());
+    let fresh = table::record(&rows[0], None, None);
+    let first_measured = table::COLUMNS
+        .iter()
+        .position(|c| *c == table::FIRST_MEASURED)
+        .unwrap();
+    // Fresh calculator columns, v2 among them.
+    for c in &table::COLUMNS[..first_measured] {
+        assert_eq!(kept.get(c), fresh.get(c), "column {c}");
+    }
+    assert_eq!(kept.get("calculator"), table::CALCULATOR);
+    assert_ne!(kept.get("zk_total"), "999.00");
+    assert!(!kept.get("composed_bits").is_empty());
+    assert!(!kept.get("zk_logup_bits").is_empty());
+    // The measurement as it was.
+    for c in &table::COLUMNS[first_measured..] {
+        assert_eq!(kept.get(c), records[0].get(c), "column {c}");
+    }
+}
+
+/// The re-pin clears the measurement of a row whose re-tuned configuration
+/// differs (one query, one grinding site), so that the resumable run
+/// measures it again; its calculator columns are calculator v2's.
+#[test]
+fn repin_clears_changed_rows() {
+    let instances = Instances::build();
+    let (rows, records) = synthetic_v1_csv(&instances);
+    let plan = pq_bench::repin::repin(&records, &instances);
+    assert_eq!(plan.changed.len(), 2);
+    let first_measured = table::COLUMNS
+        .iter()
+        .position(|c| *c == table::FIRST_MEASURED)
+        .unwrap();
+    for ((rec, row), expected) in plan.changed.iter().zip(&rows[1..]) {
+        assert_eq!(row.spec, expected.spec);
+        assert_eq!(rec.get("key"), expected.spec.key());
+        let fresh = table::record(expected, None, None);
+        for c in &table::COLUMNS[..first_measured] {
+            assert_eq!(rec.get(c), fresh.get(c), "{}: column {c}", rec.get("key"));
+        }
+        for c in &table::COLUMNS[first_measured..] {
+            assert_eq!(rec.get(c), "", "{}: column {c}", rec.get("key"));
+        }
+        // Not done: the run measures it again.
+        assert!(!table::is_done(rec, row), "{}", rec.get("key"));
+    }
+    // The unchanged row is done; the CSV in its order, every row v2.
+    assert!(table::is_done(&plan.unchanged[0], &rows[0]));
+    let all = plan.records(&records, |_| true);
+    assert_eq!(
+        all.iter().map(|r| r.get("key")).collect::<Vec<_>>(),
+        rows.iter().map(|r| r.spec.key()).collect::<Vec<_>>()
+    );
+    assert!(all.iter().all(|r| r.calculator() == table::CALCULATOR));
+}
+
+/// A copy whose source was cleared by the re-pin (or dropped) keeps its
+/// measurement, of its own configuration: it names another row measured at
+/// that configuration, or holds the measurement itself.
+#[test]
+fn repin_rehomes_copies_of_cleared_rows() {
+    let rec = |key: &str, params: &str, bytes: &str, as_: &str| {
+        let mut r = Record::default();
+        for (c, v) in [
+            ("key", key),
+            ("statement", "PoL"),
+            ("suite", "kb-rpo"),
+            ("ext", "KB5"),
+            ("params", params),
+            ("bytes_mean", bytes),
+            ("measured_as", as_),
+        ] {
+            r.set(c, v);
+        }
+        r
+    };
+    let mut records = vec![
+        // The source, re-tuned: cleared.
+        rec("a", "q2", "", ""),
+        rec("b", "q1", "100", "a"),
+        rec("c", "q1", "100", "a"),
+        // Another source of the same configuration stays.
+        rec("d", "q3", "300", ""),
+        rec("e", "q3", "300", "x"),
+    ];
+    pq_bench::repin::rehome_copies(&mut records);
+    assert_eq!(records[1].get("measured_as"), "");
+    assert_eq!(records[2].get("measured_as"), "b");
+    assert_eq!(records[4].get("measured_as"), "d");
+    assert_eq!(records[1].get("bytes_mean"), "100");
+}
+
+/// The wallet pass takes a pass record only at the record's own
+/// configuration: a stale one (another `params`, from before a re-pin) is
+/// not merged.
+#[test]
+fn wallet_pass_ignores_stale_configurations() {
+    let mut rec = Record::default();
+    for (c, v) in [
+        ("key", "a"),
+        ("statement", "PoL"),
+        ("params", "lb3 q40"),
+        ("bytes_mean", "1000"),
+        ("prove_ms_1t", "9000"),
+    ] {
+        rec.set(c, v);
+    }
+    let mut pass = Record::default();
+    for (c, v) in [
+        ("key", "a"),
+        ("params", "lb3 q39"),
+        ("prove_ms_pool", "2950"),
+        ("fast_rng", "chacha12"),
+        ("prove_ms_pool_ctr", "3010"),
+        ("prove_ms_pool_chacha", "2950"),
+    ] {
+        pass.set(c, v);
+    }
+    let mut records = vec![rec.clone()];
+    assert_eq!(
+        table::merge_wallet(&mut records, std::slice::from_ref(&pass), true),
+        0
+    );
+    assert_eq!(records[0].get("prove_ms_4t"), "");
+    pass.set("params", "lb3 q40");
+    assert_eq!(table::merge_wallet(&mut records, &[pass], true), 1);
+    assert_eq!(records[0].get("prove_ms_4t"), "2950");
+}
+
+/// The fast document's wallet table is the generator's
+/// (`matrix --markdown`): the committed document holds it as printed from
+/// the committed CSV.
+#[test]
+fn fast_doc_wallet_table_is_current() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let records = table::read(&root.join("docs/benchmarks/2026-12-10-prover-a-fast.csv"))
+        .expect("the fast prover's CSV");
+    let doc = std::fs::read_to_string(root.join("docs/benchmarks/2026-12-10-prover-a-fast.md"))
+        .expect("the fast prover's document");
+    let generated = pq_bench::fast_report::wallet_table(&records);
+    assert!(
+        doc.contains(&generated),
+        "stale: regenerate with `matrix -- --markdown`\n{generated}"
+    );
+}
+
+/// The wallet table picks, per statement and regime, the smallest measured
+/// proof within the budget and the smallest overall; a KoalaBear proven-JB
+/// choice carries its BCIKS20 level.
+#[test]
+fn wallet_table_picks_the_smallest() {
+    let rec = |key: &str, bytes: &str, within: &str, bciks: &str| {
+        let mut r = Record::default();
+        let spec = Spec::from_key(key).unwrap();
+        for (c, v) in [
+            ("key", key),
+            ("statement", spec.statement.name()),
+            ("suite", spec.suite_ext.suite()),
+            ("ext", spec.suite_ext.ext_name()),
+            ("regime", "proven-JB"),
+            ("status", "feasible"),
+            ("log_blowup", &spec.log_blowup.to_string()),
+            ("log_arity", "3"),
+            ("log_final", "7"),
+            ("cap", "0"),
+            ("queries", "35"),
+            ("g_lookup", "0"),
+            ("g_ood", "1"),
+            ("g_batch", "16"),
+            ("g_commit", "10"),
+            ("g_query", "16"),
+            ("bytes_mean", bytes),
+            ("prove_ms_4t", "2000"),
+            ("prove_ms_pool", "1000"),
+            ("prove_ms_1t", "7000"),
+            ("within_budget", within),
+            ("bciks20_bits", bciks),
+        ] {
+            r.set(c, v);
+        }
+        r
+    };
+    let records = vec![
+        rec(
+            "main|PoL|kb-rpo|KB5|proven-JB|lb7|a3|f7|c0|qp16|mg16",
+            "160000",
+            "false",
+            "101.63",
+        ),
+        rec(
+            "main|PoL|kb-rpo|KB5|proven-JB|lb5|a3|f7|c0|qp16|mg16",
+            "190000",
+            "true",
+            "106.95",
+        ),
+        rec(
+            "main|PoL|kb-rpo|KB5|proven-JB|lb4|a3|f7|c0|qp16|mg16",
+            "230000",
+            "true",
+            "108.00",
+        ),
+    ];
+    let text = pq_bench::fast_report::wallet_table(&records);
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("| PoL | proven-JB |"))
+        .unwrap();
+    assert!(
+        line.contains("ρ = 1/32") && line.contains("**190 000**"),
+        "{line}"
+    );
+    assert!(
+        line.contains("ρ = 1/128") && line.contains("| 160 000 |"),
+        "{line}"
+    );
+    assert!(line.contains("2 000 (over) / 1 000 / 7 000"), "{line}");
+    assert!(line.contains("(BCIKS20: 106.95 bits)"), "{line}");
+    assert!(
+        line.contains("grinding ood 1, batch 16, commit 10 per round"),
+        "{line}"
+    );
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("| ZKTransfer | proven-UDR | none |"))
+    );
+}
+
+/// The re-pin's findings: each re-tuned row is attributed by its field,
+/// regime and the columns that moved.
+#[test]
+fn repin_findings_by_field_and_regime() {
+    let rec = |ext: &str, regime: &str, q: &str, lookup: &str, ood: &str| {
+        let mut r = Record::default();
+        for (c, v) in [
+            ("ext", ext),
+            ("regime", regime),
+            ("queries", q),
+            ("g_lookup", lookup),
+            ("g_ood", ood),
+        ] {
+            r.set(c, v);
+        }
+        r
+    };
+    let f = pq_bench::fast_report::findings;
+    assert_eq!(
+        f(
+            &rec("GL3", "proven-UDR", "123", "0", "0"),
+            &rec("GL3", "proven-UDR", "124", "0", "0")
+        ),
+        ["S-3"]
+    );
+    assert_eq!(
+        f(
+            &rec("GL3", "proven-JB", "33", "0", "0"),
+            &rec("GL3", "proven-JB", "34", "0", "0")
+        ),
+        ["S-1"]
+    );
+    assert_eq!(
+        f(
+            &rec("GL5", "proven-JB", "75", "0", "0"),
+            &rec("GL5", "proven-JB", "76", "0", "0")
+        ),
+        ["S-3"]
+    );
+    assert_eq!(
+        f(
+            &rec("KB5", "proven-JB", "39", "1", "0"),
+            &rec("KB5", "proven-JB", "39", "0", "1")
+        ),
+        ["S-2", "A2"]
+    );
+    assert_eq!(
+        f(
+            &rec("KB5", "conjectured", "17", "0", "0"),
+            &rec("KB5", "conjectured", "18", "0", "0")
+        ),
+        ["F3"]
+    );
 }

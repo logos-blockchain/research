@@ -18,7 +18,10 @@
 //!   trade-off, the FRI shape sweep), built without proving anything.
 //! - [`mod@measure`]: one row's proofs, verifications and byte breakdown.
 //! - [`table`]: the resumable CSV.
+//! - [`repin`]: a CSV re-pinned on the current calculator (`--repin`).
 //! - [`report`]: the document's Markdown tables, from the CSV.
+//! - [`fast_report`]: the 2026-12-10 document's tables (the wallet budget,
+//!   the re-pin on calculator v2).
 //! - [`progress`]: the progress log of a long run.
 //! - [`trace_map`]: the trace maps (binary `trace_map`): where each
 //!   statement circuit's trace goes, by component, with its proof bytes.
@@ -27,8 +30,10 @@
 //! extensions are GL³, GL⁵, KB⁵ and KB⁸ (never GL², KB⁴: security review
 //! §4.7).
 
+pub mod fast_report;
 pub mod measure;
 pub mod progress;
+pub mod repin;
 pub mod report;
 pub mod rows;
 pub mod spec;

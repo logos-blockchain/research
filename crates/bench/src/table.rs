@@ -11,6 +11,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use pq_prover::BulkRng;
+use pq_security::{JbBound, Regime};
 
 use crate::measure::{Breakdown, MAIN, Measured, PERM, PREP, QUOTIENT, RANDOM};
 use crate::rows::Row;
@@ -58,6 +59,17 @@ pub const COLUMNS: &[&str] = &[
     "budget_ok",
     "model_bytes",
     "model_digests",
+    // Calculator v2 (absent from the CSVs of calculator v1, [`Record::calculator`]):
+    // the row's target regime's algebraic and composed levels (the
+    // `<regime>_bits` columns above are composed too), the proven-JB bound,
+    // the BCIKS20 level next to a KoalaBear proven-JB figure, and the LogUp
+    // zero-denominator term of the zero-knowledge total.
+    "calculator",
+    "algebraic_bits",
+    "composed_bits",
+    "jb_bound",
+    "bciks20_bits",
+    "zk_logup_bits",
     // The measurement, from here on.
     "proofs",
     "bytes_mean",
@@ -117,6 +129,21 @@ pub const COLUMNS: &[&str] = &[
 /// whole when a row's configuration was already measured under another key.
 pub const FIRST_MEASURED: &str = "proofs";
 
+/// The calculator version of the records [`record`] writes (column
+/// `calculator`).
+pub const CALCULATOR: &str = "v2";
+
+/// The calculator version of a CSV without a `calculator` column.
+pub const CALCULATOR_V1: &str = "v1";
+
+/// The name of a proven-JB proximity bound in the CSV (column `jb_bound`).
+pub fn jb_bound_name(bound: JbBound) -> &'static str {
+    match bound {
+        JbBound::Bciks20Curves => "BCIKS20",
+        JbBound::Dkt26CurveExtension => "DKT26",
+    }
+}
+
 /// One CSV record, by column.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Record(Vec<(String, String)>);
@@ -142,6 +169,16 @@ impl Record {
         match self.0.iter_mut().find(|(c, _)| c == column) {
             Some(entry) => entry.1 = value,
             None => self.0.push((column.to_string(), value)),
+        }
+    }
+
+    /// The calculator version that sized the record: its `calculator`
+    /// column, [`CALCULATOR_V1`] when the CSV has none (the CSVs written
+    /// before calculator v2).
+    pub fn calculator(&self) -> String {
+        match self.get("calculator") {
+            v if v.is_empty() => CALCULATOR_V1.to_string(),
+            v => v,
         }
     }
 
@@ -239,6 +276,31 @@ pub fn record(row: &Row, one: Option<&Measured>, pool: Option<&Measured>) -> Rec
         r.set("log2_leaves", f2(f.log2_leaves));
         r.set("salts_ok", f.salts_ok.to_string());
         r.set("budget_ok", f.budget_ok.to_string());
+    }
+    r.set("calculator", CALCULATOR);
+    if row.reports.len() == 3 {
+        // The target regime's levels (C17: one pair of columns per row);
+        // none for a baseline row, which claims no level.
+        if let Some(regime) = s.regime {
+            let i = Regime::ALL
+                .iter()
+                .position(|r| *r == regime)
+                .expect("a regime of Regime::ALL");
+            r.set("algebraic_bits", f2(row.reports[i].algebraic_bits));
+            r.set("composed_bits", f2(row.reports[i].composed_bits));
+        }
+        let jb = &row.reports[1];
+        r.set("jb_bound", jb.jb_bound.map_or("", jb_bound_name));
+        r.set("bciks20_bits", jb.bciks20_bits.map_or(String::new(), f2));
+        let logup = jb.zk.logup_zero_denominator;
+        r.set(
+            "zk_logup_bits",
+            if logup.is_finite() {
+                f2(logup)
+            } else {
+                String::new()
+            },
+        );
     }
     if let Some(m) = row.model {
         r.set("model_bytes", format!("{:.0}", m.total()));
@@ -431,12 +493,13 @@ pub fn over_budget_estimate(rec: &Record) -> bool {
 
 /// Merges the wallet pass's records (`pass`, keyed by `key`; each pass
 /// record's `prove_ms_pool*` and `fast_rng` are its four-thread figures)
-/// into `records`: a record measured in the pass, or copied from one that
-/// was (`measured_as`), gets `prove_ms_4t`, `prove_ms_4t_ctr`,
+/// into `records`: a record measured in the pass at its own configuration
+/// (the same `params`), or copied from one that was (`measured_as`), gets `prove_ms_4t`, `prove_ms_4t_ctr`,
 /// `prove_ms_4t_chacha`, `fast_rng_4t` and `within_budget` (`true` /
 /// `false` against [`wallet_budget_ms`], empty without a budget). With
-/// `skip_over_budget`, a measured record without a pass record and
-/// [`over_budget_estimate`] gets [`SKIPPED_OVER_BUDGET`]. No other column
+/// `skip_over_budget`, a measured record without a pass record, without
+/// four-thread figures and [`over_budget_estimate`] gets
+/// [`SKIPPED_OVER_BUDGET`]. No other column
 /// changes. The number of records given four-thread figures.
 pub fn merge_wallet(records: &mut [Record], pass: &[Record], skip_over_budget: bool) -> usize {
     let mut merged = 0;
@@ -448,9 +511,14 @@ pub fn merge_wallet(records: &mut [Record], pass: &[Record], skip_over_budget: b
             s if s.is_empty() => rec.get("key"),
             s => s,
         };
+        // At the record's own configuration only: a pass record of another
+        // (from before a re-pin) is stale.
         let measured = pass
             .iter()
-            .find(|p| p.get("key") == source || p.get("key") == rec.get("key"))
+            .find(|p| {
+                (p.get("key") == source || p.get("key") == rec.get("key"))
+                    && p.get("params") == rec.get("params")
+            })
             .filter(|p| !p.get("prove_ms_pool").is_empty());
         if let Some(p) = measured {
             rec.set("prove_ms_4t", p.get("prove_ms_pool"));
@@ -466,7 +534,8 @@ pub fn merge_wallet(records: &mut [Record], pass: &[Record], skip_over_budget: b
             };
             rec.set("within_budget", within);
             merged += 1;
-        } else if skip_over_budget && over_budget_estimate(rec) {
+        } else if skip_over_budget && rec.get("prove_ms_4t").is_empty() && over_budget_estimate(rec)
+        {
             for c in [
                 "prove_ms_4t",
                 "prove_ms_4t_ctr",
@@ -530,6 +599,17 @@ pub fn read(path: &Path) -> io::Result<Vec<Record>> {
             )
         })
         .collect())
+}
+
+/// Whether `rec`, the CSV's record of `row`'s key, is done: recorded at the
+/// row's configuration (`params`) and either measured or not proven
+/// (infeasible, unbuildable). A record whose measurement a re-pin cleared
+/// ([`crate::repin`]), or of another configuration, is not: a run measures
+/// it again and replaces it.
+pub fn is_done(rec: &Record, row: &Row) -> bool {
+    rec.get("params") == params_string(row)
+        && (!rec.get("bytes_mean").is_empty()
+            || matches!(rec.get("status").as_str(), "infeasible" | "unbuildable"))
 }
 
 /// The keys of `records`: the rows already done.

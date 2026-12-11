@@ -1,5 +1,7 @@
 # Prover A benchmark matrix in zero knowledge
 
+> Figures computed with calculator v1 (rev `02faf7e`); superseded by calculator v2, see the [2026-12-10 document](2026-12-10-prover-a-fast.md#calculator-v2).
+
 > **Zero knowledge, sized to 128 classical bits by the calculator.** Every proof in this document is a zero-knowledge proof of prover A. Prover A is Plonky3's `p3-batch-stark` with the hiding FRI PCS over salted Merkle trees of the suite's own proof hash (spec §1.5). It also has the transcript binding of spec §2.6 O6, hedged randomness, and a replay-and-retry loop on `α` and `ζ`.
 >
 > For each row, the calculator (`pq-security`) chooses the fewest FRI queries, then the least grinding per site, that reach 128 classical bits in the row's regime. A row counts as feasible only if it also passes the zero-knowledge target D4: Plonky3's masking budget, salts `s ≥ 128 + log2 L`, and a statistical total of at least 128 bits. No bit count is typed in: every figure is the calculator's report for the configuration proven, and a test re-derives each one.
