@@ -156,6 +156,7 @@ fn logup_row<F: TwoAdicField, EF: ExtensionField<F>>(
         row,
         acc_next,
         F::from_bool(r == 0),
+        publics,
         challenges,
         &mut out,
     );

@@ -37,10 +37,13 @@
 //! appended to the AIR's in this order: the fraction columns', the
 //! accumulator's transition, its first-row boundary.
 
-use p3_field::{Algebra, ExtensionField, Field, TwoAdicField, batch_multiplicative_inverse};
+use p3_field::{
+    Algebra, ExtensionField, Field, PrimeCharacteristicRing, TwoAdicField,
+    batch_multiplicative_inverse,
+};
 use p3_matrix::Matrix;
 
-use super::program::Program;
+use super::program::{Program, RowView};
 use crate::Mat;
 
 /// The grouping of a program's interactions into fraction columns.
@@ -306,12 +309,135 @@ pub fn closing<EF: Field>(layout: &LogUpLayout, aux: &Mat<EF>) -> EF {
     row[layout.accumulator()] + row[..layout.accumulator()].iter().copied().sum::<EF>()
 }
 
+/// What the LogUp constraints need beyond a point's values, computed once
+/// per proof: `α`, `β`'s powers and, per fraction column, the split of its
+/// interactions into *constant* ones, whose tuple reads only constants and
+/// public values (degree 0: the fingerprint is the same at every point),
+/// and the others. A constant fingerprint is computed once, with the
+/// product of the column's other constant fingerprints; the constraint's
+/// value is the same field element as the formula's (module
+/// documentation), in linear time in the column's size.
+#[derive(Clone, Debug)]
+pub struct LogUpPrep<EF> {
+    alpha: EF,
+    powers: Vec<EF>,
+    columns: Vec<ColumnPrep<EF>>,
+}
+
+/// One fraction column of a [`LogUpPrep`].
+#[derive(Clone, Debug)]
+struct ColumnPrep<EF> {
+    /// Each constant interaction with its fingerprint and the product of
+    /// the column's other constant fingerprints.
+    constant: Vec<(usize, EF, EF)>,
+    /// The product of the column's constant fingerprints (1 if none).
+    constant_product: EF,
+    /// The other interactions, in AIR order.
+    varying: Vec<usize>,
+}
+
+/// The product of every element of `values` but the one at each index
+/// (prefix and suffix products).
+fn others_products<E: PrimeCharacteristicRing + Copy>(values: &[E]) -> Vec<E> {
+    let mut suffix = vec![E::ONE; values.len() + 1];
+    for a in (0..values.len()).rev() {
+        suffix[a] = suffix[a + 1] * values[a];
+    }
+    let mut prefix = E::ONE;
+    values
+        .iter()
+        .enumerate()
+        .map(|(a, &v)| {
+            let others = prefix * suffix[a + 1];
+            prefix *= v;
+            others
+        })
+        .collect()
+}
+
+impl<EF: Field> LogUpPrep<EF> {
+    /// The preparation for the challenges `(α, β)`, with the constant
+    /// fingerprints of the public values `publics`.
+    pub fn new<F>(
+        program: &Program<F>,
+        layout: &LogUpLayout,
+        publics: &[F],
+        (alpha, beta): (EF, EF),
+    ) -> Self
+    where
+        F: Field,
+        EF: ExtensionField<F>,
+    {
+        let powers = beta_powers(program, beta);
+        if layout.num_columns() == 0 {
+            return Self {
+                alpha,
+                powers,
+                columns: Vec::new(),
+            };
+        }
+        // The nodes of degree 0 read only constants and public values: any
+        // point gives them; the inputs are set to zero.
+        let zeros = vec![F::ZERO; program.main_width().max(program.prep().width)];
+        let periodic = vec![F::ZERO; program.periodic().len()];
+        let view = RowView {
+            main: &zeros[..program.main_width()],
+            next: &zeros[..program.main_width()],
+            prep: &zeros[..program.prep().width],
+            prep_next: &zeros[..program.prep().width],
+            periodic: &periodic,
+            publics,
+            first: F::ZERO,
+            last: F::ZERO,
+            transition: F::ZERO,
+        };
+        let mut values = Vec::new();
+        program.eval_nodes(&view, &mut values);
+        let is_constant = |i: usize| {
+            program.interactions()[i]
+                .fields
+                .iter()
+                .all(|&f| program.node_degree(f) == 0)
+        };
+        let columns = layout
+            .fractions()
+            .iter()
+            .map(|group| {
+                let (constant, varying): (Vec<usize>, Vec<usize>) =
+                    group.iter().partition(|&&i| is_constant(i));
+                let d: Vec<EF> = constant
+                    .iter()
+                    .map(|&i| fingerprint::<F, F, EF, EF>(program, i, &values, alpha, &powers))
+                    .collect();
+                let others = others_products(&d);
+                ColumnPrep {
+                    constant_product: d.iter().copied().product(),
+                    constant: constant
+                        .into_iter()
+                        .zip(d)
+                        .zip(others)
+                        .map(|((i, d), o)| (i, d, o))
+                        .collect(),
+                    varying,
+                }
+            })
+            .collect();
+        Self {
+            alpha,
+            powers,
+            columns,
+        }
+    }
+}
+
 /// Appends the LogUp constraints' values at a point to `out` (module
 /// documentation, in this order): from the program's node values `values`
 /// at the point, the auxiliary row `aux` (the fraction columns then the
 /// accumulator), the accumulator on the next row `acc_next`, and `L_0` at
 /// the point. `V` is the base values' type (base field, packed, or the
 /// extension at an out-of-domain point), `E` the extension values'.
+/// [`constraints_prepared`] with the preparation of `publics` and the
+/// challenges.
 #[allow(clippy::too_many_arguments)]
 pub fn constraints<F, EF, V, E>(
     program: &Program<F>,
@@ -320,7 +446,31 @@ pub fn constraints<F, EF, V, E>(
     aux: &[E],
     acc_next: E,
     first: V,
-    (alpha, beta): (EF, EF),
+    publics: &[F],
+    challenges: (EF, EF),
+    out: &mut Vec<E>,
+) where
+    F: Field,
+    EF: ExtensionField<F>,
+    V: Algebra<F> + Copy,
+    E: Algebra<V> + Algebra<EF> + Copy,
+{
+    let prep = LogUpPrep::new(program, layout, publics, challenges);
+    constraints_prepared(program, layout, &prep, values, aux, acc_next, first, out);
+}
+
+/// [`constraints`] with the per-proof preparation `prep`
+/// ([`LogUpPrep::new`] of the same program, public values and challenges):
+/// the quotient's evaluation prepares once for every point.
+#[allow(clippy::too_many_arguments)]
+pub fn constraints_prepared<F, EF, V, E>(
+    program: &Program<F>,
+    layout: &LogUpLayout,
+    prep: &LogUpPrep<EF>,
+    values: &[V],
+    aux: &[E],
+    acc_next: E,
+    first: V,
     out: &mut Vec<E>,
 ) where
     F: Field,
@@ -331,24 +481,34 @@ pub fn constraints<F, EF, V, E>(
     if layout.num_columns() == 0 {
         return;
     }
-    let powers = beta_powers(program, beta);
+    let count = |i: usize| values[program.interactions()[i].count];
     let mut sum = E::ZERO;
-    for (j, group) in layout.fractions().iter().enumerate() {
-        let d: Vec<E> = group
+    for (j, column) in prep.columns.iter().enumerate() {
+        // `g_j · Π d − Σ_a m_a · Π_{b ≠ a} d_b`, the constant and the
+        // varying fingerprints apart: with `C`, `P_C` the constant ones and
+        // their product, `V`, `P_V` the varying ones and theirs,
+        // `Π d = P_C·P_V` and the sum is
+        // `P_V · Σ_{a ∈ C} m_a·Π_{b ∈ C, b ≠ a} d_b + P_C · Σ_{a ∈ V} m_a·Π_{b ∈ V, b ≠ a} d_b`.
+        let d: Vec<E> = column
+            .varying
             .iter()
-            .map(|&i| fingerprint(program, i, values, alpha, &powers))
+            .map(|&i| fingerprint(program, i, values, prep.alpha, &prep.powers))
             .collect();
-        let product: E = d.iter().copied().product();
-        let numerator = group.iter().enumerate().fold(E::ZERO, |acc, (a, &i)| {
-            let others: E = d
-                .iter()
-                .enumerate()
-                .filter(|&(b, _)| b != a)
-                .map(|(_, &x)| x)
-                .product();
-            acc + others * values[program.interactions()[i].count]
-        });
-        out.push(aux[j] * product - numerator);
+        let varying_product: E = d.iter().copied().product();
+        let varying_sum = column
+            .varying
+            .iter()
+            .zip(others_products(&d))
+            .fold(E::ZERO, |acc, (&i, others)| acc + others * count(i));
+        let constant_sum = column
+            .constant
+            .iter()
+            .fold(E::ZERO, |acc, &(i, _, others)| {
+                acc + E::from(others) * count(i)
+            });
+        let constant_product = E::from(column.constant_product);
+        let numerator = constant_sum * varying_product + varying_sum * constant_product;
+        out.push(aux[j] * (constant_product * varying_product) - numerator);
         sum += aux[j];
     }
     let acc = aux[layout.accumulator()];

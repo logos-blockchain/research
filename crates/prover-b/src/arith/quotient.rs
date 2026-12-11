@@ -182,7 +182,15 @@ pub fn combine_at<F: Field, EF: ExtensionField<F>>(
     program.eval_nodes(row, &mut values);
     let mut logup = Vec::new();
     logup::constraints(
-        program, layout, &values, aux, acc_next, row.first, challenges, &mut logup,
+        program,
+        layout,
+        &values,
+        aux,
+        acc_next,
+        row.first,
+        row.publics,
+        challenges,
+        &mut logup,
     );
     let air = program.constraints().iter().map(|&c| values[c]);
     air.chain(logup)
@@ -279,6 +287,7 @@ where
     assert_eq!(ldes.periodic.len(), program.periodic().len());
     assert!(ldes.periodic.iter().all(|c| c.len() == q));
     let coefficients = alphas.coefficients(num_constraints(program, layout));
+    let logup_prep = logup::LogUpPrep::new(program, layout, publics, challenges);
     let [first, last, transition] = selectors(&domain, n);
     let next: Vec<usize> = (0..q).map(|r| next_row(r, log_q, log_blowup)).collect();
 
@@ -345,8 +354,15 @@ where
             let acc_next = EF::ExtensionPacking::from_ext_fn(|l| {
                 ldes.aux.values[next[r0 + l] * aux_width + acc]
             });
-            logup::constraints(
-                program, layout, values, &aux, acc_next, row.first, challenges, logup,
+            logup::constraints_prepared(
+                program,
+                layout,
+                &logup_prep,
+                values,
+                &aux,
+                acc_next,
+                row.first,
+                logup,
             );
         }
         let air = program.constraints().iter().map(|&c| values[c]);
