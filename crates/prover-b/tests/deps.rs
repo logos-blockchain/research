@@ -20,14 +20,24 @@
 //!   other entry points into A's protocol ([`pq_circuit_forbidden`]). From
 //!   `pq_air` never the Plonky3 configurations (`config`, `costs`).
 //! - **Manifest.** Every `p3-*` dependency (normal, dev, build, target and
-//!   renamed through `package = …`) is a permitted crate.
+//!   renamed through `package = …`) is a permitted crate, and no `p3-*` or
+//!   `pq-*` crate is renamed (`pqc = { package = "pq-circuit" }` would hide
+//!   `pqc::Prepared`), neither in this manifest nor in the root
+//!   `[workspace.dependencies]` that `name.workspace = true` inherits.
 //!
 //! The scanner tokenizes the source (comments, strings and character
 //! literals are skipped), expands `use` trees (groups `a::{b, c::{d}}`,
 //! `self`, globs, renames with `as`) and checks every path, fully qualified
-//! (`::pq_circuit::Prepared`, `crate::x::pq_circuit::Prepared`) or not. Module
-//! renames (`use pq_circuit::statements as st;`) are expanded crate-wide, so
-//! `st::…` in another file is checked as `pq_circuit::statements::…`.
+//! (`::pq_circuit::Prepared`, `crate::x::pq_circuit::Prepared`) or not. Every
+//! name a `use` or a `type` alias brings from a guarded path (`use
+//! pq_circuit::statements as st;`, `use pq_circuit::statements;`, `type D =
+//! p3_dft::…;`) is expanded crate-wide and at any position of a path, so a
+//! re-export through modules (`crate::a::st::…`, `a::inner::statements::…`)
+//! is checked as `pq_circuit::statements::…`; the names are collected until
+//! nothing changes, so an alias chain resolves whatever the file order.
+//! `p3_dft` never leaves `ntt.rs`: a `pub` re-export of it (`pub use`,
+//! `pub(crate) use`, `pub type`) is refused, in `ntt.rs` too, and a use of
+//! such a re-export elsewhere is caught as well.
 //! Renaming a guarded crate itself (`use pq_circuit as c;`, `extern crate
 //! p3_lookup as l;`) and glob imports from a guarded crate (`use
 //! pq_circuit::*;`) are refused, since they would hide the names checked.
@@ -45,7 +55,12 @@
 //! - an identifier that merely starts with `p3_` (a local variable) is read
 //!   as a crate name: a false positive, never a miss;
 //! - type inference: a value of a forbidden type reached through an allowed
-//!   function is not named, so not seen. No allowed item returns one today.
+//!   function is not named, so not seen. No allowed item returns one today
+//!   (`ntt.rs` returns `Mat` only, never a `p3_dft` value);
+//! - names are crate-wide, not scoped: a module of B that shares a name with
+//!   an imported guarded module (B's own `statements` and an imported
+//!   `pq_circuit::statements`) is read as the guarded one. A false positive,
+//!   never a miss; import the guarded module under another name.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -297,10 +312,31 @@ struct UseItem {
     path: Vec<String>,
     alias: Option<String>,
     glob: bool,
+    /// Declared `pub` (any visibility: `pub`, `pub(crate)`, `pub(super)`).
+    public: bool,
+}
+
+/// Whether the item whose keyword is `toks[i]` is declared `pub`, with or
+/// without a restriction (`pub(crate)`, `pub(in …)`).
+fn is_public(toks: &[Tok], i: usize) -> bool {
+    let mut j = i;
+    if j > 0 && is_punct(toks.get(j - 1), ")") {
+        while j > 0 && !is_punct(toks.get(j - 1), "(") {
+            j -= 1;
+        }
+        j = j.saturating_sub(1);
+    }
+    j > 0 && is_keyword(toks.get(j - 1), "pub")
 }
 
 /// Parses a `use` tree at `toks[*i]` under `prefix`.
-fn parse_use_tree(toks: &[Tok], i: &mut usize, prefix: Vec<String>, out: &mut Vec<UseItem>) {
+fn parse_use_tree(
+    toks: &[Tok],
+    i: &mut usize,
+    prefix: Vec<String>,
+    public: bool,
+    out: &mut Vec<UseItem>,
+) {
     let mut path = prefix;
     if is_punct(toks.get(*i), "::") {
         *i += 1;
@@ -310,7 +346,7 @@ fn parse_use_tree(toks: &[Tok], i: &mut usize, prefix: Vec<String>, out: &mut Ve
             Some(Tok::Punct(p)) if p == "{" => {
                 *i += 1;
                 while *i < toks.len() && !is_punct(toks.get(*i), "}") {
-                    parse_use_tree(toks, i, path.clone(), out);
+                    parse_use_tree(toks, i, path.clone(), public, out);
                     if is_punct(toks.get(*i), ",") {
                         *i += 1;
                     }
@@ -324,6 +360,7 @@ fn parse_use_tree(toks: &[Tok], i: &mut usize, prefix: Vec<String>, out: &mut Ve
                     path,
                     alias: None,
                     glob: true,
+                    public,
                 });
                 return;
             }
@@ -346,6 +383,7 @@ fn parse_use_tree(toks: &[Tok], i: &mut usize, prefix: Vec<String>, out: &mut Ve
                     path,
                     alias,
                     glob: false,
+                    public,
                 });
                 return;
             }
@@ -381,9 +419,41 @@ fn parse(name: &str, src: &str) -> Parsed {
     let mut i = 0;
     while i < toks.len() {
         if is_keyword(toks.get(i), "use") {
+            let public = is_public(&toks, i);
             i += 1;
-            parse_use_tree(&toks, &mut i, Vec::new(), &mut parsed.uses);
+            parse_use_tree(&toks, &mut i, Vec::new(), public, &mut parsed.uses);
             continue;
+        }
+        // `type Name<…> = path…;` names `path` like `use path as Name;`.
+        if is_keyword(toks.get(i), "type")
+            && let Some(name) = ident(toks.get(i + 1))
+        {
+            let mut j = i + 2;
+            while j < toks.len() && !is_punct(toks.get(j), "=") && !is_punct(toks.get(j), ";") {
+                j += 1;
+            }
+            if is_punct(toks.get(j), "=") {
+                j += 1;
+                if is_punct(toks.get(j), "::") {
+                    j += 1;
+                }
+                let mut path = Vec::new();
+                while let Some(seg) = ident(toks.get(j)) {
+                    path.push(seg.to_owned());
+                    if !is_punct(toks.get(j + 1), "::") {
+                        break;
+                    }
+                    j += 2;
+                }
+                if !path.is_empty() {
+                    parsed.uses.push(UseItem {
+                        path,
+                        alias: Some(name.to_owned()),
+                        glob: false,
+                        public: is_public(&toks, i),
+                    });
+                }
+            }
         }
         if is_keyword(toks.get(i), "extern") && is_keyword(toks.get(i + 1), "crate") {
             if let Some(krate) = ident(toks.get(i + 2)) {
@@ -445,15 +515,24 @@ fn strip_relative(path: &[String]) -> &[String] {
     &path[skip..]
 }
 
-/// Replaces a leading alias by its target (repeatedly: an alias of an alias).
+/// Replaces an alias by its target (repeatedly: an alias of an alias).
+///
+/// The alias may sit at any position before the first guarded crate, so a
+/// re-export through modules is followed: with `mod a { pub use
+/// pq_circuit::statements; }`, `crate::a::statements::x` becomes
+/// `pq_circuit::statements::x` (the segments before the alias are module
+/// names, dropped). After a guarded crate, segments are that crate's own.
 fn expand(path: &[String], aliases: &BTreeMap<String, Vec<String>>) -> Vec<String> {
     let mut path = strip_relative(path).to_vec();
-    for _ in 0..8 {
-        let Some(target) = path.first().and_then(|first| aliases.get(first)) else {
+    for _ in 0..16 {
+        let hit = path
+            .iter()
+            .position(|s| is_guarded_root(s) || aliases.contains_key(s));
+        let Some(k) = hit.filter(|&k| !is_guarded_root(&path[k])) else {
             break;
         };
-        let mut expanded = target.clone();
-        expanded.extend_from_slice(&path[1..]);
+        let mut expanded = aliases[&path[k]].clone();
+        expanded.extend_from_slice(&path[k + 1..]);
         path = expanded;
     }
     path
@@ -569,11 +648,32 @@ fn check_sources(files: &[(String, String)]) -> Vec<String> {
     let parsed: Vec<Parsed> = files.iter().map(|(n, s)| parse(n, s)).collect();
     let mut out = Vec::new();
 
-    // Crate-wide names of guarded paths, in file order: every `use` of a
+    // Crate-wide names of guarded paths: every `use` (or `type` alias) of a
     // guarded path brings a name (its alias, or its last segment) whose
     // paths are checked as the full path (`use pq_circuit::statements;`
-    // then `statements::…`).
+    // then `statements::…`). Collected until nothing changes, so a chain of
+    // aliases across files resolves whatever the file order.
     let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for _ in 0..32 {
+        let before = aliases.clone();
+        for p in &parsed {
+            for u in p.uses.iter().filter(|u| !u.glob) {
+                let target = expand(&u.path, &aliases);
+                if !target.iter().any(|s| is_guarded_root(s)) {
+                    continue;
+                }
+                let Some(name) = u.alias.as_ref().or(target.last()) else {
+                    continue;
+                };
+                if name != "_" && !(target.len() == 1 && name == &target[0]) {
+                    aliases.insert(name.clone(), target);
+                }
+            }
+        }
+        if aliases == before {
+            break;
+        }
+    }
     for p in &parsed {
         for (krate, alias) in &p.extern_aliases {
             if is_guarded_root(krate) && krate != alias {
@@ -583,25 +683,27 @@ fn check_sources(files: &[(String, String)]) -> Vec<String> {
                 ));
             }
         }
-        for u in &p.uses {
-            if u.glob {
-                continue;
-            }
+        for u in p.uses.iter().filter(|u| !u.glob) {
             let target = expand(&u.path, &aliases);
-            if !target.iter().any(|s| is_guarded_root(s)) {
-                continue;
-            }
-            let Some(name) = u.alias.as_ref().or(target.last()) else {
-                continue;
-            };
-            if target.len() == 1 && name != &target[0] {
+            if let (Some(alias), [root]) = (&u.alias, target.as_slice())
+                && is_guarded_root(root)
+                && alias != root
+            {
                 out.push(format!(
-                    "{}: `use {} as {name}`: renaming a guarded crate",
-                    p.name, target[0]
+                    "{}: `use {root} as {alias}`: renaming a guarded crate",
+                    p.name
                 ));
             }
-            if name != "_" && !(target.len() == 1 && name == &target[0]) {
-                aliases.insert(name.clone(), target);
+        }
+        // `p3_dft` stays inside ntt.rs: no file re-exports it (`pub use`,
+        // `pub type`, any visibility), ntt.rs included.
+        for u in p.uses.iter().filter(|u| u.public) {
+            if expand(&u.path, &aliases).iter().any(|s| s == "p3_dft") {
+                out.push(format!(
+                    "{}: `pub` re-export of `{}`: p3_dft must not leave ntt.rs",
+                    p.name,
+                    u.path.join("::")
+                ));
             }
         }
     }
@@ -657,11 +759,42 @@ fn check_manifest(manifest: &str) -> Vec<String> {
             .trim()
             .trim_matches('"');
         check(key, &mut out);
-        // `foo = { package = "p3-…" }`
-        if let Some(rest) = line.split("package").nth(1)
-            && let Some(name) = rest.split('"').nth(1)
-        {
+        if let Some(name) = renamed_package(line) {
             check(name, &mut out);
+        }
+    }
+    out.extend(check_renames("Cargo.toml", manifest));
+    out
+}
+
+/// The crate named by a `package = "…"` key on `line`, if any.
+fn renamed_package(line: &str) -> Option<&str> {
+    let rest = line.split("package").nth(1)?;
+    let rest = rest.trim_start().strip_prefix('=')?;
+    rest.split('"').nth(1)
+}
+
+/// The violations in a manifest's dependency tables (`[dependencies]`,
+/// `[workspace.dependencies]`, …): a guarded crate (`p3-*`, `pq-*`) renamed
+/// with `package = …` would hide its paths from the source scan
+/// (`pqc = { package = "pq-circuit" }`, then `pqc::Prepared`).
+fn check_renames(label: &str, manifest: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_deps = false;
+    for line in manifest.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.starts_with('[') {
+            let header = line.trim_matches(|c| c == '[' || c == ']').trim();
+            in_deps = header.ends_with("dependencies") || header.contains("dependencies.");
+            continue;
+        }
+        if in_deps
+            && let Some(name) = renamed_package(line)
+            && (name.starts_with("p3-") || name.starts_with("pq-"))
+        {
+            out.push(format!(
+                "{label}: `{line}`: renaming the guarded crate `{name}`"
+            ));
         }
     }
     out
@@ -716,6 +849,12 @@ fn src_imports_only_permitted_plonky3() {
     let mut violations = check_sources(&files);
     let manifest = fs::read_to_string(crate_dir().join("Cargo.toml")).expect("read Cargo.toml");
     violations.extend(check_manifest(&manifest));
+    // The workspace's dependency table: a rename there reaches B through
+    // `name.workspace = true`.
+    let root =
+        fs::read_to_string(crate_dir().join("../../Cargo.toml")).expect("read root Cargo.toml");
+    assert!(root.contains("[workspace.dependencies]"), "root manifest");
+    violations.extend(check_renames("../../Cargo.toml", &root));
     if crate_dir().join("build.rs").exists() {
         violations.push("build.rs: a build script could generate code".into());
     }
@@ -827,6 +966,99 @@ fn scanner_catches_back_doors() {
         ("b.rs".to_owned(), "use crate::sy::LogUpGadget;".to_owned()),
     ]);
     assert!(!two.is_empty(), "alias to p3_lookup not expanded");
+    // Re-exports through submodules, with realistic `crate::a::…` paths.
+    caught(
+        "mod a { pub use pq_circuit::statements; }\n\
+         fn f() { a::statements::transfer::prove_transfer(); }",
+    );
+    let files = |pairs: &[(&str, &str)]| {
+        check_sources(
+            &pairs
+                .iter()
+                .map(|(n, s)| ((*n).to_owned(), (*s).to_owned()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let missed = |v: Vec<String>, what: &str| assert!(!v.is_empty(), "not caught: {what}");
+    missed(
+        files(&[
+            ("a.rs", "pub use pq_circuit::statements::transfer;"),
+            ("b.rs", "fn f() { crate::a::transfer::prove_transfer(); }"),
+        ]),
+        "crate::a::transfer::prove_transfer",
+    );
+    missed(
+        files(&[
+            ("a.rs", "pub(crate) use pq_circuit::statements as st;"),
+            (
+                "b.rs",
+                "fn f() { crate::a::st::transfer::prove_transfer(); }",
+            ),
+        ]),
+        "crate::a::st::…",
+    );
+    missed(
+        files(&[
+            ("lib.rs", "pub mod a; pub mod b;"),
+            ("a.rs", "pub mod inner { pub use pq_circuit::statements; }"),
+            (
+                "b.rs",
+                "use crate::a::inner::statements::transfer::prove_transfer as p;",
+            ),
+        ]),
+        "nested module re-export",
+    );
+    // Alias chains resolve whatever the file order (st is defined after).
+    missed(
+        files(&[
+            (
+                "a.rs",
+                "use crate::b::st::transfer as tr; fn f() { tr::prove_transfer(); }",
+            ),
+            ("b.rs", "pub(crate) use pq_circuit::statements as st;"),
+        ]),
+        "alias chain against file order",
+    );
+    // p3_dft does not leave ntt.rs: its re-export is refused there, and a
+    // use of it elsewhere is caught.
+    missed(
+        files(&[(DFT_FILE, "pub(crate) use p3_dft::Radix2DitParallel;")]),
+        "pub(crate) re-export of p3_dft in ntt.rs",
+    );
+    missed(
+        files(&[(DFT_FILE, "pub use p3_dft::{Radix2DitParallel as Dft};")]),
+        "pub re-export of p3_dft in ntt.rs",
+    );
+    missed(
+        files(&[(DFT_FILE, "pub type Dft<F> = p3_dft::Radix2DitParallel<F>;")]),
+        "pub type alias of p3_dft in ntt.rs",
+    );
+    missed(
+        files(&[
+            (DFT_FILE, "pub(crate) use p3_dft::Radix2DitParallel;"),
+            (
+                "pcs.rs",
+                "use crate::ntt::Radix2DitParallel; fn f() { Radix2DitParallel::default(); }",
+            ),
+        ])
+        .into_iter()
+        .filter(|v| v.starts_with("pcs.rs"))
+        .collect(),
+        "p3_dft re-export used in pcs.rs",
+    );
+    missed(
+        files(&[
+            (DFT_FILE, "type Dft<F> = p3_dft::Radix2DitParallel<F>;"),
+            ("pcs.rs", "fn f() { crate::ntt::Dft::default(); }"),
+        ]),
+        "p3_dft type alias used in pcs.rs",
+    );
+    // Private imports of p3_dft in ntt.rs stay legitimate.
+    clean(
+        DFT_FILE,
+        "use p3_dft::{Radix2DitParallel, TwoAdicSubgroupDft};\n\
+         fn f() { Radix2DitParallel::default().dft_batch(m); }",
+    );
     // A plain module import is followed too.
     caught("use pq_circuit::statements; fn f() { statements::transfer::prove_transfer(); }");
     caught("use pq_air::config; type C = config::GlSuiteConfig<S>;");
@@ -860,4 +1092,37 @@ fn scanner_catches_back_doors() {
         !check_manifest("[target.'cfg(unix)'.dependencies]\np3-challenger = \"1\"\n").is_empty()
     );
     assert!(check_manifest("[features]\nparallel = [\"p3-fri/parallel\"]\n").is_empty());
+    // Renaming a guarded crate in a manifest hides it from the source scan.
+    assert!(
+        !check_manifest(
+            "[dependencies]\npqc = { path = \"../circuit\", package = \"pq-circuit\" }\n"
+        )
+        .is_empty()
+    );
+    assert!(
+        !check_manifest("[dependencies.pqc]\npath = \"../circuit\"\npackage = \"pq-circuit\"\n")
+            .is_empty()
+    );
+    assert!(
+        !check_renames(
+            "root",
+            "[workspace.dependencies]\npqc = { path = \"crates/circuit\", package = \"pq-circuit\" }\n"
+        )
+        .is_empty()
+    );
+    assert!(
+        !check_renames(
+            "root",
+            "[workspace.dependencies]\nfield = { git = \"x\", package = \"p3-field\" }\n"
+        )
+        .is_empty()
+    );
+    assert!(
+        check_renames(
+            "root",
+            "[workspace.dependencies]\npq-circuit = { path = \"crates/circuit\" }\n\
+             p3-fri = { git = \"x\", rev = \"y\" }\n"
+        )
+        .is_empty()
+    );
 }
