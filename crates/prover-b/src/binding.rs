@@ -8,8 +8,8 @@
 //! 1. the statement ID ([`StatementId::name`]);
 //! 2. the suite name (`S::NAME`);
 //!
-//! then the candidate's protocol string (`PROVER_B_PROTOCOLS` of
-//! `pq-primitives`), B's addition, then
+//! then the candidate's protocol string ([`Candidate::protocol`], one of
+//! `PROVER_B_PROTOCOLS` of `pq-primitives`), B's addition, then
 //!
 //! 3. B's configuration list ([`BConfig::to_elems`], `13 + n_iopp`
 //!    elements);
@@ -45,14 +45,45 @@ impl Batching {
     }
 }
 
+/// Prover B's candidate (§12.2): it gives both the protocol string the
+/// binding absorbs and the `protocol` element of the configuration list, so
+/// the two cannot disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Candidate {
+    /// FRI (§12.7), element `1`.
+    Fri,
+    /// STIR, element `2` (reserved).
+    Stir,
+    /// WHIR, element `3` (reserved).
+    Whir,
+}
+
+impl Candidate {
+    /// Every candidate, in protocol-element order.
+    pub const ALL: [Self; 3] = [Self::Fri, Self::Stir, Self::Whir];
+
+    /// The protocol element: `1` FRI, `2` STIR, `3` WHIR.
+    pub const fn value(self) -> usize {
+        match self {
+            Self::Fri => 1,
+            Self::Stir => 2,
+            Self::Whir => 3,
+        }
+    }
+
+    /// The protocol string, `PROVER_B_PROTOCOLS[value − 1]`.
+    pub const fn protocol(self) -> &'static str {
+        PROVER_B_PROTOCOLS[self.value() - 1]
+    }
+}
+
 /// B's configuration list (spec §12.2, item 3): the parameters shared by
 /// every candidate, then the candidate's own (`iopp_params`, FRI's
 /// `[log_arity, log_final_len, input_coset_leaves]`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BConfig {
-    /// The candidate: [`BConfig::PROTOCOL_FRI`], `PROTOCOL_STIR` or
-    /// `PROTOCOL_WHIR` (the last two reserved).
-    pub protocol: usize,
+    /// The candidate (its element is the list's first).
+    pub candidate: Candidate,
     /// The extension degree.
     pub k: usize,
     /// `log2` of the blowup.
@@ -81,29 +112,15 @@ pub struct BConfig {
 }
 
 impl BConfig {
-    /// The protocol element of the FRI candidate (§12.7).
-    pub const PROTOCOL_FRI: usize = 1;
-    /// The protocol element of the STIR candidate (reserved).
-    pub const PROTOCOL_STIR: usize = 2;
-    /// The protocol element of the WHIR candidate (reserved).
-    pub const PROTOCOL_WHIR: usize = 3;
     /// The list's length without `iopp_params`: `protocol` to `n_iopp`.
     pub const FIXED_LEN: usize = 13;
-
-    /// The candidate's protocol string (`PROVER_B_PROTOCOLS[protocol − 1]`),
-    /// if `protocol` names one.
-    pub fn protocol_string(&self) -> Option<&'static str> {
-        self.protocol
-            .checked_sub(1)
-            .and_then(|i| PROVER_B_PROTOCOLS.get(i).copied())
-    }
 
     /// The list as integers, in the order of §12.2: `protocol, k,
     /// log_blowup, num_queries, pow_lookup, pow_ood, pow_batch, pow_commit,
     /// pow_query, batching, salt_elems, cap_height, n_iopp, iopp_params…`.
     pub fn values(&self) -> Vec<usize> {
         let mut v = vec![
-            self.protocol,
+            self.candidate.value(),
             self.k,
             self.log_blowup,
             self.num_queries,
@@ -132,20 +149,19 @@ impl BConfig {
     }
 }
 
-/// B's binding (module documentation) of statement `id` in suite `S`, for
-/// the candidate `protocol` under `config`, a circuit of digest
-/// `circuit_digest` and the byte inputs `byte_inputs`. Byte inputs of
-/// another count or length than the statement's are an `Err`, checked
+/// B's binding (module documentation) of statement `id` in suite `S`, under
+/// `config` (whose candidate gives the protocol string), for a circuit of
+/// digest `circuit_digest` and the byte inputs `byte_inputs`. Byte inputs
+/// of another count or length than the statement's are an `Err`, checked
 /// before anything is built.
 ///
 /// # Panics
 ///
-/// If `protocol` is not the string of `config.protocol`, if
-/// `circuit_digest` is not `S::DIGEST_LEN` elements, or if a configuration
-/// value is not below `p` (none comes from a verifier's input).
+/// If `circuit_digest` is not `S::DIGEST_LEN` elements, or if a
+/// configuration value is not below `p` (none comes from a verifier's
+/// input).
 pub fn binding<S: Suite>(
     id: StatementId,
-    protocol: &'static str,
     config: &BConfig,
     circuit_digest: &[S::F],
     byte_inputs: &[&[u8]],
@@ -160,12 +176,6 @@ pub fn binding<S: Suite>(
         });
     }
     assert_eq!(
-        config.protocol_string(),
-        Some(protocol),
-        "the protocol string names the configuration's protocol {}",
-        config.protocol
-    );
-    assert_eq!(
         circuit_digest.len(),
         S::DIGEST_LEN,
         "a circuit digest of D elements"
@@ -173,7 +183,7 @@ pub fn binding<S: Suite>(
     let mut elems = Vec::new();
     push_bytes(&mut elems, id.name().as_bytes());
     push_bytes(&mut elems, S::NAME.as_bytes());
-    push_bytes(&mut elems, protocol.as_bytes());
+    push_bytes(&mut elems, config.candidate.protocol().as_bytes());
     push_list(&mut elems, &config.to_elems());
     push_list(&mut elems, circuit_digest);
     for bytes in byte_inputs {

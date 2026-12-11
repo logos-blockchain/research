@@ -37,8 +37,6 @@ pub enum ConfigError {
     /// LogUp's multiplicities may wrap around `p`: `|H| · Σ count_weight ≥
     /// p` (spec §12.6).
     LogUpWeight { height: usize, weight: u64 },
-    /// The protocol string names no candidate of `PROVER_B_PROTOCOLS`.
-    Protocol,
     /// The IOPP refuses the configuration.
     Iopp(&'static str),
 }
@@ -78,7 +76,6 @@ impl fmt::Display for ConfigError {
                 f,
                 "LogUp multiplicities: {height} rows of weight {weight} reach p"
             ),
-            Self::Protocol => write!(f, "unknown protocol string"),
             Self::Iopp(why) => write!(f, "IOPP: {why}"),
         }
     }

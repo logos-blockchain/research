@@ -5,7 +5,7 @@
 //!
 //! - [`BParams`], [`PowSites`]: the parameters every candidate shares.
 //! - [`configure`]: every configuration-time check (fail closed: the
-//!   extension, the proof-of-work cap, the domains, the leakage budget, the
+//!   extension, the blowup, the proof-of-work cap, the domains, the leakage budget, the
 //!   salt rule D4, LogUp's multiplicities, the IOPP's own), and the derived
 //!   sizes ([`Dims`]).
 //! - [`Prepared`]: a statement circuit under one configuration, its
@@ -24,10 +24,11 @@ use p3_field::{
     batch_multiplicative_inverse,
 };
 use p3_koala_bear::KoalaBear;
+#[cfg(feature = "test-config")]
 use p3_matrix::Matrix;
 use pq_air::AirSuite;
 use pq_circuit::{Circuit, Trace, WitnessError};
-use pq_primitives::{Digest, PROVER_B_PROTOCOLS, Suite};
+use pq_primitives::{Digest, Suite};
 use pq_prover::{BulkRng, ByteInputsError, ProofRng, StatementId, circuit_digest, os_entropy};
 
 use crate::arith::program::RowView;
@@ -183,7 +184,10 @@ where
     I: Iopp<S, EF>,
 {
     field::permitted::<S::F, EF>()?;
-    protocol_index(I::protocol())?;
+    if params.log_blowup == 0 {
+        // |K| > T (spec §12.6).
+        return Err(ConfigError::Parameter { what: "log_blowup" });
+    }
     if params.num_queries == 0 {
         return Err(ConfigError::Parameter {
             what: "num_queries",
@@ -285,16 +289,6 @@ where
         private_leaves,
         cap_height: params.cap_height.min(log_leaves),
     })
-}
-
-/// The protocol element of a protocol string: its position in
-/// `PROVER_B_PROTOCOLS`, plus one.
-fn protocol_index(protocol: &str) -> Result<usize, ConfigError> {
-    PROVER_B_PROTOCOLS
-        .iter()
-        .position(|p| *p == protocol)
-        .map(|i| i + 1)
-        .ok_or(ConfigError::Protocol)
 }
 
 // ---------------------------------------------------------------------------
@@ -690,7 +684,7 @@ where
             .map(|x| x.as_canonical_u64() as usize)
             .collect();
         let config = BConfig {
-            protocol: protocol_index(I::protocol())?,
+            candidate: I::candidate(),
             k: EF::DIMENSION,
             log_blowup: params.log_blowup,
             num_queries: params.num_queries,
@@ -818,13 +812,7 @@ where
 
     /// The binding of the statement with `byte_inputs`.
     fn binding(&self, byte_inputs: &[&[u8]]) -> Result<Vec<S::F>, ByteInputsError> {
-        binding::<S>(
-            self.id,
-            I::protocol(),
-            &self.config,
-            &self.digest.0,
-            byte_inputs,
-        )
+        binding::<S>(self.id, &self.config, &self.digest.0, byte_inputs)
     }
 
     /// A proof of `witness` for `publics` and `byte_inputs`, with

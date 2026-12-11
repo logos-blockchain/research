@@ -12,12 +12,11 @@
 
 use p3_field::{ExtensionField, PrimeCharacteristicRing, PrimeField64};
 use pq_primitives::{
-    Digest, GlP2, GlRpo, KbP2, KbRpo, PROVER_B_FRI, PROVER_B_PROTOCOLS, ProofTranscript, Suite,
-    bytes_to_elems,
+    Digest, GlP2, GlRpo, KbP2, KbRpo, PROVER_B_PROTOCOLS, ProofTranscript, Suite, bytes_to_elems,
 };
 use pq_prover::{Binding, ByteInputsError, ConfigParams, StatementId, ZkParams};
 use pq_prover_b::field::{Gl3, Gl5, Kb5, Kb8};
-use pq_prover_b::{BConfig, Batching, Transcript, binding};
+use pq_prover_b::{BConfig, Batching, Candidate, Transcript, binding};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
@@ -195,7 +194,7 @@ fn kb_rpo_index_bits_capped() {
 /// A FRI configuration with pairwise distinct values where it matters.
 fn fri_config(k: usize, salt_elems: usize) -> BConfig {
     BConfig {
-        protocol: BConfig::PROTOCOL_FRI,
+        candidate: Candidate::Fri,
         k,
         log_blowup: 2,
         num_queries: 40,
@@ -225,8 +224,7 @@ fn binding_layout() {
     let msg: [u8; 32] = core::array::from_fn(|i| i as u8 * 7 + 1);
     let cfg = fri_config(3, 3);
     let d = digest::<GlP2>(100);
-    let got = binding::<GlP2>(StatementId::ZK_TRANSFER, PROVER_B_FRI, &cfg, &d, &[&msg])
-        .expect("binding");
+    let got = binding::<GlP2>(StatementId::ZK_TRANSFER, &cfg, &d, &[&msg]).expect("binding");
 
     let mut expected = vec![f(22)];
     expected.extend(bytes_to_elems::<F>(b"logos-pq/ZKTransfer/v2"));
@@ -269,11 +267,10 @@ fn every_config_value_binds() {
     let base = fri_config(3, 3);
     let d = digest::<GlP2>(100);
     let msg = [0u8; 32];
-    let of = |c: &BConfig| {
-        binding::<GlP2>(StatementId::POL, PROVER_B_FRI, c, &d, &[&msg]).expect("binding")
-    };
+    let of = |c: &BConfig| binding::<GlP2>(StatementId::POL, c, &d, &[&msg]).expect("binding");
     let honest = of(&base);
-    let bump: [fn(&mut BConfig); 15] = [
+    let bump: [fn(&mut BConfig); 16] = [
+        |c| c.candidate = Candidate::Stir,
         |c| c.k += 1,
         |c| c.log_blowup += 1,
         |c| c.num_queries += 1,
@@ -305,7 +302,7 @@ fn binding_rejects_byte_length() {
     for n in [31, 33] {
         for id in [StatementId::ZK_TRANSFER, StatementId::POL] {
             assert_eq!(
-                binding::<GlP2>(id, PROVER_B_FRI, &cfg, &d, &[&buf[..n]]),
+                binding::<GlP2>(id, &cfg, &d, &[&buf[..n]]),
                 Err(ByteInputsError {
                     expected: vec![32],
                     got: vec![n],
@@ -314,45 +311,27 @@ fn binding_rejects_byte_length() {
         }
     }
     // Another count.
-    assert!(binding::<GlP2>(StatementId::POL, PROVER_B_FRI, &cfg, &d, &[]).is_err());
-    assert!(
-        binding::<GlP2>(
-            StatementId::POL,
-            PROVER_B_FRI,
-            &cfg,
-            &d,
-            &[&buf[..32], &buf[..32]]
-        )
-        .is_err()
-    );
+    assert!(binding::<GlP2>(StatementId::POL, &cfg, &d, &[]).is_err());
+    assert!(binding::<GlP2>(StatementId::POL, &cfg, &d, &[&buf[..32], &buf[..32]]).is_err());
     for (one, two) in [(15, 16), (16, 17), (16, 15)] {
-        assert!(
-            binding::<GlP2>(
-                StatementId::POQ,
-                PROVER_B_FRI,
-                &cfg,
-                &d,
-                &[&buf[..one], &buf[..two]]
-            )
-            .is_err()
-        );
+        assert!(binding::<GlP2>(StatementId::POQ, &cfg, &d, &[&buf[..one], &buf[..two]]).is_err());
     }
     // The length is checked before anything else: a wrong-length byte
     // input with a malformed digest is an `Err`, not a panic.
-    assert!(binding::<GlP2>(StatementId::POL, PROVER_B_FRI, &cfg, &[], &[&buf[..31]]).is_err());
+    assert!(binding::<GlP2>(StatementId::POL, &cfg, &[], &[&buf[..31]]).is_err());
 }
 
+/// The candidates are the protocol strings of `PROVER_B_PROTOCOLS`, in
+/// order, with the protocol elements 1, 2, 3 (§12.2): the binding derives
+/// both from one value, so they cannot disagree.
 #[test]
-#[should_panic(expected = "protocol")]
-fn binding_protocol_string_must_name_the_candidate() {
-    let cfg = fri_config(3, 3);
-    let _ = binding::<GlP2>(
-        StatementId::POL,
-        PROVER_B_PROTOCOLS[1],
-        &cfg,
-        &digest::<GlP2>(1),
-        &[&[0u8; 32]],
-    );
+fn candidates_name_the_protocol_strings() {
+    assert_eq!(Candidate::ALL.len(), PROVER_B_PROTOCOLS.len());
+    for (i, c) in Candidate::ALL.into_iter().enumerate() {
+        assert_eq!(c.value(), i + 1);
+        assert_eq!(c.protocol(), PROVER_B_PROTOCOLS[i]);
+    }
+    assert_eq!(Candidate::Fri.protocol(), "logos-pq/prover-b/fri/v1");
 }
 
 /// For every statement and protocol string: B's real binding and A's real
@@ -379,12 +358,13 @@ fn b_and_a_differ<S: Suite>(k: usize, salt_elems: usize) {
         assert_eq!(&a[..prefix.len()], &prefix[..]);
         assert_eq!(a[prefix.len()], f(ConfigParams::LEN));
         assert_eq!(ConfigParams::LEN, 13);
-        for (i, protocol) in PROVER_B_PROTOCOLS.into_iter().enumerate() {
+        for candidate in Candidate::ALL {
+            let protocol = candidate.protocol();
             let cfg = BConfig {
-                protocol: i + 1,
+                candidate,
                 ..fri_config(k, salt_elems)
             };
-            let b = binding::<S>(id, protocol, &cfg, &d, &inputs).expect("B binding");
+            let b = binding::<S>(id, &cfg, &d, &inputs).expect("B binding");
             assert_eq!(&b[..prefix.len()], &prefix[..], "items 1–2 shared");
             assert_ne!(protocol.len(), 13);
             assert_eq!(b[prefix.len()], f(protocol.len()));

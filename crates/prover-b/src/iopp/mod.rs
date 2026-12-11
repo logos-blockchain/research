@@ -18,7 +18,9 @@ use pq_prover::ProofRng;
 use crate::encode::{DecodeError, Reader, Writer};
 use crate::field::BExt;
 use crate::stark::{BParams, VerifyError};
-use crate::{ConfigError, Transcript};
+use crate::{Candidate, ConfigError, Transcript};
+
+pub mod fri;
 
 /// The verifier's input callback: `f` at the points of the positions given
 /// (`a` values per position, in leaf order), from the input openings.
@@ -34,8 +36,8 @@ pub trait Iopp<S: Suite, EF: BExt<S::F>> {
     /// The candidate's proof.
     type Proof: Clone + core::fmt::Debug;
 
-    /// The candidate's protocol string (`PROVER_B_PROTOCOLS`, spec §12.2).
-    fn protocol() -> &'static str;
+    /// The candidate (its protocol string and element, spec §12.2).
+    fn candidate() -> Candidate;
 
     /// The candidate's configuration elements (`iopp_params` of §12.2).
     fn config_elems(p: &Self::Params) -> Vec<S::F>;

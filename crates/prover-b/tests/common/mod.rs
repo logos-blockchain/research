@@ -1,8 +1,9 @@
-//! Shared fixtures of the STARK-layer tests (`tests/stark.rs`, `tests/zk.rs`):
-//! the circuits and their honest instances, the parameters, and [`Direct`],
-//! a test-only low-degree test that stands in for a real IOPP.
+//! Shared fixtures of the STARK-layer tests (`tests/stark.rs`, `tests/zk.rs`,
+//! `tests/fri.rs`, `tests/statements.rs`): the circuits and their honest
+//! instances, the parameters, and [`Direct`], a test-only low-degree test
+//! that stands in for a real IOPP.
 //!
-//! [`Direct`] (ruling B2) sends the coefficients of the tested
+//! [`Direct`] sends the coefficients of the tested
 //! polynomial `f` as its proof, which are uniform thanks to the randomizer
 //! `R_EF` (spec §12.6), and checks them exactly: the verifier reads exactly
 //! `2^log_degree` coefficients (the degree bound), then, after a query
@@ -20,14 +21,15 @@ use pq_circuit::statements::pol::pol_circuit;
 use pq_circuit::statements::poq::poq_circuit;
 use pq_circuit::statements::transfer::transfer_circuit;
 use pq_circuit::{Circuit, CircuitBuilder, Wire};
-use pq_primitives::{Digest, Dst, MerklePath, PROVER_B_PROTOCOLS, Suite, path_root};
+use pq_primitives::{Digest, Dst, MerklePath, Suite, path_root};
 use pq_prover::ProofRng;
 use pq_prover::StatementId;
 use pq_prover_b::encode::{DecodeError, Reader, Writer};
 use pq_prover_b::field::BExt;
+use pq_prover_b::iopp::fri::FriParams;
 use pq_prover_b::iopp::{Input, Iopp};
 use pq_prover_b::stark::{BParams, PowSites, VerifyError};
-use pq_prover_b::{Batching, ConfigError, Mat, Transcript, ntt};
+use pq_prover_b::{Batching, Candidate, ConfigError, Mat, Transcript, ntt};
 
 /// The gate and hash smoke circuits' statements: no byte inputs.
 pub const GATE: StatementId = StatementId::new("logos-pq/test/gate/v1", &[]);
@@ -203,6 +205,15 @@ pub fn params<S: Suite>(batching: Batching, num_queries: usize) -> BParams {
     }
 }
 
+/// FRI's parameters (spec §12.7).
+pub fn fri(log_arity: usize, log_final_len: usize, input_coset_leaves: bool) -> FriParams {
+    FriParams {
+        log_arity,
+        log_final_len,
+        input_coset_leaves,
+    }
+}
+
 /// Fixed entropy number `i`.
 pub fn entropy(i: u64) -> [u8; 32] {
     let mut e = [0u8; 32];
@@ -271,8 +282,8 @@ where
     type Params = ();
     type Proof = DirectProof<S::F, EF>;
 
-    fn protocol() -> &'static str {
-        PROVER_B_PROTOCOLS[0]
+    fn candidate() -> Candidate {
+        Candidate::Fri
     }
 
     fn config_elems(_: &()) -> Vec<S::F> {

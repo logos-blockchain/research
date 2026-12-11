@@ -2735,6 +2735,8 @@ time:
 - **Proof of work.** Every site's bits `g` satisfy `⌊(p − 1)/2^g⌋ + 1
   ≥ 89`, so that a grind has a witness except with probability below `2^{−128}`: at most
   24 bits on KoalaBear and 57 on Goldilocks.
+- **Blowup.** `log_blowup ≥ 1`, so that `|K| > T` (Lemma 2 above relies on it, and at
+  `|K| = T` a low-degree test is vacuous).
 - **Domains.** `|K|` and the prover's quotient domain within the two-adicity of `F`; on
   KoalaBear, `log2(|K|/a) ≤ 24` (query indices, §1.5).
 - **LogUp multiplicities.** `|H| · Σ_i w_i < p`, `w_i` the AIR's declared per-row bound
@@ -2840,8 +2842,10 @@ H′ ∪ K` (step 9). After `MAX_ATTEMPTS = 8` rejected attempts the prover retu
   term `Pr[bad]^8`.
 - A zero LogUp fingerprint makes the trace unprovable (HAK, Appendix A): the restart
   reveals that `α_L` avoids the witness fingerprints, a witness-dependent event of
-  probability at most `|H|·Σ_i w_i / |EF|`, counted in the statistical zero-knowledge
-  total.
+  probability at most `|H|·max(Σ_i w_i, I) / |EF|`, `I` the interactions per row,
+  counted in the statistical zero-knowledge total. A zero fingerprint restarts whatever
+  its multiplicity, and an interaction may declare `w_i = 0` (the byte table's side), so
+  `Σ_i w_i` alone is not a bound.
 - **No restart on a challenge** `α` **or** `γ`. HAK's Lemma 4 and
   Theorem 7 hold for every fixed constraint challenge, and Lemma 2 for every fixed
   batching randomness: `R_EF` is a uniform element of `EF[X]_{<T}`, added with
@@ -2873,3 +2877,112 @@ configuration checks, its prover (given `f` on `K`, it returns its proof and the
 positions) and its verifier (given a callback that returns `f` at the points of the
 positions it asks for, `a` values per position in leaf order, from the input
 openings), and its proof's encoding, inside the proof after the batch witness.
+
+### 12.7 Candidate 1: FRI
+
+The first candidate's IOPP is FRI (Ben-Sasson, Bentov, Horesh, Riabzev, "Fast
+Reed–Solomon Interactive Oracle Proofs of Proximity", ICALP 2018) on the DEEP polynomial
+`f` of §12.6, with protocol string `"logos-pq/prover-b/fri/v1"` and protocol element `1`
+(§12.2). The STARK layer hands it `f` on `K` (`N_0 = |K|` points, stored order) and the
+degree bound `T = 2^{log_degree}`.
+
+**Parameters** (`iopp_params`, §12.2, in this order):
+
+- `log_arity ≥ 1`: the fold arity is `2^{log_arity}`;
+- `log_final_len`: the final polynomial has `2^{log_final_len}` coefficients;
+- `input_coset_leaves ∈ {0, 1}`: whether the input trees' leaves are the first fold's
+  cosets (§12.3).
+
+**Fold schedule.** With `ℓ = log_degree`: while `ℓ > log_final_len`, the next fold has
+log-arity `r = min(log_arity, ℓ − log_final_len)` and `ℓ ← ℓ − r`. The folds `r_0, …,
+r_{R−1}` are full (`r_i = log_arity`) except possibly the last; their sum is `log_degree
+− log_final_len`. Examples:
+
+| `log_degree` | `log_arity` | `log_final_len` | `r_0, …, r_{R−1}` |
+|---|---|---|---|
+| 10 | 1 | 0 | 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 |
+| 10 | 2 | 0 | 2, 2, 2, 2, 2 |
+| 10 | 3 | 0 | 3, 3, 3, 1 |
+| 10 | 4 | 0 | 4, 4, 2 |
+| 10 | 3 | 3 | 3, 3, 1 |
+| 10 | 4 | 5 | 4, 1 |
+| 13 | 3 | 5 | 3, 3, 2 |
+| 14 | 4 | 0 | 4, 4, 4, 2 |
+| 14 | 4 | 3 | 4, 4, 3 |
+| 16 | 3 | 5 | 3, 3, 3, 2 |
+| 6 | 4 | 5 | 1 |
+| 5 | 1 | 5 | none (refused below) |
+
+`pq_prover_b::iopp::fri::fold_schedule` computes it; the calculator uses that function,
+not a copy.
+
+**Layers and folds.** `f_0 = f` on `K_0 = K = s_0·⟨ω_{N_0}⟩`, `s_0 = s`. Fold `i` has
+arity `a_i = 2^{r_i}` and maps `f_i` on `K_i = s_i·⟨ω_{N_i}⟩` to `f_{i+1}` on `K_{i+1}
+= s_{i+1}·⟨ω_{N_{i+1}}⟩`, with `N_{i+1} = N_i/a_i`, `s_{i+1} = s_i^{a_i}` and
+`ω_{N_{i+1}} = ω_{N_i}^{a_i}`. Writing `f_i(X) = Σ_{e<a_i}
+X^e·f_{i,e}(X^{a_i})`, `f_{i+1} = Σ_{e<a_i} β_i^e·f_{i,e}`, `β_i ∈ EF` the fold
+challenge. At a point `y` of `K_{i+1}`, `f_{i+1}(y)` is the value at `β_i` of the
+polynomial of degree `< a_i` that interpolates `f_i` on the fold coset `{x ∈ K_i :
+x^{a_i} = y}`; equivalently, `r_i` binary folds `g'(x²) = (g(x) + g(−x))/2 + β·(g(x) −
+g(−x))/(2x)` with `β = β_i, β_i², β_i⁴, …` in turn. The point of natural index `j` of
+`K_{i+1}` is the `a_i`-th power of the points of natural indices `j + t·N_{i+1}` (`t <
+a_i`) of `K_i`: the fold coset of `K_{i+1}`'s point `j` is the coset leaf `j` of §12.3 in
+a tree of height `N_i` with leaves of `a_i` rows. If `f` has degree `< T`, `f_R` has
+degree `< 2^{log_final_len}`.
+
+**Commitments.** Layer `i` (`0 ≤ i < R`) is committed, except layer `0` with
+`input_coset_leaves = 1`: `f_i` on `K_i` as one `EF` column (its `k` coordinates,
+§12.3), in a tree of `N_i/a_i` coset leaves of `a_i` rows (leaf `j` the fold coset of
+`K_{i+1}`'s point `j`), salted (`SALT_ELEMS` elements per leaf), with cap height
+`min(c, log2(N_i/a_i))`. The salts come from the IOPP's generator (§12.5, item 5), tree
+by tree in layer order, leaf by leaf in index order. With `input_coset_leaves = 1`, the
+input trees' leaves are the first fold's cosets, `a = 2^{r_0} = 2^{log_arity}` (§12.3),
+and the verifier computes `f_0` on a whole fold coset from the input openings; layer `0`
+needs no tree of its own.
+
+**Transcript** (§12.6, step 13). For each fold `i = 0, …, R − 1`: absorb layer `i`'s cap
+(if committed), commit grinding (`pow_commit`), then `β_i` (one `EF` sample). Then absorb
+the final polynomial: the `2^{log_final_len}` coefficients of `f_R`, ascending, each one
+`EF` element. Then query grinding (`pow_query`) and `num_queries` query indices, each
+`sample_index(log2(|K|/a))` (§1.5): leaf indices of the input trees, in draw order (a
+repeated index is a repeated query). They are the positions FRI returns to the STARK
+layer.
+
+**Openings.** Query `j` opens, for each fold `i`, the leaf `j_{i+1} = j_i mod
+(N_i/a_i)` of layer `i`, starting from `j_0 = j` (with `input_coset_leaves = 1`, `j` is
+already a leaf index of layer `0`, `j_1 = j`). Each committed layer is opened once, at
+the sorted, deduplicated leaves of all queries (§12.3).
+
+**Proof** (§12.4, inside B's proof after the batch witness). For each fold `i`: layer
+`i`'s cap (if committed), then its commit witness; the final polynomial's coefficients;
+the query witness; then the multi-opening of each committed layer, in layer order. The
+counts of caps, witnesses and coefficients follow from the configuration and are not
+encoded; each multi-opening has at most `num_queries` leaves and `num_queries ·
+(log2(N_i/a_i) − c'_i)` siblings.
+
+**Verifier.** It replays the transcript, checks each grinding witness and receives `f`
+at the queried input points from the STARK layer (§12.6, step 14). It checks each
+committed layer's multi-opening against its cap, then, for each query `j`:
+
+1. the values of `f_0` on fold coset `j_1`: with `input_coset_leaves = 1` the `a`
+   input values of leaf `j`; without, the opened leaf `j_1` of layer `0`, whose position
+   `rev_{r_0}(⌊j / N_1⌋)` must equal the input value `f(x_j)` (positions as in §12.3);
+2. for each fold `i`: the value of `f_{i+1}` at `K_{i+1}`'s point `j_{i+1}` is the fold
+   by `β_i` of `f_i` on the coset; if layer `i + 1` is committed (`i + 1 < R`), it must
+   equal position `rev_{r_{i+1}}(⌊j_{i+1} / N_{i+2}⌋)` of the opened leaf `j_{i+2}`,
+   which is the next coset;
+3. the value of `f_R` at point `j_R` of `K_R` must equal the final polynomial there,
+   at `s_R·ω_{N_R}^{j_R}`.
+
+Any failed witness, rejected multi-opening or unequal value rejects.
+
+**The IOPP contract** (§12.6). The input leaf arity is `a = 2^{log_arity}` with
+`input_coset_leaves = 1`, else `1`. `revealed_functionals = num_queries · a`: each query
+opens the input trees at the `a` points of one leaf. The layers' openings and the final
+polynomial concern `f` alone, which `R_EF` masks (HAK Lemma 2), and are not counted.
+The leaf counts of FRI's own trees (D4) are `N_i/a_i` for each committed layer.
+
+**Configuration checks** (FRI's own, at configuration time): `log_arity ≥ 1`;
+`log_final_len < log_degree` (at least one fold); with `input_coset_leaves = 1`, a full
+first fold, `log_degree − log_final_len ≥ log_arity`. The proof-of-work cap, the salt
+rule, the blowup and the domains are §12.6's.

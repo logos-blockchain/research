@@ -21,6 +21,7 @@
 //!   byte anywhere: `Err`, never a panic.
 //! - `pow_cap_enforced` (S19): 24 bits on KoalaBear, 57 on
 //!   Goldilocks, at every site.
+//! - `log_blowup_zero_refused`: `|K| = T` is refused at configuration time.
 //! - `prove_trace_mutated_rejected` (B3, item 4): proving a given
 //!   trace (the A/B cross-check's entry point) without the prover's own
 //!   check: the honest trace's proof verifies, and for traces with one cell
@@ -289,6 +290,21 @@ where
     }
 }
 
+/// No blowup (`|K| = T`) is refused at configuration time: §12.6 relies on
+/// `|K| > T`.
+fn no_blowup<S: AirSuite, EF: BExt<S::F>>()
+where
+    S::F: TwoAdicField + Ord,
+{
+    let inst = gate::<S>(3);
+    let mut p = params::<S>(Batching::Powers, 16);
+    p.log_blowup = 0;
+    assert!(matches!(
+        Prepared::<S, EF, Direct>::new(inst.id, (inst.circuit)(), p, ()),
+        Err(ConfigError::Parameter { what: "log_blowup" })
+    ));
+}
+
 fn prove_trace<S: AirSuite, EF: BExt<S::F>>()
 where
     S::F: TwoAdicField + Ord,
@@ -377,6 +393,11 @@ macro_rules! suite {
             #[test]
             fn pow_cap_enforced() {
                 pow_cap::<$s, $ef>($cap);
+            }
+
+            #[test]
+            fn log_blowup_zero_refused() {
+                no_blowup::<$s, $ef>();
             }
 
             #[test]

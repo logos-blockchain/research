@@ -27,9 +27,11 @@
 //!   Haböck–Al Kindi, ePrint 2024/1037): the leakage budget, the masks, the
 //!   randomizer, an attempt's generators and the restart rule.
 //! - [`iopp`]: the low-degree test of the DEEP polynomial, one [`Iopp`] per
-//!   candidate.
+//!   candidate: [`Fri`] (spec §12.7).
 //! - [`stark`]: the STARK layer ([`Prepared`]: configuration checks, the
 //!   prover with its restart loop, the verifier).
+//! - [`statements`]: zero-knowledge proofs of the three statements
+//!   ([`BTransfer`], [`BPol`], [`BPoq`]), FRI by default.
 //! - [`shape`]: a proof's shape ([`ProofShape`]), for the calculators.
 //! - [`ConfigError`]: a configuration B refuses.
 
@@ -47,15 +49,18 @@ pub mod merkle;
 pub mod ntt;
 pub mod shape;
 pub mod stark;
+pub mod statements;
 pub mod transcript;
 pub mod zk;
 
-pub use binding::{BConfig, Batching, binding};
+pub use binding::{BConfig, Batching, Candidate, binding};
 pub use domain::Coset;
 pub use error::ConfigError;
 pub use field::BExt;
 pub use iopp::Iopp;
+pub use iopp::fri::{Fri, FriParams};
 pub use mat::Mat;
 pub use shape::ProofShape;
 pub use stark::{BParams, PowSites, Prepared, ProveError, VerifyError};
+pub use statements::{BPol, BPoq, BTransfer, StatementProveError, StatementVerifyError};
 pub use transcript::Transcript;

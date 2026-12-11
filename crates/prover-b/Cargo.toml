@@ -25,6 +25,8 @@ pq-circuit.workspace = true
 # The proof hash and the §1.5 duplex reference (`ProofTranscript`), the
 # protocol strings and `bytes_to_elems`.
 pq-primitives.workspace = true
+# The statements' public inputs, witnesses and outputs (`statements`).
+pq-statements.workspace = true
 # Only the items `tests/deps.rs` permits: randomness, statement IDs, the
 # byte-input check and the circuit digest.
 pq-prover.workspace = true
