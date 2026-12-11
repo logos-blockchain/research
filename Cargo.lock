@@ -764,6 +764,8 @@ dependencies = [
  "p3-koala-bear",
  "p3-matrix",
  "pq-circuit",
+ "pq-primitives",
+ "pq-prover",
  "rand",
  "rayon",
 ]

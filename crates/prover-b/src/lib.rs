@@ -12,17 +12,25 @@
 //!   with their vanishing polynomial and boundary selectors.
 //! - [`ntt`]: interpolation and coset evaluation over `p3-dft`, evaluations in
 //!   bit-reversed row order (spec §12.3).
+//! - [`transcript`]: the Fiat–Shamir transcript [`Transcript`] (the §1.5
+//!   duplex), query indices and grinding.
+//! - [`binding`](mod@binding): the transcript binding of spec §12.2
+//!   ([`binding()`], [`BConfig`]).
 //! - [`ConfigError`]: a configuration B refuses.
 
 #![forbid(unsafe_code)]
 
+pub mod binding;
 pub mod domain;
 mod error;
 pub mod field;
 pub mod mat;
 pub mod ntt;
+pub mod transcript;
 
+pub use binding::{BConfig, Batching, binding};
 pub use domain::Coset;
 pub use error::ConfigError;
 pub use field::BExt;
 pub use mat::Mat;
+pub use transcript::Transcript;

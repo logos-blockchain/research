@@ -16,6 +16,12 @@ p3-goldilocks.workspace = true
 p3-koala-bear.workspace = true
 p3-matrix.workspace = true
 pq-circuit.workspace = true
+# The proof hash and the §1.5 duplex reference (`ProofTranscript`), the
+# protocol strings and `bytes_to_elems`.
+pq-primitives.workspace = true
+# Only the items `tests/deps.rs` permits: randomness, statement IDs, the
+# byte-input check and the circuit digest.
+pq-prover.workspace = true
 # Multi-threaded FFTs (feature `parallel`).
 rayon = { workspace = true, optional = true }
 
@@ -24,6 +30,9 @@ default = ["parallel"]
 # Multi-threaded FFTs and matrix operations (rayon, through Plonky3's
 # `parallel` features of p3-dft and p3-matrix).
 parallel = ["p3-dft/parallel", "p3-matrix/parallel", "dep:rayon"]
+# The transcript's operation log (`Transcript::log`), for tests that compare
+# the prover's and the verifier's transcripts.
+log = []
 
 [dev-dependencies]
 rand = { workspace = true, features = ["std_rng"] }
