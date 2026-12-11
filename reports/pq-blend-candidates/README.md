@@ -1,6 +1,6 @@
 # Blend with post-quantum primitives: the layer key exchange and the layer signature
 
-Measurements, 2026-12-05.
+Measurements, 2026-12-05. Section 4 added 2026-12-11.
 
 **Question.** The [candidate document for Blend](https://nomos-tech.notion.site/PQ-Migration-for-Logos-Blockchain-3aa261aa09df801f9ec1e4f32f9dee75) sizes a post-quantum KEM and signature for the message encapsulation, and the benchmark document beside it measures the primitives alone. Two things were left open: what one Blend layer costs with a KEM in it, and which signature fits a key that signs once.
 
@@ -11,9 +11,10 @@ Measurements, 2026-12-05.
 - SLH-DSA does not fit this key: 0.58 s of sender time per message for the small sets, 68 KB per message for the fast ones.
 - Falcon is the smallest lattice option (6,252 bytes per message) and costs 20 ms of key generation per message.
 - A one-time hash signature (LM-OTS) costs 8,944 bytes and 0.41 ms per message at W=4, or 4,720 bytes and 3.1 ms at W=8.
+- Section 4 measures the hybrid KEM with a larger curve, alone and in the message path of the node. A node spends 1.6 ms on the public header of a message and 56 µs on the attempt to decapsulate it. X-Wing leaves the attempt at 55 µs with AWS-LC. P-384 with ML-KEM-1024 raises it to 193 µs with AWS-LC and to 0.92 ms with the RustCrypto crates. The curve sets the time and the ML-KEM parameter set sets the size: 22,673 bytes per message for X-Wing, 24,308 for MLKEM1024-P384.
 - Section 3 looks at larger curves, after the NSA advisory and the Ethereum Foundation warning on BN254 of December 2026. Any other pairing curve means a new scalar field, so the same state migration as a hash-based proof. If the weakness is specific to BN254, BLS12-381 keeps the circuits toolchain: 3.0 ms verification against 2.3 ms. If it is the 255-bit subgroup, BW6-761 is the candidate: 13 ms, proving 5.6 times slower, and a rewrite of the circuits.
 
-**Limits.** One machine, an Apple M3, not the Raspberry Pi 5 reference of the benchmark document. The layer measurement is a model built from the same primitives, not the node code, and it leaves out the Proof of Quota. No proof system was measured. The LM-OTS and FN-DSA libraries are pre-release. Section 3 rests on an assumption that no public source confirms.
+**Limits.** One machine, an Apple M3, not the Raspberry Pi 5 reference of the benchmark document. The layer measurement of section 1 is a model built from the same primitives, not the node code, and it leaves out the Proof of Quota; section 4 measures the node code. No proof system was measured. The LM-OTS and FN-DSA libraries are pre-release. Section 3 rests on an assumption that no public source confirms.
 
 ## What the specification fixes
 
@@ -45,6 +46,8 @@ The candidate document sizes everything against a message of 36,039 bytes. The s
 The layer run was repeated three times, the signature run twice. Medians of key generation and signing agree within 2% between runs, medians of verification within 6%.
 
 ## 1. One layer with a hybrid KEM
+
+Section 4 repeats this measurement in the node code, with X-Wing in place of the combiner below and with newer libraries.
 
 The model: the receiver verifies the Ed25519 signature over the message, converts the key and computes the X25519 secret, derives a key with BLAKE2b and applies ChaCha20 to the message. The hybrid adds one ML-KEM-768 decapsulation, feeds both secrets, the ciphertext and both public keys to the hash, and the message is 3 × 1,088 bytes longer. The sender does the same for three layers, with key generation and signing.
 
@@ -160,6 +163,117 @@ Same message as section 2, median of 2,000 runs (500 for P-521), pure Rust `p384
 - `rustls` 0.23.46 has P-384 as a key exchange group and no hybrid of it with ML-KEM. Its hybrids are X25519MLKEM768 and SECP256R1MLKEM768. The key types of `libp2p-identity` 0.2.14 are Ed25519, RSA, secp256k1 and ECDSA.
 - For key exchange the hybrid with ML-KEM already carries the security if X25519 is weak.
 
+## 4. The classical side of the hybrid KEM
+
+Measurements, 2026-12-11.
+
+**Question.** Section 3 costs the case that 256-bit curves are weaker than believed. For the layer key of Blend the hybrid with ML-KEM already carries the security in that case, and a larger curve restores the second leg. What does it cost, in the key encapsulation alone and in the message path of the node?
+
+### Candidates
+
+Each candidate is one Diffie-Hellman group and one ML-KEM parameter set, combined as the CG framework of [draft-irtf-cfrg-concrete-hybrid-kems-03](https://datatracker.ietf.org/doc/draft-irtf-cfrg-concrete-hybrid-kems/) does: `ss = SHA3-256(ss_PQ || ss_T || ct_T || ek_T || label)`. The ciphertext is the ML-KEM ciphertext followed by a fresh public key of the group. P-384 and P-521 points are uncompressed, as that draft encodes them. A message is the 19,313 bytes of the Blend specification plus three ciphertexts.
+
+| Hybrid | In the draft | Encapsulation key | Ciphertext | Message |
+| --- | --- | ---: | ---: | ---: |
+| X25519 + ML-KEM-768 | MLKEM768-X25519, identical to X-Wing | 1,216 B | 1,120 B | 22,673 B (+17.4%) |
+| X448 + ML-KEM-768 | no | 1,240 B | 1,144 B | 22,745 B (+17.8%) |
+| P-384 + ML-KEM-768 | no | 1,281 B | 1,185 B | 22,868 B (+18.4%) |
+| P-384 + ML-KEM-1024 | MLKEM1024-P384 | 1,665 B | 1,665 B | 24,308 B (+25.9%) |
+| P-521 + ML-KEM-1024 | no | 1,701 B | 1,701 B | 24,416 B (+26.4%) |
+
+The draft pairs P-384 with ML-KEM-1024 only. The third row keeps ML-KEM-768 to separate the cost of the curve from the cost of the parameter set.
+
+### Setup
+
+| | |
+| --- | --- |
+| Machine | Apple M3, one thread, no core pinning |
+| Mechanism alone | `bench/kem`, rustc 1.93.0, release, `lto = true`, `codegen-units = 1`; median of 2,000 runs (500 for P-521 with RustCrypto), two runs |
+| RustCrypto | `ml-kem` 0.3.7 and 0.3.4, `x25519-dalek` 3.0.0, `p384` 0.14.0, `p521` 0.14.1, `x448` 0.14.0-pre.12, `x-wing` 0.1.1 |
+| AWS-LC | `aws-lc-rs` 1.19.0 (`aws-lc-sys` 0.47.0). Its key agreement has no X448. |
+| Node | `logos-blockchain` master at `9f3d3b1e`, crate `blend/message`, with `bench/node-layer/kem.patch`; rustc 1.100.0, the `bench` profile of the workspace (fat LTO); `divan`, median of 1,000 samples (40 samples of 256 iterations for the attempt), two runs |
+
+The decapsulation key is held expanded, except in the rows named `x-wing` crate.
+
+### The mechanism alone
+
+Median, µs.
+
+| | RustCrypto | AWS-LC |
+| --- | ---: | ---: |
+| X25519, shared secret | 44 | 27 |
+| X448, shared secret | 488 | |
+| P-384, shared secret | 800 | 154 |
+| P-521, shared secret | 612 | 233 |
+| ML-KEM-768, decapsulate | 13 (65 with 0.3.4) | 14 |
+| ML-KEM-1024, decapsulate | 17 (93 with 0.3.4) | 21 |
+
+| Hybrid, encapsulate / decapsulate | RustCrypto | AWS-LC |
+| --- | ---: | ---: |
+| X25519 + ML-KEM-768 | 82 / 57 | 53 / 42 |
+| X448 + ML-KEM-768 | 991 / 501 | |
+| P-384 + ML-KEM-768 | 1,007 / 808 | 228 / 169 |
+| P-384 + ML-KEM-1024 | 1,017 / 819 | 235 / 176 |
+| P-521 + ML-KEM-1024 | 797 / 615 | 345 / 255 |
+
+- `ml-kem` 0.3.5 to 0.3.7 were published on 8 and 9 December 2026. Decapsulation is five times faster in 0.3.7 than in 0.3.4. With 0.3.4 the X25519 hybrid takes 112 / 109 µs.
+- The `x-wing` crate takes 68 µs to encapsulate and 92 µs to decapsulate (111 and 170 µs with `ml-kem` 0.3.4). It keeps the 32-byte key and expands it on every decapsulation, an ML-KEM key generation and an X25519 public key each time.
+- `x-wing` 0.1.1 states revision 06 of the X-Wing draft. It reproduces the first test vector of revision 11.
+- In the RustCrypto crates P-521 is faster than P-384, and `x448` is a pre-release.
+
+### The message path of the node
+
+The patch adds the ciphertext as the last field of the blending header, derives the layer key from the shared secret and the one-time key, and leaves the ciphertext of the first blending header out of the layer's encryption, as [logos-lips#594](https://github.com/logos-co/logos-lips/pull/594) specifies. One candidate is compiled in at a time. The fixture is a message of three layers with a payload body of 18,187 bytes, three Proofs of Quota generated by the prover of the node, and the Proofs of Selection that follow from them. All checks run with the verifier of the node.
+
+- **Public header**: the signature and the Proof of Quota of the public header. Every node, every novel message.
+- **Attempt**: decapsulation by a node that is not the receiver, which every node does on every novel message. It ends where the wrongly decrypted header stops parsing, so it is averaged over 256 node keys.
+- **Last layer**: decapsulation by the receiver of the innermost layer.
+- **Sender**: three encapsulations and the message built from them, without proof generation.
+
+Median, µs, mean of two runs. `ml-kem` is 0.3.4 in the RustCrypto rows: the workspace does not resolve a crate published in the last three days.
+
+| | Message | KEM encapsulate | KEM decapsulate | Attempt | Last layer | Sender |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| master (X25519 between converted keys) | 19,313 B | | 48 | 56 | 187 | 604 |
+| X-Wing, AWS-LC | 22,673 B | 53 | 41 | 55 | 196 | 686 |
+| X-Wing, RustCrypto | 22,673 B | 111 | 110 | 126 | 267 | 868 |
+| X-Wing, `x-wing` crate | 22,673 B | 109 | 169 | 188 | 322 | 862 |
+| P-384 + ML-KEM-768, AWS-LC | 22,868 B | 228 | 169 | 184 | 324 | 1,222 |
+| P-384 + ML-KEM-1024, AWS-LC | 24,308 B | 236 | 176 | 193 | 337 | 1,268 |
+| P-384 + ML-KEM-768, RustCrypto | 22,868 B | 1,654 | 869 | 892 | 1,022 | 5,502 |
+| P-384 + ML-KEM-1024, RustCrypto | 24,308 B | 1,675 | 898 | 924 | 1,058 | 5,611 |
+
+The public header takes 1.64 ms, the median of the sixteen runs, which range from 1.57 to 1.94 ms. Decapsulation by the receiver of an outer layer verifies the Proof of Quota of the next header and takes 1.8 to 2.7 ms. Both are set by the Groth16 verification and vary by up to 15% between two runs of one build. The other columns agree within 2%.
+
+At the 124 messages a node reads in a round, if all are novel:
+
+| | Public header | Attempt | Sum |
+| --- | ---: | ---: | ---: |
+| master | 203 ms | 7 ms | 210 ms |
+| X-Wing, AWS-LC | 203 ms | 7 ms | 210 ms |
+| X-Wing, RustCrypto | 203 ms | 16 ms | 219 ms |
+| X-Wing, `x-wing` crate | 203 ms | 23 ms | 226 ms |
+| P-384 + ML-KEM-1024, AWS-LC | 203 ms | 24 ms | 227 ms |
+| P-384 + ML-KEM-1024, RustCrypto | 203 ms | 115 ms | 318 ms |
+
+### Reading
+
+- The Proof of Quota sets the cost of a message at a node. The attempt to decapsulate is 3% of it today.
+- X-Wing costs a node nothing with AWS-LC. With the `x-wing` crate and the `ml-kem` release the workspace resolves today, the attempt takes 0.13 ms more and the sender's three layers 0.26 ms more.
+- P-384 with ML-KEM-1024 costs a node 0.14 ms more per message with AWS-LC, 8% more work in a round. With the RustCrypto crates it costs 0.87 ms more, 51% more work in a round. The workspace builds `p384` without its default features, which include the precomputed tables: an encapsulation takes 1.65 ms there against 1.0 ms in the standalone build.
+- ML-KEM-1024 in place of ML-KEM-768 adds 9 µs and 1,440 bytes per message. The curve sets the time, the parameter set sets the size.
+- With P-384 the library is a protocol-level choice: the node has to take the curve from AWS-LC, or accept the RustCrypto figures. With X25519 either works.
+- A node that uses the `x-wing` crate pays the key expansion on every message. Holding the expanded key takes a third off the attempt.
+
+### Limits
+
+- One machine. The Raspberry Pi 5 run is not done.
+- Node master encrypts each blending header with its own cipher. The single key stream of [logos-lips#578](https://github.com/logos-co/logos-lips/pull/578) is not in it.
+- The hybrids other than the `x-wing` crate are composed in the benchmark from the two components. They are checked against themselves only, not against test vectors, and the labels of the two that are not in the draft are placeholders.
+- The patch is a benchmark, not an implementation: the seven golden encodings of the crate that contain a blending header are not regenerated and fail, the other 42 tests pass for every candidate, and the crates that depend on `blend/message` are not updated.
+- The standalone benchmark uses crates published within the last three days (`ml-kem` 0.3.7, `ecdsa` 0.17.1). The node workspace refuses them, and its figures are those of the older releases.
+- Recipient anonymity is argued for X-Wing in logos-lips#594. The same argument has not been made for a hybrid with P-384.
+
 ## Standards, as of December 2026
 
 - FIPS 203 (ML-KEM), FIPS 204 (ML-DSA) and FIPS 205 (SLH-DSA) are final.
@@ -170,7 +284,8 @@ Same message as section 2, median of 2,000 runs (500 for P-521), pure Rust `p384
 ## Not done
 
 - A run on the Raspberry Pi 5 with a pinned core and the reference flags.
-- The same change in the node's `blend/message` crate, with the Groth16 verification next to it.
+- The node benchmark with `ml-kem` 0.3.7, once the workspace resolves it.
+- Test vectors of MLKEM1024-P384 against the composition of section 4.
 - XMSS, and LMS with a small tree.
 - A proof system for the Proof of Quota.
 - The extension field margin of the MNT curves, Poseidon2 parameters for the larger fields, and whether a setup ceremony exists for BW6-761.
@@ -181,6 +296,17 @@ Same message as section 2, median of 2,000 runs (500 for P-521), pure Rust `p384
 cd bench/layer && cargo run --release
 cd bench/signatures && cargo run --release
 cd bench/curves && cargo run --release
+cd bench/kem && cargo run --release
 ```
+
+The node benchmark of section 4, in a checkout of `logos-blockchain` at `9f3d3b1e`:
+
+```sh
+git apply <this report>/bench/node-layer/kem.patch
+cargo bench -p logos-blockchain-blend-message --bench layer
+cargo bench -p logos-blockchain-blend-message --bench layer --no-default-features --features kem-aws-p384-mlkem1024
+```
+
+The features are `kem-xwing-crate` (default), `kem-xwing`, `kem-p384-mlkem768`, `kem-p384-mlkem1024`, `kem-aws-xwing`, `kem-aws-p384-mlkem768` and `kem-aws-p384-mlkem1024`. For the master row, copy `bench/node-layer/master-layer.rs` to `blend/message/benches/layer.rs` in an unpatched checkout and add the `[[bench]]` entry named `layer`. `bench/node-layer/table.py` prints the medians of the result files.
 
 Outputs of the runs above are in `results/`.
