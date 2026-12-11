@@ -22,6 +22,9 @@ pub mod gadgets;
 mod hash;
 mod labels;
 mod layout;
+#[cfg(feature = "test-config")]
+#[doc(hidden)]
+pub mod mutations;
 mod prove;
 pub mod statements;
 mod trace;

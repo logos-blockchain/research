@@ -21,13 +21,16 @@ num-bigint.workspace = true
 pq-air.workspace = true
 pq-primitives.workspace = true
 pq-statements.workspace = true
+# The mutation inventory's random instances (`test-config`).
+rand = { workspace = true, optional = true }
 postcard = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 
 [features]
-# The Keccak test configurations (`test_config`): tests only, off by default.
-test-config = ["pq-air/test-config"]
+# The Keccak test configurations (`test_config`) and the mutation inventory
+# (`mutations`): tests only, off by default.
+test-config = ["pq-air/test-config", "dep:rand"]
 
 # The statement cost table (`costs`, binary `statement_costs`): measurement
 # tooling, not a production dependency.
