@@ -2490,7 +2490,9 @@ secure source (the OS entropy, or a CSPRNG seeded from it).
 Prover B proves the AIR of each statement with its own protocol. The AIR is prover A's,
 the `pq-circuit` AIR: its constraints, its periodic and preprocessed columns, and its bus
 interactions. The proof hash (leaf sponge and node compression), the transcript (the
-duplex), the salts, the RNG hedge and the bulk generators are those of §1.5. Several
+duplex), the salts, the RNG hedge and the bulk-generator construction are those of §1.5;
+which generators an attempt forks, and from what, is B's own (§12.5), not §1.5's list
+for A. Several
 candidate protocols share §12.2–§12.6 and differ in the low-degree test (the IOPP); each
 candidate has its own subsection (§12.7 FRI). The statement IDs are those of §2.6 O6: an
 A proof and a B proof of one statement prove the same relation under the same ID, and
@@ -2527,7 +2529,8 @@ element count, then its elements), with two changes:
   - `salt_elems`: `SALT_ELEMS`, the salt elements of each leaf of a private tree
     (§12.3); `cap_height`: the Merkle cap height `c` (§12.3);
   - `n_iopp`, then `iopp_params`: the candidate's own parameter list and its length
-    (FRI: `[log_arity, log_final_len, input_coset_leaves]`, `n_iopp = 3`, §12.7).
+    (FRI: `[log_arity, log_final_len, input_coset_leaves]`, `n_iopp = 3`, §12.7;
+    `input_coset_leaves` is `0` or `1`, §12.3).
 
   The order `salt_elems, cap_height` is the reverse of A's (`cap_height, SALT_ELEMS`,
   O6 item 3). This is harmless: the two lists are never read as one another, since the
@@ -2559,12 +2562,19 @@ committed matrix holds its values at the `i`-th point of its evaluation domain i
 natural order, `s · ω^i`, with `ω` of order `N` and the shift `s` of §12.6. An extension
 element in a row is its `k` coordinates in Plonky3's basis order (`BasedVectorSpace`).
 
+The *input trees* are the trees whose columns enter the DEEP batch, which the IOPP's
+queries open at its input (§12.6): the preprocessed tree (public, from the verifying key)
+and the attempt's private trees, i.e. round 1 (the main trace and the randomizer
+polynomial's `k` base columns, one tree), the LogUp trace (if the AIR has bus
+interactions) and the quotient chunks. The IOPP's own trees (§12.7) are not input trees.
+
 - **Leaves.** Leaf `i` (`0 ≤ i < N`) is the proof-leaf sponge of §1.5 (capacity
   `[len, tag(PROOF_LEAF_V1)]`) over the concatenation, in the round's matrix order, of
   each matrix's row `i`, followed by the leaf's `SALT_ELEMS` salt elements (§12.5). A
   public tree (the preprocessed columns) has no salt: its leaf is the rows alone.
-- **Coset leaves.** With `input_coset_leaves` (FRI, fold arity `a = 2^{log_arity}`,
-  §12.7), every tree the IOPP opens at its input has `N/a` leaves: leaf `j`
+- **Coset leaves.** `input_coset_leaves` (a FRI parameter, §12.2, §12.7) is `0` or
+  `1`. At `0` every leaf is one row, as above. At `1`, with `a = 2^{log_arity}` FRI's
+  fold arity, every input tree has `N/a` leaves: leaf `j`
   (`0 ≤ j < N/a`) holds the `a` rows `j, j + N/a, …, j + (a − 1)·N/a`, whose points are
   the first FRI fold coset of row `j`'s point (they have the same `a`-th power), in
   bit-reversed order: position `u` holds row `j + rev(u)·N/a`, `rev` the reversal of
@@ -2601,18 +2611,22 @@ follows.
   width: 8 bytes on Goldilocks, 4 bytes on KoalaBear. The decoder rejects `[x] ≥ p`. An
   extension element is its `k` coordinates in `BasedVectorSpace` order, a digest its `D`
   elements, a cap its digests in order, and a proof-of-work witness one base element.
+  Every grinding site of §12.6's order has its witness in every proof, also at `0` bits,
+  where it must be `0` (the verifier rejects any other value, §1.5).
 - **Lengths.** A variable length is an unsigned LEB128 integer (7 bits per byte, low
   group first, the high bit set on every byte but the last), in its minimal form: the
-  decoder rejects a non-minimal one (a last byte `0x00` after another byte). A length
-  that the configuration fixes (row widths, `SALT_ELEMS`, the number of grinding
-  witnesses, the IOPP's layer and final-polynomial sizes) is not encoded. The lengths
+  decoder rejects a non-minimal one (a last byte `0x00` after another byte) and one
+  whose value does not fit 64 bits. A length that the statement and the configuration
+  fix (row widths, from the AIR; `SALT_ELEMS`; the number of grinding witnesses; the
+  IOPP's layer and final-polynomial sizes) is not encoded. The lengths
   that depend on the query positions (the number of opened leaves and of sibling
   digests of each multi-opening) are encoded.
 - **Rejections.** The decoder rejects trailing bytes and any length that disagrees with
   the configuration (more opened leaves than `num_queries`, more siblings than
   `num_queries · (log2 L − c')`). A verifier decodes the whole proof before absorbing
-  anything, then checks each encoded length against the query positions it samples, and
-  rejects on a mismatch.
+  anything. Once it has sampled the query positions, it rejects unless each encoded
+  count *equals* the count those positions give: the number of distinct opened leaves,
+  and the number of nodes the sibling rule of §12.3 selects.
 
 Every proof thus has one encoding (canonical elements, minimal lengths, no trailing
 bytes), and a malformed proof is rejected before any transcript permutation.
@@ -2624,12 +2638,14 @@ public values ‖ witness ‖ bytes_to_elems(e)` as there. B's hedge `binding` i
 items 1–5 exactly as its transcript absorbs them (§12.2), the protocol string included;
 the public values are those B absorbs (§12.6). The root is used only for the forks
 below: B forks, in this order, five bulk generators (§1.5, *Bulk randomness*), each
-seeded with the next 32 bytes of the root's `fill_bytes`:
+seeded with the next 32 bytes of the root's `fill_bytes`. This list replaces, for B,
+§1.5's *Generators of an attempt*, which is prover A's: its hiding-MMCS, FRI-MMCS and PCS
+generators and their forks do not exist in B.
 
 1. trace masks: the main trace and the LogUp trace randomizers;
 2. quotient masks;
 3. the randomizer polynomial;
-4. Merkle salts of the input trees;
+4. Merkle salts of the private input trees (§12.3; the preprocessed tree has none);
 5. Merkle salts of the IOPP's trees.
 
 Each generator serves its purpose only, in a fixed draw order stated per purpose: the
