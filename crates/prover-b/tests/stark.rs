@@ -6,6 +6,10 @@
 //! - `honest_proof_verifies`: the gate and hash smoke circuits, and in
 //!   release builds ZKTransfer, PoL and PoQ (three roles), with both
 //!   batchings; a changed public value or byte input is rejected.
+//! - `unsatisfied_witness_refused_at_power_of_two_bound`: the same where
+//!   the bound on the quotient's coefficients is a power of two (a
+//!   multiplication chain of 512 rows), which a quotient domain of exactly
+//!   that size left unchecked.
 //! - `fresh_key_verifies`: a verifier that rebuilds everything from the
 //!   circuit and the parameters accepts.
 //! - `same_entropy_same_bytes`, `bytes_identical_across_thread_counts`:
@@ -29,9 +33,10 @@
 
 mod common;
 
-use common::{Direct, Instance, entropy, fnv1a64, gate, hash, instances, params, statements};
+use common::{Direct, GATE, Instance, entropy, fnv1a64, gate, hash, instances, params, statements};
 use p3_field::{PrimeCharacteristicRing, TwoAdicField};
 use pq_air::AirSuite;
+use pq_circuit::{Circuit, CircuitBuilder};
 use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo};
 use pq_prover_b::field::{BExt, Gl3, Gl5, Kb5, Kb8};
 use pq_prover_b::stark::{Prepared, ProveError, VerifyError};
@@ -119,6 +124,78 @@ where
         prepared.prove(&publics, &inst.witness, &[]),
         Err(ProveError::Unsatisfied)
     ));
+}
+
+/// A chain of `GATES` multiplications by the public `b`, `a·b^GATES` the
+/// other public: a trace of 512 rows (more gate rows than the minimum
+/// height of 256), degree 3.
+const GATES: usize = 300;
+
+fn chain_circuit<S: AirSuite>() -> Circuit<S> {
+    let mut b = CircuitBuilder::<S>::new();
+    let publics = b.public(2);
+    let mut y = b.witness();
+    for _ in 0..GATES {
+        y = b.mul(y, publics[0]);
+    }
+    b.assert_eq(y, publics[1]);
+    b.build()
+}
+
+/// The former blind spot of the prover's satisfiability check: with the
+/// quotient domain the smallest power of two `≥ K_q`, a configuration
+/// whose bound `K_q` is itself a power of two left no coefficient to
+/// check, and an unsatisfied witness was proven instead of refused. With
+/// the domain `≥ K_q + |H|` the check is complete there too.
+fn unsatisfied_at_power_of_two_bound<S: AirSuite, EF: BExt<S::F>>()
+where
+    S::F: TwoAdicField + Ord,
+{
+    let base = Prepared::<S, EF, Direct>::new(
+        GATE,
+        chain_circuit::<S>(),
+        params::<S>(Batching::Powers, 16),
+        (),
+    )
+    .expect("configuration");
+    let (n, degree, k) = (base.dims().n(), base.dims().degree, EF::DIMENSION);
+    // K_q = D·(|H| + h_w − 1) − |H| + 1 with h_w = 2·(k + queries).
+    let bound = |q: usize| degree * (n + 2 * (k + q) - 1) - n + 1;
+    let queries = (1..n / 2)
+        .find(|&q| bound(q).is_power_of_two() && bound(q) >= 2 * n && 2 * (k + q) <= n)
+        .unwrap_or_else(|| panic!("{}: no query count gives a power-of-two bound", S::NAME));
+    let prepared = Prepared::<S, EF, Direct>::new(
+        GATE,
+        chain_circuit::<S>(),
+        params::<S>(Batching::Powers, queries),
+        (),
+    )
+    .expect("configuration");
+    let d = prepared.dims();
+    assert!(d.quotient_coeffs.is_power_of_two() && d.quotient_coeffs >= d.t());
+    assert!(
+        1usize << d.log_q >= d.quotient_coeffs + d.n(),
+        "{}: quotient domain 2^{} below K_q + |H| = {}",
+        S::NAME,
+        d.log_q,
+        d.quotient_coeffs + d.n()
+    );
+    let a = S::F::from_u64(3);
+    let b = S::F::from_u64(7);
+    let honest = vec![b, a * b.exp_u64(GATES as u64)];
+    let proof = prepared.prove(&honest, &[a], &[]).expect("prove");
+    prepared.verify(&honest, &[], &proof).expect("verify");
+    let mut publics = honest;
+    publics[1] += S::F::ONE;
+    assert!(
+        matches!(
+            prepared.prove(&publics, &[a], &[]),
+            Err(ProveError::Unsatisfied)
+        ),
+        "{}: an unsatisfied witness proven at K_q = {}",
+        S::NAME,
+        d.quotient_coeffs
+    );
 }
 
 fn fresh_key<S: AirSuite, EF: BExt<S::F>>()
@@ -358,6 +435,11 @@ macro_rules! suite {
             #[test]
             fn unsatisfied_witness_refused() {
                 unsatisfied::<$s, $ef>();
+            }
+
+            #[test]
+            fn unsatisfied_witness_refused_at_power_of_two_bound() {
+                unsatisfied_at_power_of_two_bound::<$s, $ef>();
             }
 
             #[test]

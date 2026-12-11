@@ -305,7 +305,9 @@ impl Instance {
             .saturating_mul((n + trace_mask).saturating_sub(1))
             .saturating_sub(n - 1)
             .max(1);
-        let log_q = ceil_log2(quotient_coeffs).max(log_t);
+        // The prover's quotient domain: `≥ K_q + |H|` points (its
+        // satisfiability check is complete there), `≥ T`.
+        let log_q = ceil_log2(quotient_coeffs + n).max(log_t);
         if budget_ok && log_q > two_adicity {
             return fail(format!(
                 "the quotient domain 2^{log_q} exceeds the two-adicity 2^{two_adicity}"

@@ -109,7 +109,7 @@ pub struct Dims {
     pub log_t: usize,
     /// `log2 |K|`, the LDE coset.
     pub log_lde: usize,
-    /// `log2` of the prover's quotient domain (`≥ K_q`, `≥ T`).
+    /// `log2` of the prover's quotient domain (`≥ K_q + |H|`, `≥ T`).
     pub log_q: usize,
     /// `log2` of the domain the prover evaluates the traces on, the larger of
     /// the quotient domain and `K` (both are prefixes of it, stored order).
@@ -239,7 +239,15 @@ where
     // The quotient: K_q coefficients at most, d chunks of span k̂.
     let degree = quotient::quotient_degree(program, layout);
     let quotient_coeffs = (degree * (n + m.trace - 1)).saturating_sub(n - 1).max(1);
-    let log_q = ceil_log2(quotient_coeffs).max(log_t);
+    // The quotient domain: at least `K_q + |H|` points, so that the
+    // prover's check of the coefficients beyond `K_q` is complete. If the
+    // interpolant `q̃` of `N/Z_H` on the domain has fewer than `K_q`
+    // coefficients, `N − q̃·Z_H` (degree `< K_q + |H|`, `deg N ≤ K_q + |H| −
+    // 1`) vanishes on more points than its degree: `N = q̃·Z_H` and the trace
+    // satisfies the constraints. A domain of only `K_q` points (`K_q` a
+    // power of two) would check no coefficient. The quotient, and so the
+    // proof, does not depend on the domain.
+    let log_q = ceil_log2(quotient_coeffs + n).max(log_t);
     if log_q > two_adicity {
         return Err(ConfigError::Domain {
             what: "quotient domain",
