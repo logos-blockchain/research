@@ -1,0 +1,14 @@
+    Finished `bench` profile [optimized] target(s) in 0.83s
+     Running benches/layer.rs (target/release/build/logos-blockchain-blend-message/30ee9e7873639260/out/layer-30ee9e7873639260)
+Timer precision: 41 ns
+layer                                    fastest       │ slowest       │ median        │ mean          │ samples │ iters
+├─ node_decapsulate_not_the_receiver     KEM: none, X25519 between keys converted from Ed25519 (master)
+message 19313 B, 3 layers
+55.72 µs      │ 57.08 µs      │ 56.39 µs      │ 56.36 µs      │ 40      │ 10240
+├─ node_decapsulate_receiver             1.718 ms      │ 5.24 ms       │ 1.765 ms      │ 1.804 ms      │ 1000    │ 1000
+├─ node_decapsulate_receiver_last_layer  186.6 µs      │ 302.7 µs      │ 187.8 µs      │ 190.5 µs      │ 1000    │ 1000
+├─ node_verify_and_decapsulate_receiver  3.765 ms      │ 25.92 ms      │ 3.906 ms      │ 4.01 ms       │ 1000    │ 1000
+├─ relay_verify_public_header            1.561 ms      │ 6.399 ms      │ 1.658 ms      │ 1.837 ms      │ 1000    │ 1000
+├─ sender_encapsulate_three_layers       600.5 µs      │ 3.598 ms      │ 605.4 µs      │ 625.2 µs      │ 1000    │ 1000
+╰─ x25519_shared_key                     47.37 µs      │ 359.4 µs      │ 47.68 µs      │ 50.45 µs      │ 1000    │ 1000
+

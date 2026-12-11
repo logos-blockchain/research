@@ -1,0 +1,15 @@
+    Finished `bench` profile [optimized] target(s) in 21.74s
+     Running benches/layer.rs (target/release/build/logos-blockchain-blend-message/3e19ba53d9d77158/out/layer-3e19ba53d9d77158)
+Timer precision: 41 ns
+layer                                    fastest       │ slowest       │ median        │ mean          │ samples │ iters
+├─ kem_decapsulate                       KEM: P-384 + ML-KEM-768, AWS-LC
+encapsulation key 1281 B, ciphertext 1185 B, message 22868 B, 3 layers
+168.7 µs      │ 174 µs        │ 169.1 µs      │ 169.3 µs      │ 1000    │ 1000
+├─ kem_encapsulate                       227.8 µs      │ 242.3 µs      │ 228.5 µs      │ 228.8 µs      │ 1000    │ 1000
+├─ node_decapsulate_not_the_receiver     182.5 µs      │ 190.5 µs      │ 183.9 µs      │ 184.7 µs      │ 40      │ 10240
+├─ node_decapsulate_receiver             1.837 ms      │ 2.617 ms      │ 1.913 ms      │ 1.92 ms       │ 1000    │ 1000
+├─ node_decapsulate_receiver_last_layer  322.5 µs      │ 2.832 ms      │ 323.6 µs      │ 334.9 µs      │ 1000    │ 1000
+├─ node_verify_and_decapsulate_receiver  3.888 ms      │ 5.31 ms       │ 3.993 ms      │ 4.031 ms      │ 1000    │ 1000
+├─ relay_verify_public_header            1.592 ms      │ 2.066 ms      │ 1.623 ms      │ 1.727 ms      │ 1000    │ 1000
+╰─ sender_encapsulate_three_layers       1.213 ms      │ 1.344 ms      │ 1.228 ms      │ 1.235 ms      │ 1000    │ 1000
+
