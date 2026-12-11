@@ -13,14 +13,17 @@
 //!   single-wire sweeps, the statement negatives, with their honest
 //!   controls). A's verdict is the circuit's own check (`Circuit::check`,
 //!   which A's prover runs before proving and whose constraints and buses
-//!   A's verifier enforces), and on every case but the sweep cells A's
-//!   trace path too: Plonky3's proof of the trace under the Keccak test
-//!   configuration, unchecked (`Circuit::prove_trace`), then A's verifier.
-//!   B's verdict is its verifier on B's proof of the same trace, unchecked
-//!   (`Prepared::prove_trace`). The verdicts must be equal on every case,
-//!   accepted ones included (a sweep cell off the bus may be changed
-//!   honestly). In the statements' sweeps A's check runs on every cell and
-//!   B proves every cell the check accepts and one rejected cell in 32;
+//!   A's verifier enforces), and on every case but the rejected sweep cells
+//!   A's trace path too: Plonky3's proof of the trace under the Keccak test
+//!   configuration, unchecked (`Circuit::prove_trace`), then A's verifier;
+//!   a panic of A's prover fails the test. B's verdict is its verifier on
+//!   B's proof of the same trace, unchecked (`Prepared::prove_trace`, which
+//!   must return a proof: an error is a prover fault and fails the test).
+//!   The verdicts must be equal on every case, accepted ones included (a
+//!   sweep cell off the bus may be changed honestly). In the statements'
+//!   sweeps A's check runs on every cell and B proves every cell the check
+//!   accepts and a fixed-seed random sample of about one rejected cell in
+//!   32 (not a stride, which could alias with a gadget's wire period);
 //!   debug builds run Link, Hold, byte-range and the path circuit's sweep
 //!   only.
 //! - `inventory_verdicts_agree_full_sweep` (ignored, release): the same
@@ -91,28 +94,35 @@ fn vectors_dir<S: Suite>() -> PathBuf {
 /// A's and B's verdicts on one case.
 struct Verdicts {
     check: bool,
-    a_trace: Option<bool>,
+    /// `None`: not run; `Some(Err(_))`: A's prover panicked.
+    a_trace: Option<Result<bool, String>>,
     /// `None`: a sweep cell B does not prove in a sampled run.
     b: Option<bool>,
 }
 
-/// B's verdict on `case`: its verifier on B's proof of the case's trace (a
-/// trace B cannot prove is rejected).
-fn b_accepts<S: AirSuite, EF: BExt<S::F>>(prepared: &Prepared<S, EF, Fri>, case: &Case<S>) -> bool
+/// B's verdict on `case`: its verifier on B's proof of the case's trace.
+/// `prove_trace` does not check the trace, so it proves every trace of the
+/// circuit's shape: an error is a fault of B's prover and fails the test.
+fn b_accepts<S: AirSuite, EF: BExt<S::F>>(
+    prepared: &Prepared<S, EF, Fri>,
+    case: &Case<S>,
+    what: &str,
+) -> bool
 where
     S::F: TwoAdicField + Ord,
 {
     let trace = case.trace();
-    match prepared.prove_trace(&case.publics, &trace, &[], entropy(1)) {
-        Ok(proof) => prepared.verify(&case.publics, &[], &proof).is_ok(),
-        Err(_) => false,
-    }
+    let proof = prepared
+        .prove_trace(&case.publics, &trace, &[], entropy(1))
+        .unwrap_or_else(|e| panic!("{what}: B's unchecked prover failed: {e}"));
+    prepared.verify(&case.publics, &[], &proof).is_ok()
 }
 
 /// A's trace path on `case`: Plonky3's proof of the trace under the Keccak
-/// test configuration, unchecked, then A's verifier. A prover panic counts
-/// as no proof.
-fn a_trace_accepts<S: AirSuite + TestConfigSuite>(case: &Case<S>) -> bool
+/// test configuration, unchecked, then A's verifier. `Err` if A's setup or
+/// prover panicked (counted, and the test fails on any); an error A's
+/// prover returns is a rejection.
+fn a_trace_accepts<S: AirSuite + TestConfigSuite>(case: &Case<S>) -> Result<bool, String>
 where
     S::TestConfig: pq_circuit::CircuitConfig<S>,
 {
@@ -124,8 +134,13 @@ where
         circuit.prove_trace(&config, &data, &case.publics, &trace)
     }));
     match proved {
-        Ok(Ok(proof)) => circuit.verify(&config, &case.publics, &proof).is_ok(),
-        _ => false,
+        Ok(Ok(proof)) => Ok(circuit.verify(&config, &case.publics, &proof).is_ok()),
+        Ok(Err(_)) => Ok(false),
+        Err(payload) => Err(payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "a panic".into())),
     }
 }
 
@@ -133,15 +148,31 @@ where
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sweep {
     /// Every cell the circuit's check accepts (an honest alternative
-    /// witness) and one rejected cell in [`SWEEP_STRIDE`].
+    /// witness) and the rejected cells [`sampled`] picks.
     Sampled,
     /// Every cell.
     Full,
 }
 
-/// One rejected statement sweep cell in this many is proven by B in a
-/// sampled sweep.
-const SWEEP_STRIDE: usize = 32;
+/// About one rejected statement sweep cell in this many is proven by B in
+/// a sampled sweep.
+const SWEEP_RATE: u64 = 32;
+
+/// The sample's fixed seed.
+const SWEEP_SEED: u64 = 0x5eed_c805_5c4e_c001;
+
+/// Whether a sampled sweep proves rejected cell `i`: a fixed-seed
+/// pseudorandom choice (SplitMix64 of the seed and `i`) of about one cell
+/// in [`SWEEP_RATE`]. Not a stride: the sweeps emit cells in wire order, and
+/// a stride sharing a factor with a gadget's wire period (a hash state of
+/// width 16, say) would prove the same lane every time.
+fn sampled(i: usize) -> bool {
+    let mut z = SWEEP_SEED.wrapping_add((i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    z.is_multiple_of(SWEEP_RATE)
+}
 
 fn inventory_agree<S: AirSuite + TestConfigSuite, EF: BExt<S::F>>(sweep_mode: Sweep)
 where
@@ -183,11 +214,12 @@ where
                     case.label,
                     case.check
                 );
-                let proven = every || r.is_ok() || i % SWEEP_STRIDE == 0;
+                let proven = every || r.is_ok() || sampled(i);
+                let what = format!("{} {} {}", S::NAME, m.name, case.label);
                 Verdicts {
                     check: r.is_ok(),
-                    a_trace: (release && !sweep).then(|| a_trace_accepts(case)),
-                    b: proven.then(|| b_accepts(&prepared[&key], case)),
+                    a_trace: (release && (!sweep || r.is_ok())).then(|| a_trace_accepts(case)),
+                    b: proven.then(|| b_accepts(&prepared[&key], case, &what)),
                 }
             })
             .collect();
@@ -204,7 +236,7 @@ where
                     if v.check { "accepts" } else { "rejects" },
                 );
             }
-            if let Some(a) = v.a_trace {
+            if let Some(Ok(a)) = v.a_trace {
                 assert_eq!(
                     a,
                     v.check,
@@ -217,12 +249,30 @@ where
                 );
             }
         }
+        let panics: Vec<String> = cases
+            .iter()
+            .zip(&verdicts)
+            .filter_map(|(case, v)| match &v.a_trace {
+                Some(Err(msg)) => Some(format!("{}: {msg}", case.label)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            panics.is_empty(),
+            "{} {}: A's prover panicked on {} case(s): {}",
+            S::NAME,
+            m.name,
+            panics.len(),
+            panics.join("; ")
+        );
         let ok = verdicts.iter().filter(|v| v.check).count();
         let by_b = verdicts.iter().filter(|v| v.b.is_some()).count();
+        let by_a = verdicts.iter().filter(|v| v.a_trace.is_some()).count();
         total += by_b;
         accepted += ok;
         println!(
-            "{} {}: {} cases, {by_b} proven by B, {ok} accepted by A and B, {:.1} s",
+            "{} {}: {} cases, {by_b} proven by B, {by_a} by A's trace path (no panic), \
+             {ok} accepted by A and B, {:.1} s",
             S::NAME,
             m.name,
             cases.len(),
