@@ -235,6 +235,24 @@ impl<S: Suite> ProofTranscript<S> {
         self.sample_bits(bits) == 0
     }
 
+    /// What the proof-of-work check of a witness `w` computes (`bits ≥ 1`):
+    /// the state it permutes, the queued input written over the rate (the
+    /// rest of lanes `D..W − 1` zero) and lane `W − 1` set to `1`, and the
+    /// lane `w` takes, `D + |queued input|`. The check passes iff lane `D`
+    /// of the permuted state, with `w` in that lane, has its low `bits`
+    /// bits zero: observing `w` fills at most the rate, and the sample that
+    /// follows reads the first output of one permutation either way. A
+    /// grinding search builds the state once and permutes candidates
+    /// (packed, in parallel) with no transcript of its own.
+    pub fn pow_state(&self) -> (Vec<S::F>, usize) {
+        let (w, d) = (S::WIDTH, S::DIGEST_LEN);
+        let mut state = self.state.clone();
+        state[d..w - 1].fill(S::F::ZERO);
+        state[d..d + self.input.len()].copy_from_slice(&self.input);
+        state[w - 1] = S::F::ONE;
+        (state, d + self.input.len())
+    }
+
     /// The smallest passing proof-of-work witness of `bits` bits (`0` at
     /// `bits = 0`), with the transcript advanced past its check.
     pub fn grind(&mut self, bits: usize) -> S::F {

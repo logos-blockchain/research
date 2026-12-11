@@ -13,7 +13,7 @@
 //!   the smallest valid witness in canonical order, whatever the thread
 //!   count.
 
-use p3_field::{BasedVectorSpace, PrimeCharacteristicRing, PrimeField64};
+use p3_field::{BasedVectorSpace, Field, PackedValue, PrimeCharacteristicRing, PrimeField64};
 use p3_koala_bear::KoalaBear;
 use pq_primitives::{Digest, ProofTranscript, Suite};
 #[cfg(feature = "parallel")]
@@ -170,19 +170,42 @@ impl<S: Suite> Transcript<S> {
 
     /// The smallest `w` in `0..p` that passes the check of `bits ≥ 1` bits,
     /// scanned block by block; each block in parallel, keeping its first
-    /// passing candidate in canonical order.
+    /// passing candidate in canonical order. The check's state is built
+    /// once (`ProofTranscript::pow_state`); the candidates are permuted a
+    /// packed vector at a time, `F::Packing::WIDTH` per permutation.
     fn search(&self, bits: usize) -> S::F {
+        type Pk<S> = <<S as Suite>::F as Field>::Packing;
         let p = S::F::ORDER_U64;
+        let lanes = Pk::<S>::WIDTH as u64;
+        let d = S::DIGEST_LEN;
+        let mask = (1u64 << bits) - 1;
+        let (base, lane) = self.inner.pow_state();
+        let base: Vec<Pk<S>> = base.into_iter().map(Pk::<S>::from).collect();
+        // The first passing candidate of `from .. from + lanes` (below p).
+        let first_of = |from: u64| -> Option<u64> {
+            let mut state = base.clone();
+            state[lane] = Pk::<S>::from_fn(|l| S::F::from_u64((from + l as u64) % p));
+            S::permute_packed(&mut state);
+            state[d]
+                .as_slice()
+                .iter()
+                .enumerate()
+                .map(|(l, x)| (from + l as u64, x))
+                .find(|&(w, x)| w < p && x.as_canonical_u64() & mask == 0)
+                .map(|(w, _)| w)
+        };
         let block = 1u64 << bits.clamp(MIN_BLOCK_BITS, MAX_BLOCK_BITS);
-        let passes = |w: &u64| self.inner.clone().check_witness(bits, S::F::from_u64(*w));
         let mut start = 0u64;
         while start < p {
             let end = start + block.min(p - start);
+            let vectors = (end - start).div_ceil(lanes);
             #[cfg(feature = "parallel")]
-            let found = (start..end).into_par_iter().find_first(passes);
+            let found = (0..vectors)
+                .into_par_iter()
+                .find_map_first(|v| first_of(start + v * lanes));
             #[cfg(not(feature = "parallel"))]
-            let found = (start..end).find(passes);
-            if let Some(w) = found {
+            let found = (0..vectors).find_map(|v| first_of(start + v * lanes));
+            if let Some(w) = found.filter(|&w| w < end) {
                 return S::F::from_u64(w);
             }
             start = end;

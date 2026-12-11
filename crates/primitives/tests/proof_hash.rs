@@ -158,6 +158,35 @@ fn transcript_pow<S: Suite>() {
     }
 }
 
+/// `pow_state`: permuting its state with a witness in its lane gives the
+/// sample the proof-of-work check reads, for every length of queued input
+/// (0 to the rate minus one, the rate reached by the witness itself).
+fn transcript_pow_state<S: Suite>() {
+    let mut rng = SmallRng::seed_from_u64(5);
+    let d = S::DIGEST_LEN;
+    for queued in 0..proof_rate::<S>() {
+        let mut t = ProofTranscript::<S>::new(&random_elems::<S>(&mut rng, 5));
+        let _ = t.sample();
+        for x in random_elems::<S>(&mut rng, queued) {
+            t.observe(x);
+        }
+        let (state, lane) = t.pow_state();
+        assert_eq!(lane, d + queued);
+        for w in random_elems::<S>(&mut rng, 8) {
+            let mut x = state.clone();
+            x[lane] = w;
+            S::permute(&mut x);
+            let mut check = t.clone();
+            check.observe(w);
+            assert_eq!(check.sample(), x[d], "{} queued {queued}", S::NAME);
+            for bits in [1, 3] {
+                let low = x[d].as_canonical_u64() & ((1 << bits) - 1);
+                assert_eq!(t.clone().check_witness(bits, w), low == 0);
+            }
+        }
+    }
+}
+
 /// `sample_bits` is the low bits of one base sample.
 fn transcript_sample_bits<S: Suite>() {
     let t = ProofTranscript::<S>::new(&[S::F::ONE]);
@@ -198,6 +227,10 @@ macro_rules! suite_tests {
             #[test]
             fn transcript_pow() {
                 super::transcript_pow::<$suite>();
+            }
+            #[test]
+            fn transcript_pow_state() {
+                super::transcript_pow_state::<$suite>();
             }
             #[test]
             fn transcript_sample_bits() {
