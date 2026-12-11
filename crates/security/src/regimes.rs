@@ -58,12 +58,20 @@
 //!   (BCIKS20, ePrint 2020/654, correlated agreement for curves, Thm 5.1
 //!   in the Johnson regime; DKT26 for KoalaBear's proven-JB).
 //! - [`Batching::Independent`] (prover B's `batching = 1`): one independent
-//!   challenge per term. ALI is one uniform linear form of the constraint
-//!   values, nonzero on a non-satisfying list element: `L/|F|`. The batch is a
-//!   uniform point of the affine space `u_0 + span(u_1, …)`: correlated
-//!   agreement over affine spaces (2020/654 Thm 1.6) bounds it at the
-//!   count of a line, `1` times the regime's count (the JB counts at curve
-//!   degree 1).
+//!   challenge per term, **charged as the powers** (`C·L/|F|`, `(N − 1)`
+//!   counts) in every regime, on both fields. A uniform combination is never
+//!   worse than the powers' curve, so the charge is sound, but it takes no
+//!   credit for the independence.
+//!
+//!   *Pending a source, not applied:* ALI as one uniform linear form,
+//!   `L/|F|`, and the batch as a uniform point of the affine space
+//!   `u_0 + span(u_1, …)`, one count, by BCIKS20's correlated agreement over
+//!   affine spaces (ePrint 2020/654; the theorem and its Johnson-regime error
+//!   are still to be checked against the paper). If the paper confirms it,
+//!   the credit applies to unique decoding, the conjectured regime and
+//!   Goldilocks' proven-JB only (`Ctx::charged`); on KoalaBear's
+//!   proven-JB no result extends DKT26's line count to affine spaces, so that
+//!   charge stays as the powers' regardless.
 
 use p3_security::air::composition_error;
 use p3_security::assumption::SecurityAssumption;
@@ -321,6 +329,21 @@ impl Ctx {
         (bits_with_g - g as f64 + self.credit(g)).max(0.0)
     }
 
+    /// The constraints ALI charges and the words the batch term charges
+    /// (`p3-security`'s helpers count `n − 1` curve degrees): `C` and `N`
+    /// for either batching (module documentation, *Batching*).
+    ///
+    /// Pending a source, not applied: independent challenges would be
+    /// charged `(1, 2)` — one linear form, one line — in unique decoding, the
+    /// conjectured regime and Goldilocks' proven-JB (never on KoalaBear's
+    /// proven-JB). Re-enabling it is this function's `Independent` arm.
+    fn charged(&self) -> (usize, usize) {
+        let all = (self.air.num_constraints, self.shape.num_batched_functions);
+        match self.batching {
+            Batching::Powers | Batching::Independent => all,
+        }
+    }
+
     /// The round terms of `regime` (at multiplicity `m` and on `bound` for
     /// proven-JB).
     pub(crate) fn terms(&self, regime: Regime, m: Option<usize>, bound: JbBound) -> Vec<Term> {
@@ -328,19 +351,13 @@ impl Ctx {
         let lt = self.shape.log_trace_length;
         let lb = self.fri.log_blowup;
         let bits = self.shape.modulus_bits;
-        let n = self.shape.num_batched_functions;
         let jb = match (regime, m) {
             (Regime::ProvenJb, Some(m)) => Some(m),
             (Regime::ProvenJb, None) => panic!("proven-JB terms at a multiplicity"),
             _ => None,
         };
         let list = jb.map_or(1.0, |m| list_size_ldr_m(lb, m));
-        // The combination's coefficient polynomial: degree `C − 1` with the
-        // powers, one uniform linear form otherwise (module documentation).
-        let combined = match self.batching {
-            Batching::Powers => self.air.num_constraints,
-            Batching::Independent => 1,
-        };
+        let (combined, n) = self.charged();
         let mut terms = vec![
             Term {
                 label: ALI_LABEL,
@@ -355,13 +372,6 @@ impl Ctx {
             },
         ];
         if n >= 2 {
-            // The batch as `p3-security`'s helpers count it, `n − 1` times the
-            // count: a curve of degree `N − 1` with the powers, a line (`n = 2`)
-            // with independent challenges (module documentation).
-            let n = match self.batching {
-                Batching::Powers => n,
-                Batching::Independent => 2,
-            };
             let batch = match (jb, bound) {
                 (Some(m), JbBound::Bciks20Curves) => {
                     bits as f64 - ((n - 1) as f64).log2() - bciks20::count_log2(lt, lb, m)

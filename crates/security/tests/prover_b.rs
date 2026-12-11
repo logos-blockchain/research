@@ -4,8 +4,9 @@
 //! - `b_powers_equals_a_terms_on_same_shape`: with the powers of one
 //!   challenge, one height and A's batch count, B's soundness terms are
 //!   `assess`'s, term by term.
-//! - `independent_batching_gains_log_n_minus_1`: independent challenges gain
-//!   exactly `log2(N − 1)` on the batch term and `log2 C` on ALI.
+//! - `independent_batching_charged_as_powers`: independent challenges are
+//!   charged as the powers (`C` on ALI, `N − 1` on the batch term) until the
+//!   credit they may earn has a checked source; the search agrees.
 //! - `b_zk_budget_agrees_with_prover`: over 200 configurations,
 //!   `Prepared::new` refuses exactly those whose leakage budget the
 //!   calculator marks failing, and the calculator's derived sizes are the
@@ -20,7 +21,8 @@
 //! - `size_model_within_1_5_percent` (release): the size model against real
 //!   PoL proofs, 12 configurations, 8 proofs each.
 //! - `smallest_128_bit_configurations` (ignored): `tune_fri`'s smallest
-//!   configurations per suite, regime and statement, printed.
+//!   configurations per suite, regime and statement, next to A's by its own
+//!   calculator over the same grid, printed (ranges by environment).
 
 use p3_field::{PrimeCharacteristicRing, TwoAdicField};
 use pq_air::AirSuite;
@@ -253,7 +255,7 @@ fn b_powers_equals_a_terms_on_same_shape() {
     powers_equal_a::<KbRpo, Kb8>();
 }
 
-fn independent_gains<S: AirSuite, EF: BExt<S::F>>()
+fn independent_as_powers<S: AirSuite, EF: BExt<S::F>>()
 where
     S::F: TwoAdicField + Ord,
 {
@@ -265,33 +267,52 @@ where
         let powers = params::<S>(Batching::Powers, lb, q);
         let independent = params::<S>(Batching::Independent, lb, q);
         let dims = inst.dims(&powers, &f, ext).expect("dims");
-        let n = dims.n_batched as f64;
-        let c = inst.n_constraints as f64;
         let rp = prover_b::assess_fri(&inst, &powers, &f, ext, &hash).expect("powers");
         let ri = prover_b::assess_fri(&inst, &independent, &f, ext, &hash).expect("independent");
-        for (p, i) in rp.iter().zip(&ri) {
-            let at = format!("{} {:?} lb{lb}", S::NAME, p.regime);
-            assert_eq!(p.m, i.m, "{at}: the same multiplicity");
-            let batch = term(i, BATCH_LABEL) - term(p, BATCH_LABEL);
-            assert!(
-                (batch - (n - 1.0).log2()).abs() < 1e-9,
-                "{at}: batch gains {batch}"
-            );
-            let ali = term(i, ALI_LABEL) - term(p, ALI_LABEL);
-            assert!((ali - c.log2()).abs() < 1e-9, "{at}: ALI gains {ali}");
-            for (s, t) in p.terms.iter().zip(&i.terms) {
-                if s.label != BATCH_LABEL && s.label != ALI_LABEL {
-                    assert!((s.bits - t.bits).abs() < 1e-12, "{at}: {}", s.label);
-                }
+        assert_eq!(
+            rp,
+            ri,
+            "{} lb{lb}: independent challenges charged as the powers",
+            S::NAME
+        );
+        // The charge is the powers': ALI counts the C constraints, the batch
+        // the N − 1 curve degrees (unique decoding: count |K|).
+        let udr = &rp[0];
+        assert_eq!(udr.regime, Regime::ProvenUdr);
+        let bits = ext.modulus_bits() as f64;
+        let ali = bits - (inst.n_constraints as f64).log2();
+        assert!((term(udr, ALI_LABEL) - ali).abs() < 1e-9, "{} ALI", S::NAME);
+        let batch = bits - dims.log_lde as f64 - ((dims.n_batched - 1) as f64).log2();
+        assert!(
+            (term(udr, BATCH_LABEL) - batch).abs() < 1e-9,
+            "{} batch",
+            S::NAME
+        );
+    }
+    // And the search finds the same configuration, the batching aside.
+    let zk = ZkShape {
+        salt_elems: salt::<S>(),
+    };
+    for regime in Regime::ALL {
+        let mut target = b_target(regime, 3, 3, 3);
+        let p = prover_b::tune_fri(&inst, &target, ext, &hash, &zk).expect("tune");
+        target.batching = Batching::Powers;
+        let q = prover_b::tune_fri(&inst, &target, ext, &hash, &zk).expect("tune");
+        match (p, q) {
+            (BTuned::Feasible { params: a, .. }, BTuned::Feasible { params: b, .. }) => {
+                assert_eq!((a.num_queries, a.pow), (b.num_queries, b.pow), "{regime:?}")
             }
+            (a, b) => panic!("{regime:?}: {a:?} vs {b:?}"),
         }
     }
 }
 
 #[test]
-fn independent_batching_gains_log_n_minus_1() {
-    independent_gains::<GlP2, Gl3>();
-    independent_gains::<KbRpo, Kb5>();
+fn independent_batching_charged_as_powers() {
+    independent_as_powers::<GlP2, Gl3>();
+    independent_as_powers::<GlRpo, Gl5>();
+    independent_as_powers::<KbP2, Kb5>();
+    independent_as_powers::<KbRpo, Kb8>();
 }
 
 // ---------------------------------------------------------------------------
@@ -774,6 +795,76 @@ fn size_model_within_1_5_percent() {
 // ---------------------------------------------------------------------------
 // The smallest configurations (printed; the benchmark matrix measures them).
 
+/// The search ranges: `log_blowup ≤ PQ_SEARCH_MAX_LOG_BLOWUP` and
+/// `log_final_len ≤ PQ_SEARCH_MAX_LOG_FINAL` (both 5 by default: blowup and
+/// final length up to 32, A's main and FRI-shape ranges).
+fn search_range(var: &str) -> usize {
+    std::env::var(var)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5)
+}
+
+/// A's smallest 128-bit configuration of `a` by its own calculator (`tune`,
+/// `size`) over the same grid: (bytes, parameters).
+fn smallest_a(
+    a: &pq_security::Instance,
+    regime: Regime,
+    ext: Extension,
+    hash: &HashConfig,
+    salt: usize,
+    (max_lb, max_lf): (usize, usize),
+) -> Option<(f64, String)> {
+    let zk = pq_security::ZkShape {
+        salt_elems: salt,
+        num_random_codewords: ext.degree,
+        retry_mitigated: true,
+    };
+    let mut best: Option<(f64, String)> = None;
+    for lb in 1..=max_lb {
+        for log_arity in 1..=4 {
+            for lf in 0..=max_lf {
+                let t = b_target(regime, lb, log_arity, lf).base;
+                let Ok(pq_security::Tuned::Feasible { fri, .. }) =
+                    pq_security::tune(a, &t, ext, hash, &zk)
+                else {
+                    continue;
+                };
+                for cap in 0..=4 {
+                    let fri = FriShape {
+                        cap_height: cap,
+                        ..fri
+                    };
+                    let Ok(size) = pq_security::size::size(a, &fri, ext, hash, &zk) else {
+                        continue;
+                    };
+                    let bytes = size.total();
+                    if best.as_ref().is_none_or(|(b, _)| bytes < *b) {
+                        let g = fri.grinding;
+                        best = Some((
+                            bytes,
+                            format!(
+                                "lb{} q{} g{}/{}/{}/{}/{} a{} f{} c{}",
+                                fri.log_blowup,
+                                fri.num_queries,
+                                g.lookup,
+                                g.ood,
+                                g.batch,
+                                g.commit_per_round,
+                                g.query,
+                                1 << fri.log_folding_factor,
+                                fri.log_final_poly_len,
+                                fri.cap_height
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
 fn smallest<S, EF>(rows: &mut Vec<String>)
 where
     S: AirSuite,
@@ -785,61 +876,65 @@ where
     let zk = ZkShape {
         salt_elems: salt::<S>(),
     };
-    for (name, inst) in [
+    let ranges = (
+        search_range("PQ_SEARCH_MAX_LOG_BLOWUP"),
+        search_range("PQ_SEARCH_MAX_LOG_FINAL"),
+    );
+    for (name, inst, a) in [
         (
             "ZKTransfer",
             Instance::from_shape(&shape_of::<S, EF>(
                 StatementId::ZK_TRANSFER,
                 transfer_circuit::<S>(),
             )),
+            pq_security::Instance::from_circuit(&transfer_circuit::<S>(), true),
         ),
         (
             "PoL",
             Instance::from_shape(&shape_of::<S, EF>(StatementId::POL, pol_circuit::<S>())),
+            pq_security::Instance::from_circuit(&pol_circuit::<S>(), true),
         ),
     ] {
         for regime in Regime::ALL {
             let mut best: Option<(f64, BParams, FriParams, f64)> = None;
-            // A's ranges: blowup up to 128 and final length up to 128 (its
-            // extended section), arity up to 16.
-            for lb in 1..=7 {
+            for lb in 1..=ranges.0 {
                 for log_arity in 1..=4 {
-                    for lf in 0..=7 {
+                    for lf in 0..=ranges.1 {
                         for coset in [false, true] {
-                            for batching in [Batching::Independent, Batching::Powers] {
-                                let mut t = b_target(regime, lb, log_arity, lf);
-                                t.coset_leaves = coset;
-                                t.batching = batching;
-                                let Ok(BTuned::Feasible {
-                                    params,
-                                    fri,
-                                    report,
-                                }) = prover_b::tune_fri(&inst, &t, ext, &hash, &zk)
-                                else {
-                                    continue;
+                            // Both batchings are charged alike: one suffices.
+                            let mut t = b_target(regime, lb, log_arity, lf);
+                            t.coset_leaves = coset;
+                            t.batching = Batching::Powers;
+                            let Ok(BTuned::Feasible {
+                                params,
+                                fri,
+                                report,
+                            }) = prover_b::tune_fri(&inst, &t, ext, &hash, &zk)
+                            else {
+                                continue;
+                            };
+                            // The cap changes the size only.
+                            for cap in 0..=4 {
+                                let params = BParams {
+                                    cap_height: cap,
+                                    ..params.clone()
                                 };
-                                // The cap changes the size only.
-                                for cap in 0..=4 {
-                                    let params = BParams {
-                                        cap_height: cap,
-                                        ..params.clone()
-                                    };
-                                    let bytes =
-                                        prover_b_size::size(&inst, &params, &fri, ext, &hash)
-                                            .expect("size")
-                                            .total();
-                                    if best.as_ref().is_none_or(|(b, ..)| bytes < *b) {
-                                        best = Some((bytes, params, fri, report.composed_bits));
-                                    }
+                                let bytes = prover_b_size::size(&inst, &params, &fri, ext, &hash)
+                                    .expect("size")
+                                    .total();
+                                if best.as_ref().is_none_or(|(b, ..)| bytes < *b) {
+                                    best = Some((bytes, params, fri, report.composed_bits));
                                 }
                             }
                         }
                     }
                 }
             }
+            let a_best = smallest_a(&a, regime, ext, &hash, salt::<S>(), ranges);
+            let a_col = a_best.map_or(",".to_string(), |(b, p)| format!("{b:.0},{p}"));
             let row = match best {
                 Some((bytes, p, f, bits)) => format!(
-                    "{name},{},{},{regime:?},{:.0},lb{} q{} g{}/{}/{}/{}/{} a{} f{} c{} coset{} {:?},{bits:.2}",
+                    "{name},{},{},{regime:?},{:.0},lb{} q{} g{}/{}/{}/{}/{} a{} f{} c{} coset{},{bits:.2},{a_col}",
                     S::NAME,
                     ext.degree,
                     bytes,
@@ -854,9 +949,12 @@ where
                     f.log_final_len,
                     p.cap_height,
                     u8::from(f.input_coset_leaves),
-                    p.batching
                 ),
-                None => format!("{name},{},{},{regime:?},infeasible,,", S::NAME, ext.degree),
+                None => format!(
+                    "{name},{},{},{regime:?},infeasible,,,{a_col}",
+                    S::NAME,
+                    ext.degree
+                ),
             };
             println!("{row}");
             rows.push(row);
@@ -865,7 +963,7 @@ where
 }
 
 #[test]
-#[ignore = "search: prints tune_fri's smallest 128-bit configurations"]
+#[ignore = "search: prints the smallest 128-bit configurations of B and A by model"]
 fn smallest_128_bit_configurations() {
     let mut rows = Vec::new();
     smallest::<GlP2, Gl3>(&mut rows);

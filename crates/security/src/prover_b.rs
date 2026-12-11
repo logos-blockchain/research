@@ -32,8 +32,9 @@
 //! [`crate::regimes`]'s (the same `Ctx` as prover A's), on the shape
 //! [`Instance::shape`] (`log_trace = log2 T`, `N`, `C`, `D`, the chunks):
 //!
-//! - **ALI**, by [`Batching`]: powers `C·L/|F|`; independent `L/|F|` (one
-//!   uniform linear form of the constraint values). `L` is 1 in UDR and the
+//! - **ALI**: `C·L/|F|`, with either [`Batching`] (independent challenges
+//!   are charged as the powers; the credit they may earn is pending a
+//!   source, [`crate::regimes`], *Batching*). `L` is 1 in UDR and the
 //!   conjectured regime, `(m + ½)/√ρ` in proven-JB (BCIKS20, ePrint 2020/654,
 //!   Johnson list size; as 2024/1553 Thm 2).
 //! - **DEEP** (site `ood`): `L^{e}·max(D·(T + 1) + T − 1, (d′ + 1)·T + 1)/|F|`
@@ -44,12 +45,13 @@
 //!   that function requires: the factor grows with `d′`, so the rounding is
 //!   conservative. B's own quotient identity (spec §12.6) has degree at most
 //!   `max(D·T, |H| + (d − 1)·k̂ + T) ≤` that factor.
-//! - **Batch** (site `batch`), by [`Batching`]: powers `(N − 1)·B/|F|`, a
-//!   curve of degree `N − 1` (BCIKS20 correlated agreement for curves,
-//!   Thm 5.1 in the Johnson regime; DKT26 on KoalaBear's proven-JB);
-//!   independent `B/|F|`, a uniform point of the affine space
-//!   `R_EF + span(u_1, …, u_N)` (BCIKS20 Thm 1.6, correlated agreement over
-//!   affine spaces; in proven-JB the same counts at curve degree 1). `B` is
+//! - **Batch** (site `batch`): `(N − 1)·B/|F|`, a curve of degree `N − 1`
+//!   (BCIKS20 correlated agreement for curves, Thm 5.1 in the Johnson
+//!   regime; DKT26 on KoalaBear's proven-JB), with either [`Batching`]. With
+//!   independent challenges the combination is a uniform point of the affine
+//!   space `R_EF + span(u_1, …, u_N)`; the one-count credit that correlated
+//!   agreement over affine spaces would give is pending a source and not
+//!   applied, and on KoalaBear's proven-JB no result covers it. `B` is
 //!   the regime's count: `|K|` in UDR and conjectured, BCIKS20's
 //!   `(m + ½)^7·|K|²/(3ρ^{3/2})` on Goldilocks' proven-JB, DKT26's
 //!   `8|K|(m + ½)³/(3ρ⁻)` on KoalaBear's.
