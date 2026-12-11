@@ -264,6 +264,8 @@ Each fix was measured alone (`2026-12-11-prover-b-profile-fixes.csv`, one step p
 
 ### Prove times after the fixes
 
+B's own before/after comparison, measured in one sequence of runs, is the table of each fix's saving above (B against B). The B/A ratios below compare B after the fixes with A measured in the same run; A's times differ from the first run's by its run-to-run spread (below), which the ratios include.
+
 The full measurement again, the same 36 cells, both provers, 16, 4 and 1 threads, both generators, median of 7, started at a 1-minute load of 2.99 (33 min). The 4-thread figures, faster generator (ms):
 
 | statement | suite | regime | blowup | B 4t before | B 4t after | A 4t | B/A 4t | B 16t before → after | B 1t before → after | budget (4t) |
