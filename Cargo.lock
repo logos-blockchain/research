@@ -755,6 +755,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pq-prover-b"
+version = "0.1.0"
+dependencies = [
+ "p3-dft",
+ "p3-field",
+ "p3-goldilocks",
+ "p3-koala-bear",
+ "p3-matrix",
+ "pq-circuit",
+ "rand",
+ "rayon",
+]
+
+[[package]]
 name = "pq-security"
 version = "0.1.0"
 dependencies = [

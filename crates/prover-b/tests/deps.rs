@@ -1,0 +1,863 @@
+//! The dependency rule of prover B: B's own code implements everything from
+//! the arithmetization to Fiat–Shamir (Merkle tree, transcript, LogUp,
+//! quotient, PCS, IOPP), and takes from Plonky3 only fields, permutations,
+//! FFTs, matrices, the AIR builder traits and the symbolic interaction types.
+//!
+//! [`src_imports_only_permitted_plonky3`] scans every `crates/prover-b/src`
+//! file and the crate's `Cargo.toml`:
+//!
+//! - **Plonky3.** A `p3_*` path names one of [`PERMITTED_P3`]; never a
+//!   protocol crate ([`PROTOCOL_P3`]). `p3_dft` appears only in `src/ntt.rs`
+//!   (the FFT wrapper). From `p3_symmetric` only `Permutation` and
+//!   `CryptographicPermutation`. From `p3_lookup` only the builder traits and
+//!   the symbolic interaction types ([`LOOKUP_ITEMS`]), never `logup`,
+//!   `LogUpGadget` or the lookup protocol.
+//! - **Back doors through prover A's crates** (B depends on `pq-circuit` and
+//!   `pq-prover`, which expose Plonky3's protocol). From `pq_prover` only
+//!   [`PQ_PROVER_ITEMS`] (randomness, statement IDs, the circuit digest), so
+//!   never `ProofChallenger` or `ZkPrepared`. From `pq_circuit` never
+//!   `Prepared`, `prove`, `suite_config`, `CircuitConfig` or `Proof`, nor the
+//!   other entry points into A's protocol ([`pq_circuit_forbidden`]). From
+//!   `pq_air` never the Plonky3 configurations (`config`, `costs`).
+//! - **Manifest.** Every `p3-*` dependency (normal, dev, build, target and
+//!   renamed through `package = …`) is a permitted crate.
+//!
+//! The scanner tokenizes the source (comments, strings and character
+//! literals are skipped), expands `use` trees (groups `a::{b, c::{d}}`,
+//! `self`, globs, renames with `as`) and checks every path, fully qualified
+//! (`::pq_circuit::Prepared`, `crate::x::pq_circuit::Prepared`) or not. Module
+//! renames (`use pq_circuit::statements as st;`) are expanded crate-wide, so
+//! `st::…` in another file is checked as `pq_circuit::statements::…`.
+//! Renaming a guarded crate itself (`use pq_circuit as c;`, `extern crate
+//! p3_lookup as l;`) and glob imports from a guarded crate (`use
+//! pq_circuit::*;`) are refused, since they would hide the names checked.
+//! [`scanner_catches_back_doors`] pins each of these forms.
+//!
+//! Limits (what the scan cannot see):
+//!
+//! - method calls are not paths: `circuit.prove(&config, …)` on an allowed
+//!   type is invisible. It needs one of A's configurations, which B cannot
+//!   name (`suite_config`, `CircuitConfig`, `pq_air::config` and the
+//!   protocol crates are all refused), so the scan closes it indirectly;
+//! - paths built by macros (`paste!`, `concat_idents!`) and code pulled from
+//!   outside `src/` are out of reach: `include!` and `#[path = …]` are
+//!   refused, and a `build.rs` is refused outright;
+//! - an identifier that merely starts with `p3_` (a local variable) is read
+//!   as a crate name: a false positive, never a miss;
+//! - type inference: a value of a forbidden type reached through an allowed
+//!   function is not named, so not seen. No allowed item returns one today.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The Plonky3 crates B's `src/` may use (Global Constraints, ruling 3,
+/// controller reading S22).
+const PERMITTED_P3: &[&str] = &[
+    "p3_field",
+    "p3_goldilocks",
+    "p3_koala_bear",
+    "p3_poseidon2",
+    "p3_symmetric",
+    "p3_dft",
+    "p3_matrix",
+    "p3_air",
+    "p3_lookup",
+];
+
+/// Plonky3's protocol crates: named explicitly so that the message says why.
+const PROTOCOL_P3: &[&str] = &[
+    "p3_fri",
+    "p3_commit",
+    "p3_merkle_tree",
+    "p3_challenger",
+    "p3_uni_stark",
+    "p3_batch_stark",
+    "p3_stir",
+    "p3_whir",
+    "p3_sumcheck",
+];
+
+/// The only file that may use `p3_dft` (ruling 3: FFTs only, through one
+/// wrapper).
+const DFT_FILE: &str = "ntt.rs";
+
+/// What B takes from `p3_symmetric`.
+const SYMMETRIC_ITEMS: &[&str] = &["Permutation", "CryptographicPermutation"];
+
+/// What B takes from `p3_lookup`: the builder traits and the symbolic
+/// interaction types (S22), at the crate root or in `p3_lookup::symbolic`.
+const LOOKUP_ITEMS: &[&str] = &[
+    "InteractionBuilder",
+    "IndexedLookupBuilder",
+    "InteractionSymbolicBuilder",
+    "SymbolicInteraction",
+    "SymbolicLocalInteraction",
+    "SymbolicExclusiveInteraction",
+    "SymbolicExclusiveBranch",
+    "LocalTuple",
+    "Count",
+];
+
+/// `p3_lookup` items named explicitly: Plonky3's LogUp and lookup protocol.
+const LOOKUP_PROTOCOL: &[&str] = &["logup", "LogUpGadget", "protocol", "LookupProtocol"];
+
+/// What B takes from `pq_prover` (S17): the randomness, the statement IDs,
+/// the byte-input check and the circuit digest. Nothing of A's protocol.
+const PQ_PROVER_ITEMS: &[&str] = &[
+    "ProofRng",
+    "BulkRng",
+    "os_entropy",
+    "StatementId",
+    "ByteInputsError",
+    "circuit_digest",
+];
+
+/// `pq_air` modules that hold Plonky3 configurations (`StarkConfig`).
+const PQ_AIR_FORBIDDEN: &[&str] = &["config", "costs"];
+
+/// Guarded crates other than Plonky3's: their paths are checked.
+const GUARDED_PQ: &[&str] = &["pq_prover", "pq_circuit", "pq_air"];
+
+/// Whether a `pq_circuit` path segment reaches prover A's protocol: the
+/// items of S17 (`Prepared`, `prove`, `suite_config`, `CircuitConfig`,
+/// `Proof`), every other prove/verify entry point and prepared statement
+/// (`prove_transfer`, `verify_poq`, `PreparedPoq`, `ProveError`, …), the
+/// Keccak test configurations and the cost tables.
+fn pq_circuit_forbidden(seg: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "Prepared",
+        "prove",
+        "suite_config",
+        "CircuitConfig",
+        "Proof",
+        "test_config",
+        "TestConfigSuite",
+        "costs",
+    ];
+    EXACT.contains(&seg)
+        || seg.starts_with("prove")
+        || seg.starts_with("verify")
+        || seg.starts_with("Prove")
+        || seg.starts_with("Verify")
+        || seg.contains("Prepared")
+}
+
+fn is_guarded_root(seg: &str) -> bool {
+    seg.starts_with("p3_") || GUARDED_PQ.contains(&seg)
+}
+
+// ---------------------------------------------------------------------------
+// Tokenizer.
+
+#[derive(Clone, Debug, PartialEq)]
+enum Tok {
+    /// An identifier or keyword, and whether it was raw (`r#name`).
+    Ident(String, bool),
+    /// `::` or one punctuation character.
+    Punct(String),
+}
+
+fn is_ident_start(c: char) -> bool {
+    c.is_alphabetic() || c == '_'
+}
+
+fn is_ident_continue(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The end of a string literal starting at `i` (`"…"`, `b"…"`, `c"…"`,
+/// `r#"…"#`, `br"…"`, `cr#"…"#`), if one starts there.
+fn string_end(b: &[char], i: usize) -> Option<usize> {
+    let mut j = i;
+    if j < b.len() && (b[j] == 'b' || b[j] == 'c') {
+        j += 1;
+    }
+    let raw = j < b.len() && b[j] == 'r';
+    if raw {
+        j += 1;
+    }
+    let mut hashes = 0;
+    while raw && j < b.len() && b[j] == '#' {
+        hashes += 1;
+        j += 1;
+    }
+    if j >= b.len() || b[j] != '"' {
+        return None;
+    }
+    j += 1;
+    while j < b.len() {
+        if !raw && b[j] == '\\' {
+            j += 2;
+            continue;
+        }
+        if b[j] == '"' && (0..hashes).all(|h| b.get(j + 1 + h) == Some(&'#')) {
+            return Some(j + 1 + hashes);
+        }
+        j += 1;
+    }
+    Some(b.len())
+}
+
+fn tokenize(src: &str) -> Vec<Tok> {
+    let b: Vec<char> = src.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let next = b.get(i + 1).copied();
+        if c.is_whitespace() {
+            i += 1;
+        } else if c == '/' && next == Some('/') {
+            while i < b.len() && b[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '/' && next == Some('*') {
+            let mut depth = 1;
+            i += 2;
+            while i < b.len() && depth > 0 {
+                if b[i] == '/' && b.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if b[i] == '*' && b.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+        } else if let Some(end) = string_end(&b, i) {
+            i = end;
+        } else if c == 'b' && next == Some('\'') {
+            // A byte literal: the character-literal branch reads the rest.
+            i += 1;
+        } else if c == '\'' {
+            if next == Some('\\') {
+                i += 3;
+                while i < b.len() && b[i] != '\'' {
+                    i += 1;
+                }
+                i += 1;
+            } else if b.get(i + 2) == Some(&'\'') {
+                i += 3;
+            } else {
+                // A lifetime or label.
+                i += 1;
+                while i < b.len() && is_ident_continue(b[i]) {
+                    i += 1;
+                }
+            }
+        } else if is_ident_start(c) {
+            let raw =
+                c == 'r' && next == Some('#') && b.get(i + 2).is_some_and(|&d| is_ident_start(d));
+            if raw {
+                i += 2;
+            }
+            let start = i;
+            while i < b.len() && is_ident_continue(b[i]) {
+                i += 1;
+            }
+            out.push(Tok::Ident(b[start..i].iter().collect(), raw));
+        } else if c.is_ascii_digit() {
+            while i < b.len() && is_ident_continue(b[i]) {
+                i += 1;
+            }
+        } else if c == ':' && next == Some(':') {
+            out.push(Tok::Punct("::".into()));
+            i += 2;
+        } else {
+            out.push(Tok::Punct(c.to_string()));
+            i += 1;
+        }
+    }
+    out
+}
+
+fn is_punct(t: Option<&Tok>, p: &str) -> bool {
+    matches!(t, Some(Tok::Punct(q)) if q == p)
+}
+
+fn ident(t: Option<&Tok>) -> Option<&str> {
+    match t {
+        Some(Tok::Ident(s, _)) => Some(s),
+        _ => None,
+    }
+}
+
+fn is_keyword(t: Option<&Tok>, kw: &str) -> bool {
+    matches!(t, Some(Tok::Ident(s, false)) if s == kw)
+}
+
+// ---------------------------------------------------------------------------
+// `use` trees and paths.
+
+/// One leaf of a `use` tree.
+#[derive(Clone, Debug)]
+struct UseItem {
+    path: Vec<String>,
+    alias: Option<String>,
+    glob: bool,
+}
+
+/// Parses a `use` tree at `toks[*i]` under `prefix`.
+fn parse_use_tree(toks: &[Tok], i: &mut usize, prefix: Vec<String>, out: &mut Vec<UseItem>) {
+    let mut path = prefix;
+    if is_punct(toks.get(*i), "::") {
+        *i += 1;
+    }
+    loop {
+        match toks.get(*i) {
+            Some(Tok::Punct(p)) if p == "{" => {
+                *i += 1;
+                while *i < toks.len() && !is_punct(toks.get(*i), "}") {
+                    parse_use_tree(toks, i, path.clone(), out);
+                    if is_punct(toks.get(*i), ",") {
+                        *i += 1;
+                    }
+                }
+                *i += 1;
+                return;
+            }
+            Some(Tok::Punct(p)) if p == "*" => {
+                *i += 1;
+                out.push(UseItem {
+                    path,
+                    alias: None,
+                    glob: true,
+                });
+                return;
+            }
+            Some(Tok::Ident(s, raw)) => {
+                // `self` in a group names the group's prefix itself.
+                if !(s == "self" && !raw && !path.is_empty()) {
+                    path.push(s.clone());
+                }
+                *i += 1;
+                if is_punct(toks.get(*i), "::") {
+                    *i += 1;
+                    continue;
+                }
+                let mut alias = None;
+                if is_keyword(toks.get(*i), "as") {
+                    alias = ident(toks.get(*i + 1)).map(str::to_owned);
+                    *i += 2;
+                }
+                out.push(UseItem {
+                    path,
+                    alias,
+                    glob: false,
+                });
+                return;
+            }
+            _ => {
+                *i += 1;
+                return;
+            }
+        }
+    }
+}
+
+/// A source file, tokenized, with its `use` items and its other paths.
+struct Parsed {
+    /// The file's path relative to `src/`.
+    name: String,
+    uses: Vec<UseItem>,
+    /// `extern crate a as b;` as `(a, b)`.
+    extern_aliases: Vec<(String, String)>,
+    paths: Vec<Vec<String>>,
+    /// `include!` or `#[path = …]`.
+    outside_code: bool,
+}
+
+fn parse(name: &str, src: &str) -> Parsed {
+    let toks = tokenize(src);
+    let mut parsed = Parsed {
+        name: name.to_owned(),
+        uses: Vec::new(),
+        extern_aliases: Vec::new(),
+        paths: Vec::new(),
+        outside_code: false,
+    };
+    let mut i = 0;
+    while i < toks.len() {
+        if is_keyword(toks.get(i), "use") {
+            i += 1;
+            parse_use_tree(&toks, &mut i, Vec::new(), &mut parsed.uses);
+            continue;
+        }
+        if is_keyword(toks.get(i), "extern") && is_keyword(toks.get(i + 1), "crate") {
+            if let Some(krate) = ident(toks.get(i + 2)) {
+                parsed.paths.push(vec![krate.to_owned()]);
+                if is_keyword(toks.get(i + 3), "as")
+                    && let Some(alias) = ident(toks.get(i + 4))
+                {
+                    parsed
+                        .extern_aliases
+                        .push((krate.to_owned(), alias.to_owned()));
+                }
+            }
+            i += 3;
+            continue;
+        }
+        if is_keyword(toks.get(i), "include") && is_punct(toks.get(i + 1), "!") {
+            parsed.outside_code = true;
+        }
+        if is_punct(toks.get(i), "#")
+            && is_punct(toks.get(i + 1), "[")
+            && ident(toks.get(i + 2)) == Some("path")
+            && is_punct(toks.get(i + 3), "=")
+        {
+            parsed.outside_code = true;
+        }
+        // A path starts at an identifier, unless it continues one: preceded
+        // by `::` that follows an identifier or a turbofish's `>`. A leading
+        // `::` (`::pq_circuit::…`) starts a path.
+        let continues = i >= 2
+            && is_punct(toks.get(i - 1), "::")
+            && (matches!(toks.get(i - 2), Some(Tok::Ident(..))) || is_punct(toks.get(i - 2), ">"));
+        let starts_path = matches!(toks.get(i), Some(Tok::Ident(..))) && !continues;
+        if starts_path {
+            let mut path = vec![ident(toks.get(i)).unwrap_or_default().to_owned()];
+            i += 1;
+            while is_punct(toks.get(i), "::") {
+                match ident(toks.get(i + 1)) {
+                    Some(s) => {
+                        path.push(s.to_owned());
+                        i += 2;
+                    }
+                    None => break,
+                }
+            }
+            parsed.paths.push(path);
+            continue;
+        }
+        i += 1;
+    }
+    parsed
+}
+
+/// Drops the leading `crate`, `self` and `super` segments.
+fn strip_relative(path: &[String]) -> &[String] {
+    let skip = path
+        .iter()
+        .take_while(|s| matches!(s.as_str(), "crate" | "self" | "super" | "Self"))
+        .count();
+    &path[skip..]
+}
+
+/// Replaces a leading alias by its target (repeatedly: an alias of an alias).
+fn expand(path: &[String], aliases: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut path = strip_relative(path).to_vec();
+    for _ in 0..8 {
+        let Some(target) = path.first().and_then(|first| aliases.get(first)) else {
+            break;
+        };
+        let mut expanded = target.clone();
+        expanded.extend_from_slice(&path[1..]);
+        path = expanded;
+    }
+    path
+}
+
+/// The violations of one path rooted at a guarded crate `root`.
+fn check_rooted(file: &str, root: &str, rest: &[String], glob: bool, out: &mut Vec<String>) {
+    let shown = if rest.is_empty() {
+        root.to_owned()
+    } else {
+        format!("{root}::{}", rest.join("::"))
+    };
+    let shown = if glob { format!("{shown}::*") } else { shown };
+    let mut fail = |why: &str| out.push(format!("{file}: `{shown}`: {why}"));
+    if root.starts_with("p3_") {
+        if PROTOCOL_P3.contains(&root) {
+            fail("Plonky3 protocol crate");
+            return;
+        }
+        if !PERMITTED_P3.contains(&root) {
+            fail("not a permitted Plonky3 crate");
+            return;
+        }
+        if root == "p3_dft" && file != DFT_FILE {
+            fail("p3_dft only in src/ntt.rs (ruling 3)");
+        }
+        if root == "p3_symmetric" {
+            if glob {
+                fail("glob import from p3_symmetric");
+            } else if rest
+                .first()
+                .is_some_and(|s| !SYMMETRIC_ITEMS.contains(&s.as_str()))
+            {
+                fail("p3_symmetric: only Permutation and CryptographicPermutation");
+            }
+        }
+        if root == "p3_lookup" {
+            if rest.iter().any(|s| LOOKUP_PROTOCOL.contains(&s.as_str())) {
+                fail("Plonky3's LogUp / lookup protocol");
+            } else if glob {
+                fail("glob import from p3_lookup");
+            } else if !rest.is_empty() {
+                let item = match rest[0].as_str() {
+                    "symbolic" => rest.get(1),
+                    _ => rest.first(),
+                };
+                if !item.is_some_and(|s| LOOKUP_ITEMS.contains(&s.as_str())) {
+                    fail("p3_lookup: only builder traits and symbolic interaction types");
+                }
+            }
+        }
+        return;
+    }
+    match root {
+        "pq_prover" => {
+            if rest
+                .iter()
+                .any(|s| s == "ProofChallenger" || s == "ZkPrepared")
+            {
+                fail("prover A's protocol (S17)");
+            } else if glob {
+                fail("glob import from pq_prover");
+            } else if rest
+                .first()
+                .is_some_and(|s| !PQ_PROVER_ITEMS.contains(&s.as_str()))
+            {
+                fail(
+                    "pq_prover: only ProofRng, BulkRng, os_entropy, StatementId, ByteInputsError, circuit_digest (S17)",
+                );
+            }
+        }
+        "pq_circuit" => {
+            if rest.iter().any(|s| pq_circuit_forbidden(s)) {
+                fail("prover A's protocol through pq_circuit (S17)");
+            } else if glob {
+                fail("glob import from pq_circuit");
+            }
+        }
+        "pq_air" => {
+            if rest
+                .first()
+                .is_some_and(|s| PQ_AIR_FORBIDDEN.contains(&s.as_str()))
+            {
+                fail("Plonky3 configurations through pq_air");
+            } else if glob {
+                fail("glob import from pq_air");
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The violations of a path: each guarded crate it passes through is
+/// checked on the rest of the path.
+fn check_path(
+    file: &str,
+    path: &[String],
+    glob: bool,
+    aliases: &BTreeMap<String, Vec<String>>,
+    out: &mut Vec<String>,
+) {
+    let path = expand(path, aliases);
+    for (k, seg) in path.iter().enumerate() {
+        if is_guarded_root(seg) {
+            check_rooted(file, seg, &path[k + 1..], glob, out);
+        }
+    }
+}
+
+/// Every violation of the dependency rule in the files `(name, source)`,
+/// `name` relative to `src/`.
+fn check_sources(files: &[(String, String)]) -> Vec<String> {
+    let parsed: Vec<Parsed> = files.iter().map(|(n, s)| parse(n, s)).collect();
+    let mut out = Vec::new();
+
+    // Crate-wide names of guarded paths, in file order: every `use` of a
+    // guarded path brings a name (its alias, or its last segment) whose
+    // paths are checked as the full path (`use pq_circuit::statements;`
+    // then `statements::…`).
+    let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for p in &parsed {
+        for (krate, alias) in &p.extern_aliases {
+            if is_guarded_root(krate) && krate != alias {
+                out.push(format!(
+                    "{}: `extern crate {krate} as {alias}`: renaming a guarded crate",
+                    p.name
+                ));
+            }
+        }
+        for u in &p.uses {
+            if u.glob {
+                continue;
+            }
+            let target = expand(&u.path, &aliases);
+            if !target.iter().any(|s| is_guarded_root(s)) {
+                continue;
+            }
+            let Some(name) = u.alias.as_ref().or(target.last()) else {
+                continue;
+            };
+            if target.len() == 1 && name != &target[0] {
+                out.push(format!(
+                    "{}: `use {} as {name}`: renaming a guarded crate",
+                    p.name, target[0]
+                ));
+            }
+            if name != "_" && !(target.len() == 1 && name == &target[0]) {
+                aliases.insert(name.clone(), target);
+            }
+        }
+    }
+
+    for p in &parsed {
+        if p.outside_code {
+            out.push(format!(
+                "{}: `include!` or `#[path]`: code from outside src/",
+                p.name
+            ));
+        }
+        for u in &p.uses {
+            check_path(&p.name, &u.path, u.glob, &aliases, &mut out);
+        }
+        for path in &p.paths {
+            check_path(&p.name, path, false, &aliases, &mut out);
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The violations in a manifest: every `p3-*` dependency, in every
+/// dependency table, must be a permitted crate.
+fn check_manifest(manifest: &str) -> Vec<String> {
+    let permitted: Vec<String> = PERMITTED_P3.iter().map(|c| c.replace('_', "-")).collect();
+    let mut out = Vec::new();
+    let mut in_deps = false;
+    let check = |name: &str, out: &mut Vec<String>| {
+        if name.starts_with("p3-") && !permitted.iter().any(|c| c == name) {
+            out.push(format!("Cargo.toml: dependency `{name}` is not permitted"));
+        }
+    };
+    for line in manifest.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.starts_with('[') {
+            let header = line.trim_matches(|c| c == '[' || c == ']').trim();
+            in_deps = header.ends_with("dependencies") || header.contains("dependencies.");
+            // `[dependencies.p3-foo]`
+            if let Some(name) = header.split("dependencies.").nth(1) {
+                check(name.trim_matches('"'), &mut out);
+            }
+            continue;
+        }
+        if !in_deps || line.is_empty() {
+            continue;
+        }
+        let key = line
+            .split(['=', '.'])
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .trim_matches('"');
+        check(key, &mut out);
+        // `foo = { package = "p3-…" }`
+        if let Some(rest) = line.split("package").nth(1)
+            && let Some(name) = rest.split('"').nth(1)
+        {
+            check(name, &mut out);
+        }
+    }
+    out
+}
+
+fn crate_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("read src/") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn src_imports_only_permitted_plonky3() {
+    let src = crate_dir().join("src");
+    let mut paths = Vec::new();
+    rust_files(&src, &mut paths);
+    paths.sort();
+    let files: Vec<(String, String)> = paths
+        .iter()
+        .map(|p| {
+            let name = p
+                .strip_prefix(&src)
+                .expect("under src/")
+                .to_string_lossy()
+                .replace('\\', "/");
+            (name, fs::read_to_string(p).expect("read source"))
+        })
+        .collect();
+    assert!(
+        files.iter().any(|(n, _)| n == "lib.rs") && files.iter().any(|(n, _)| n == DFT_FILE),
+        "the scan must see lib.rs and ntt.rs"
+    );
+    // The scanner sees the FFT wrapper's p3_dft import (it is not blind).
+    let ntt = &files.iter().find(|(n, _)| n == DFT_FILE).expect("ntt.rs").1;
+    assert!(
+        parse(DFT_FILE, ntt)
+            .uses
+            .iter()
+            .any(|u| u.path.first().is_some_and(|s| s == "p3_dft")),
+        "ntt.rs imports p3_dft"
+    );
+
+    let mut violations = check_sources(&files);
+    let manifest = fs::read_to_string(crate_dir().join("Cargo.toml")).expect("read Cargo.toml");
+    violations.extend(check_manifest(&manifest));
+    if crate_dir().join("build.rs").exists() {
+        violations.push("build.rs: a build script could generate code".into());
+    }
+    assert!(
+        violations.is_empty(),
+        "dependency rule violated:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// Each back door the scanner must catch, and each legitimate form it must
+/// let through.
+#[test]
+fn scanner_catches_back_doors() {
+    let one = |name: &str, src: &str| check_sources(&[(name.to_owned(), src.to_owned())]);
+    let caught = |src: &str| {
+        let v = one("x.rs", src);
+        assert!(!v.is_empty(), "not caught: {src}");
+    };
+    let clean = |name: &str, src: &str| {
+        let v = one(name, src);
+        assert!(v.is_empty(), "false positive in {src}: {v:?}");
+    };
+
+    // Plonky3 protocol crates, in every form.
+    caught("use p3_fri::FriParameters;");
+    caught("fn f() { let x = ::p3_merkle_tree::MerkleTreeMmcs::new(); }");
+    caught("type C = p3_uni_stark::StarkConfig<A, B, C>;");
+    caught("use {p3_field::Field, p3_challenger::DuplexChallenger};");
+    caught("use p3_field::{Field, ExtensionField}; use p3_commit::Pcs;");
+    caught("extern crate p3_batch_stark;");
+    caught("use p3_keccak::Keccak256Hash;");
+    for krate in PROTOCOL_P3 {
+        caught(&format!("use {krate}::X;"));
+    }
+    // p3_dft outside ntt.rs; allowed inside it.
+    caught("use p3_dft::Radix2DitParallel;");
+    clean(
+        DFT_FILE,
+        "use p3_dft::{Radix2DitParallel, TwoAdicSubgroupDft};",
+    );
+    // p3_symmetric beyond the permutation traits.
+    caught("use p3_symmetric::PaddingFreeSponge;");
+    caught("use p3_symmetric::*;");
+    clean(
+        "x.rs",
+        "use p3_symmetric::{Permutation, CryptographicPermutation};",
+    );
+    // p3_lookup's LogUp, protocol and anything not a builder or symbolic type.
+    caught("use p3_lookup::logup::LogUpGadget;");
+    caught("use p3_lookup::LogUpGadget;");
+    caught("use p3_lookup::{Count, logup::{LogUpGadget as G}};");
+    caught("fn f() { p3_lookup::LookupProtocol::x(); }");
+    caught("use p3_lookup::Lookups;");
+    caught("use p3_lookup::*;");
+    clean(
+        "x.rs",
+        "use p3_lookup::{Count, InteractionBuilder, symbolic::InteractionSymbolicBuilder};",
+    );
+    // pq_prover: only the allow-list.
+    caught("use pq_prover::ProofChallenger;");
+    caught("use pq_prover::statements::ZkPrepared;");
+    caught("use pq_prover::{ProofRng, ZkConfig};");
+    caught("fn f() { ::pq_prover::retry::prove(); }");
+    caught("use pq_prover::*;");
+    clean(
+        "x.rs",
+        "use pq_prover::{BulkRng, ByteInputsError, ProofRng, StatementId, circuit_digest, os_entropy};",
+    );
+    // pq_circuit: the S17 items, in groups, renamed, fully qualified, nested.
+    caught("use pq_circuit::Prepared;");
+    caught("use pq_circuit::{Trace, suite_config};");
+    caught("use pq_circuit::{Circuit, prove::{CircuitConfig as Cfg}};");
+    caught("use pq_circuit::Proof as P;");
+    caught("fn f() -> crate::pq_circuit::Proof<C> { todo!() }");
+    caught("fn f() { let p = pq_circuit::Prepared::new(c, cfg); }");
+    caught("use pq_circuit::statements::transfer::prove_transfer;");
+    caught("use pq_circuit::statements::poq::PreparedPoq;");
+    caught("use pq_circuit::*;");
+    clean(
+        "x.rs",
+        "use pq_circuit::{Circuit, Trace, statements::transfer::TransferInstance};",
+    );
+    // pq_air: the configurations.
+    caught("use pq_air::config::GlSuiteConfig;");
+    clean("x.rs", "use pq_air::AirSuite;");
+    // Renaming a guarded crate hides its paths: refused.
+    caught("use pq_circuit as c;");
+    caught("use p3_lookup as l;");
+    caught("use pq_circuit::{self as c};");
+    caught("extern crate pq_circuit as c;");
+    // A module alias is expanded, even across files.
+    let two = check_sources(&[
+        (
+            "a.rs".to_owned(),
+            "pub(crate) use pq_circuit::statements as st;".to_owned(),
+        ),
+        (
+            "b.rs".to_owned(),
+            "fn f() { crate::st::transfer::prove_transfer(); }".to_owned(),
+        ),
+    ]);
+    assert!(!two.is_empty(), "alias across files not expanded");
+    let two = check_sources(&[
+        (
+            "a.rs".to_owned(),
+            "pub(crate) use p3_lookup::symbolic as sy;".to_owned(),
+        ),
+        ("b.rs".to_owned(), "use crate::sy::LogUpGadget;".to_owned()),
+    ]);
+    assert!(!two.is_empty(), "alias to p3_lookup not expanded");
+    // A plain module import is followed too.
+    caught("use pq_circuit::statements; fn f() { statements::transfer::prove_transfer(); }");
+    caught("use pq_air::config; type C = config::GlSuiteConfig<S>;");
+    // Code from outside src/.
+    caught("include!(\"../../prover/src/zk.rs\");");
+    caught("#[path = \"../../prover/src/zk.rs\"] mod zk;");
+    // Comments, doc comments, strings and character literals are not code.
+    clean(
+        "x.rs",
+        "//! Unlike p3_fri, B ...\n/* p3_uni_stark /* nested */ pq_circuit::Prepared */\n\
+         /// pq_prover::ProofChallenger\nconst S: &str = \"p3_merkle_tree::X\";\n\
+         const R: &str = r#\"pq_circuit::prove\"#; const C: char = '\"'; const Q: u8 = b'\\'';\n\
+         fn f<'a>(x: &'a str) -> &'a str { x }",
+    );
+    // B's own items of the same names are not A's.
+    clean(
+        "x.rs",
+        "pub struct Proof; pub fn prove() -> Proof { Proof } mod stark { pub struct Prepared; }",
+    );
+
+    // The manifest: only permitted p3 crates, in every table and form.
+    assert!(check_manifest("[dependencies]\np3-field.workspace = true\n").is_empty());
+    assert!(!check_manifest("[dependencies]\np3-fri.workspace = true\n").is_empty());
+    assert!(!check_manifest("[dev-dependencies]\np3-uni-stark = \"1\"\n").is_empty());
+    assert!(!check_manifest("[dependencies.p3-commit]\nworkspace = true\n").is_empty());
+    assert!(
+        !check_manifest("[dependencies]\nfri = { package = \"p3-fri\", version = \"1\" }\n")
+            .is_empty()
+    );
+    assert!(
+        !check_manifest("[target.'cfg(unix)'.dependencies]\np3-challenger = \"1\"\n").is_empty()
+    );
+    assert!(check_manifest("[features]\nparallel = [\"p3-fri/parallel\"]\n").is_empty());
+}
