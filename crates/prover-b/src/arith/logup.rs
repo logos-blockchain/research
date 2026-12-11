@@ -256,41 +256,89 @@ pub fn aux_trace<F: TwoAdicField, EF: ExtensionField<F>>(
     layout: &LogUpLayout,
     main: &Mat<F>,
     publics: &[F],
-    (alpha, beta): (EF, EF),
+    challenges: (EF, EF),
 ) -> Result<Mat<EF>, LogUpError> {
     let width = layout.num_columns();
     let n = program.height();
     if width == 0 {
         return Ok(Mat::new(Vec::new(), 0));
     }
-    let powers = beta_powers(program, beta);
-    let k = program.interactions().len();
-    let mut denominators: Vec<EF> = Vec::with_capacity(n * k);
-    let mut counts: Vec<F> = Vec::with_capacity(n * k);
-    for r in 0..n {
-        let values = program.trace_row_values(main, publics, r);
-        for (i, interaction) in program.interactions().iter().enumerate() {
-            let d: EF = fingerprint(program, i, &values, alpha, &powers);
-            if d.is_zero() {
-                return Err(LogUpError::ZeroDenominator);
-            }
-            denominators.push(d);
-            counts.push(values[interaction.count]);
-        }
+    let prep = LogUpPrep::new(program, layout, publics, challenges);
+    // The constant fingerprints, inverted once (a zero one is zero on every
+    // row).
+    let constant: Vec<EF> = prep
+        .columns
+        .iter()
+        .flat_map(|c| c.constant.iter().map(|&(_, d, _)| d))
+        .collect();
+    if constant.iter().any(|d| d.is_zero()) {
+        return Err(LogUpError::ZeroDenominator);
     }
-    let inverses = batch_multiplicative_inverse(&denominators);
-    let mut aux = vec![EF::ZERO; n * width];
-    let mut acc = EF::ZERO;
-    for r in 0..n {
-        let row = &mut aux[r * width..(r + 1) * width];
-        row[layout.accumulator()] = acc;
-        for (j, group) in layout.fractions().iter().enumerate() {
-            row[j] = group
-                .iter()
-                .map(|&i| inverses[r * k + i] * counts[r * k + i])
-                .sum();
-            acc += row[j];
+    let constant_inv = batch_multiplicative_inverse(&constant);
+    // The fraction columns, block of rows by block of rows (in parallel
+    // with the `parallel` feature): the varying fingerprints of the block,
+    // inverted together.
+    const BLOCK_ROWS: usize = 256;
+    let fill = |(b, block): (usize, &mut [EF])| -> Result<(), LogUpError> {
+        let first = b * BLOCK_ROWS;
+        let rows = block.len() / width;
+        let mut counts: Vec<Vec<F>> = Vec::with_capacity(rows);
+        let mut d: Vec<EF> = Vec::new();
+        for r in first..first + rows {
+            let values = program.trace_row_values(main, publics, r);
+            for column in &prep.columns {
+                for &i in &column.varying {
+                    let f: EF = fingerprint(program, i, &values, prep.alpha, &prep.powers);
+                    if f.is_zero() {
+                        return Err(LogUpError::ZeroDenominator);
+                    }
+                    d.push(f);
+                }
+            }
+            counts.push(
+                program
+                    .interactions()
+                    .iter()
+                    .map(|interaction| values[interaction.count])
+                    .collect(),
+            );
         }
+        let inv = batch_multiplicative_inverse(&d);
+        let mut v = 0;
+        for (row, counts) in block.chunks_mut(width).zip(&counts) {
+            let mut c = 0;
+            for (j, column) in prep.columns.iter().enumerate() {
+                let mut sum = EF::ZERO;
+                for &(i, _, _) in &column.constant {
+                    sum += constant_inv[c] * counts[i];
+                    c += 1;
+                }
+                for &i in &column.varying {
+                    sum += inv[v] * counts[i];
+                    v += 1;
+                }
+                row[j] = sum;
+            }
+        }
+        Ok(())
+    };
+    let mut aux = vec![EF::ZERO; n * width];
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        aux.par_chunks_mut(BLOCK_ROWS * width)
+            .enumerate()
+            .try_for_each(fill)?;
+    }
+    #[cfg(not(feature = "parallel"))]
+    aux.chunks_mut(BLOCK_ROWS * width)
+        .enumerate()
+        .try_for_each(fill)?;
+    // The accumulator: the running sum of the rows before.
+    let mut acc = EF::ZERO;
+    for row in aux.chunks_mut(width) {
+        row[layout.accumulator()] = acc;
+        acc += row[..layout.accumulator()].iter().copied().sum::<EF>();
     }
     Ok(Mat::new(aux, width))
 }
