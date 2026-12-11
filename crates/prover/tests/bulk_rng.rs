@@ -13,6 +13,8 @@
 //!   attempt, two attempts, the two generators and the hedge stream itself
 //!   all differ) and distribution sanity (mean and low bit of the sampled
 //!   elements).
+//! - `fill_elements` serves what `next_element` serves, element by element,
+//!   from every generator.
 
 use chacha20::ChaCha12Rng;
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
@@ -168,6 +170,37 @@ fn determinism_and_domains<S: Suite>() {
     }
 }
 
+/// `fill_elements` serves the same elements as `next_element` called once
+/// per element, from every generator (the hedge stream and both bulk
+/// generators), across batch boundaries and interleaved with single draws.
+fn fill_matches_next_element<S: Suite>() {
+    let n = stream_len::<S>();
+    let gens = |which: usize| match which {
+        0 => ProofRng::<S>::from_seed(SEED),
+        1 => ProofRng::<S>::bulk_from_seed(SEED, BulkRng::CounterPoseidon2),
+        _ => ProofRng::<S>::bulk_from_seed(SEED, BulkRng::ChaCha12),
+    };
+    for which in 0..3 {
+        let mut one = gens(which);
+        let expected: Vec<S::F> = (0..n).map(|_| one.next_element()).collect();
+        let mut filled = gens(which);
+        let mut got = Vec::with_capacity(n);
+        // Pieces of uneven lengths, with single draws in between.
+        let mut len = 1;
+        while got.len() < n {
+            let take = len.min(n - got.len());
+            let mut piece = vec![S::F::ZERO; take];
+            filled.fill_elements(&mut piece);
+            got.extend(piece);
+            if got.len() < n {
+                got.push(filled.next_element());
+            }
+            len = len * 3 + 1;
+        }
+        assert_eq!(got, expected, "{} generator {which}", S::NAME);
+    }
+}
+
 /// The sampled elements look uniform: mean of `u / p` and frequency of the
 /// low bit within `±0.01` of `1/2` over 100 000 samples (> 10 standard
 /// deviations).
@@ -214,6 +247,11 @@ macro_rules! bulk_tests {
             #[test]
             fn deterministic_and_domain_separated() {
                 determinism_and_domains::<$suite>();
+            }
+
+            #[test]
+            fn fill_equals_one_by_one() {
+                fill_matches_next_element::<$suite>();
             }
 
             #[test]

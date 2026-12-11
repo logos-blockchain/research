@@ -101,6 +101,9 @@ const CTR_TASK: usize = 8;
 /// Not `Clone`: a copy would repeat the stream. Its `Debug` shows no state.
 pub struct ProofRng<S: Suite> {
     src: Source<S::F>,
+    /// `2^{-32} mod p`, the factor of [`from_monty`] (KoalaBear), computed
+    /// once per generator.
+    monty_inv: S::F,
 }
 
 enum Source<F> {
@@ -195,6 +198,7 @@ impl<S: Suite> ProofRng<S> {
         }
         Self {
             src: Source::Hedge { state, next: d },
+            monty_inv: monty_inv::<S::F>(),
         }
     }
 
@@ -238,7 +242,10 @@ impl<S: Suite> ProofRng<S> {
                 }
             }
         };
-        Self { src }
+        Self {
+            src,
+            monty_inv: monty_inv::<S::F>(),
+        }
     }
 
     /// The bulk generator `bulk` forked from `parent`: seeded with 32 bytes
@@ -283,7 +290,7 @@ impl<S: Suite> ProofRng<S> {
                 if Self::WIDE {
                     S::F::from_u64(word)
                 } else {
-                    from_monty::<S::F>(word >> 1)
+                    from_monty::<S::F>(word >> 1, self.monty_inv)
                 }
             }
             Source::ChaCha { .. } if Self::WIDE => loop {
@@ -295,9 +302,56 @@ impl<S: Suite> ProofRng<S> {
             Source::ChaCha { .. } => loop {
                 let x = u64::from(self.next_u32() >> 1);
                 if x < p {
-                    return from_monty::<S::F>(x);
+                    return from_monty::<S::F>(x, self.monty_inv);
                 }
             },
+        }
+    }
+
+    /// Fills `out` with the next field elements, in order: the same as
+    /// [`Self::next_element`] once per element, read from the generated
+    /// stream in one loop.
+    pub fn fill_elements(&mut self, out: &mut [S::F]) {
+        let p = S::F::ORDER_U64;
+        let inv = self.monty_inv;
+        match &mut self.src {
+            Source::Hedge { .. } => {
+                for x in out.iter_mut() {
+                    *x = self.next_element();
+                }
+            }
+            Source::Counter { key, buf } => {
+                for x in out.iter_mut() {
+                    let word = buf.next(|first, n, out| ctr_words::<S>(key, first, n, out));
+                    *x = if Self::WIDE {
+                        S::F::from_u64(word)
+                    } else {
+                        from_monty::<S::F>(word >> 1, inv)
+                    };
+                }
+            }
+            Source::ChaCha { key, buf } => {
+                let mut word =
+                    || u64::from(buf.next(|first, n, out| chacha_words(key, first, n, out)));
+                for x in out.iter_mut() {
+                    *x = loop {
+                        if Self::WIDE {
+                            // `next_u64`: two keystream words, the first low.
+                            let lo = word();
+                            let v = lo | (word() << 32);
+                            if v < p {
+                                break S::F::from_u64(v);
+                            }
+                        } else {
+                            // `next_u32 >> 1`.
+                            let v = word() >> 1;
+                            if v < p {
+                                break from_monty::<S::F>(v, inv);
+                            }
+                        }
+                    };
+                }
+            }
         }
     }
 
@@ -330,10 +384,15 @@ fn element_word<F: PrimeField64>(u: F) -> u64 {
     }
 }
 
-/// The KoalaBear element of Montgomery form `m < p`: `m · 2^{-32}`.
-fn from_monty<F: PrimeField64>(m: u64) -> F {
-    let r = F::from_u64((1u64 << 32) % F::ORDER_U64);
-    F::from_u64(m) * r.inverse()
+/// `2^{-32} mod p` (KoalaBear's Montgomery factor; on Goldilocks unused).
+fn monty_inv<F: PrimeField64>() -> F {
+    F::from_u64((1u64 << 32) % F::ORDER_U64).inverse()
+}
+
+/// The KoalaBear element of Montgomery form `m < p`: `m · 2^{-32}`, with
+/// `inv` = [`monty_inv`].
+fn from_monty<F: PrimeField64>(m: u64, inv: F) -> F {
+    F::from_u64(m) * inv
 }
 
 /// Runs `f(i, piece)` on the `i`-th `chunk`-long piece of `out`: spread over

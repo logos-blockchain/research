@@ -2,6 +2,7 @@
 //! in order, from the attempt's root, each serving one purpose in the draw
 //! order of §12.6.
 
+use p3_field::PrimeCharacteristicRing;
 use pq_primitives::Suite;
 use pq_prover::{BulkRng, ProofRng};
 
@@ -40,7 +41,9 @@ impl<S: Suite> Forks<S> {
 /// `n` successive elements of `rng`.
 pub fn elements<S: Suite>(rng: &mut ProofRng<S>, n: usize) -> Vec<S::F> {
     nested_phase!(Randomness);
-    (0..n).map(|_| rng.next_element()).collect()
+    let mut out = vec![S::F::ZERO; n];
+    rng.fill_elements(&mut out);
+    out
 }
 
 /// A matrix of `rows` × `width` successive elements of `rng`, row by row.
