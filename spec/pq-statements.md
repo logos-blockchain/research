@@ -1176,7 +1176,9 @@ them (next note). The public values of the proof are the public inputs and outpu
 product path. The non-ZK configurations of plan 2b (the suite's own proof hash, and the
 Keccak test configuration) stay unbound: they are the like-for-like benchmark baseline,
 pinned byte for byte, and are not a product path. A byte input reaches their proofs
-only as its public-value elements, which do not encode its length.
+only as its public-value elements, which do not encode its length. Prover B (§12)
+absorbs the same items with a protocol string between items 2 and 3 and its own
+configuration list as item 3 (§12.2).
 
 *Note (non-normative): what Plonky3 absorbs next* (`p3-batch-stark` at the revision of
 §1.1). The prover (`batch-stark/src/prover.rs:269`) and the verifier
@@ -2480,3 +2482,165 @@ secure source (the OS entropy, or a CSPRNG seeded from it).
   not one of them: its nonce derives from the slot and `reward_randomness` (R3).
 - **Proof level.** Every claim assumes the zero-knowledge of the proof, which plan 2
   establishes (the security review's §3 rows 53–57 and findings Z1–Z4, Z8).
+
+## 12. Prover B
+
+### 12.1 Scope
+
+Prover B proves the AIR of each statement with its own protocol. The AIR is prover A's,
+the `pq-circuit` AIR: its constraints, its periodic and preprocessed columns, and its bus
+interactions. The proof hash (leaf sponge and node compression), the transcript (the
+duplex), the salts, the RNG hedge and the bulk generators are those of §1.5. Several
+candidate protocols share §12.2–§12.6 and differ in the low-degree test (the IOPP); each
+candidate has its own subsection (§12.7 FRI). The statement IDs are those of §2.6 O6: an
+A proof and a B proof of one statement prove the same relation under the same ID, and
+their transcripts part at the first element after item 2 (§12.2).
+
+### 12.2 Binding
+
+B's transcript is the duplex of §1.5. Before any prover message it absorbs §2.6 O6
+items 1–5, in the layout of O6 (each item length-prefixed: a byte string `b` as
+`[|b|] ‖ bytes_to_elems(b)`, `|b|` its *byte* length as one element; a list as its
+element count, then its elements), with two changes:
+
+- **Protocol string.** Between items 2 and 3 it absorbs the candidate's protocol
+  string, an ASCII byte string `b = "logos-pq/prover-b/<candidate>/v1"`, as
+  `[|b|] ‖ bytes_to_elems(b)`: `"logos-pq/prover-b/fri/v1"` (24 bytes),
+  `"logos-pq/prover-b/stir/v1"` and `"logos-pq/prover-b/whir/v1"` (25 bytes each; the
+  last two reserved). They are `PROVER_B_PROTOCOLS` of `pq-primitives`.
+- **Configuration.** Item 3 is B's list, an integer below `p` as one element each, in
+  this order, prefixed by its element count `13 + n_iopp`:
+
+  `[protocol, k, log_blowup, num_queries, pow_lookup, pow_ood, pow_batch, pow_commit,
+  pow_query, batching, salt_elems, cap_height, n_iopp, iopp_params…]`
+
+  - `protocol`: the candidate, `1` = FRI, `2` = STIR, `3` = WHIR (`2` and `3`
+    reserved); it names the candidate of the protocol string;
+  - `k`: the extension degree; `log_blowup`: `log2` of the blowup; `num_queries`: the
+    number of queries;
+  - `pow_lookup`, …, `pow_query`: the proof-of-work bits of each grinding site, in
+    transcript order (lookup, out-of-domain, batch, commit, query); `pow_commit`
+    applies to every commit round of the IOPP;
+  - `batching`: `0` if a random linear combination takes the powers `1, α, α², …` of one
+    challenge `α`, `1` if it takes independent challenges, one per term. It applies to
+    both the constraint combination and the DEEP batch (§12.6);
+  - `salt_elems`: `SALT_ELEMS`, the salt elements of each leaf of a private tree
+    (§12.3); `cap_height`: the Merkle cap height `c` (§12.3);
+  - `n_iopp`, then `iopp_params`: the candidate's own parameter list and its length
+    (FRI: `[log_arity, log_final_len, input_coset_leaves]`, `n_iopp = 3`, §12.7).
+
+  The order `salt_elems, cap_height` is the reverse of A's (`cap_height, SALT_ELEMS`,
+  O6 item 3). This is harmless: the two lists are never read as one another, since the
+  protocol string precedes B's list only, and for FRI their lengths differ as well (13
+  in A, `13 + n_iopp = 16` in B).
+
+Items 4 and 5 are O6's: B's circuit digest is A's for the same statement and suite (the
+same AIR), and the verifier rejects a byte input of another length before absorbing
+anything. As in A, the prover and the verifier build the binding from the statement ID,
+the suite, the configuration, the AIR and the byte inputs, never from the proof. B's own
+absorptions follow, in the order of §12.6.
+
+*Separation from prover A.* For one statement and suite, A and B absorb the same items 1
+and 2. The element after item 2 is `13` in A (item 3's element count: A's item 3 is a
+list of 13 elements) and `|b|` in B, and every B protocol string has `|b| ≠ 13` (24 or
+25). Items 1–2 are length-prefixed, so two bindings of different statements or suites
+already differ within them. The binding is absorbed before any sample, so the first
+duplex that absorbs the differing element has different inputs in A and B (the blocks
+before it are equal), and a B transcript never equals an A transcript. The protocol
+strings are also distinct from the statement IDs and the suite names
+(`protocol_strings_are_disjoint_from_statement_ids` of `pq-prover` checks both claims
+in every suite).
+
+### 12.3 Commitments
+
+A *round* commits several matrices of one height `N` (a power of two) in one Merkle
+tree; the matrices of each round and their order are fixed (§12.6). Row `i` of a
+committed matrix holds its values at the `i`-th point of its evaluation domain in
+natural order, `s · ω^i`, with `ω` of order `N` and the shift `s` of §12.6. An extension
+element in a row is its `k` coordinates in Plonky3's basis order (`BasedVectorSpace`).
+
+- **Leaves.** Leaf `i` (`0 ≤ i < N`) is the proof-leaf sponge of §1.5 (capacity
+  `[len, tag(PROOF_LEAF_V1)]`) over the concatenation, in the round's matrix order, of
+  each matrix's row `i`, followed by the leaf's `SALT_ELEMS` salt elements (§12.5). A
+  public tree (the preprocessed columns) has no salt: its leaf is the rows alone.
+- **Coset leaves.** With `input_coset_leaves` (FRI, fold arity `a = 2^{log_arity}`,
+  §12.7), every tree the IOPP opens at its input has `N/a` leaves: leaf `j`
+  (`0 ≤ j < N/a`) holds the `a` rows `j, j + N/a, …, j + (a − 1)·N/a`, whose points are
+  the first FRI fold coset of row `j`'s point (they have the same `a`-th power), in
+  bit-reversed order: position `u` holds row `j + rev(u)·N/a`, `rev` the reversal of
+  `log2 a` bits, so positions `2v` and `2v + 1` are a pair `±x`. The leaf is the sponge
+  over the `a` row concatenations in position order, then one salt of `SALT_ELEMS`
+  elements (none in a public tree).
+- **Nodes.** A tree of `L` leaves (a power of two) has levels `0, …, log2 L`: level `0`
+  is the leaf digests, and node `m` of level `ℓ + 1` is `compress(n_ℓ(2m),
+  n_ℓ(2m + 1))`, the node compression of §1.5 (Jive_2 with lane `2D` set to `1`).
+- **Cap.** The commitment is the cap of height `c' = min(c, log2 L)` (the configured
+  `cap_height` clamped to the tree height): the `2^{c'}` nodes of level `log2 L − c'`,
+  in index order (the root at `c' = 0`). The transcript observes it as its digests in
+  order (§1.5).
+- **Multi-opening.** The opened leaves are a sorted, deduplicated set of leaf indices
+  (query positions that fall in one leaf are opened once). The prover sends:
+  1. the leaves' contents and salts (each leaf its rows, then its salt; no salt in a
+     public tree), in index order;
+  2. then the minimal set of sibling digests, level by level from the leaves (level
+     `0`) up to level `log2 L − c' − 1`, and within a level in index order. The *path
+     set* of a level is its nodes that are opened leaves or ancestors of one; a node of
+     the level is sent iff its parent has exactly one child on the path set and the node
+     is the other child.
+
+  The verifier hashes the leaves, recomputes the path set level by level from them and
+  the siblings, and accepts iff the nodes it reaches at level `log2 L − c'` equal the
+  cap's entries at their indices.
+
+### 12.4 Proof encoding
+
+A proof is a byte string: the prover's messages in the order of §12.6, each encoded as
+follows.
+
+- **Elements.** A base element is its canonical integer `[x]`, little-endian, at a fixed
+  width: 8 bytes on Goldilocks, 4 bytes on KoalaBear. The decoder rejects `[x] ≥ p`. An
+  extension element is its `k` coordinates in `BasedVectorSpace` order, a digest its `D`
+  elements, a cap its digests in order, and a proof-of-work witness one base element.
+- **Lengths.** A variable length is an unsigned LEB128 integer (7 bits per byte, low
+  group first, the high bit set on every byte but the last), in its minimal form: the
+  decoder rejects a non-minimal one (a last byte `0x00` after another byte). A length
+  that the configuration fixes (row widths, `SALT_ELEMS`, the number of grinding
+  witnesses, the IOPP's layer and final-polynomial sizes) is not encoded. The lengths
+  that depend on the query positions (the number of opened leaves and of sibling
+  digests of each multi-opening) are encoded.
+- **Rejections.** The decoder rejects trailing bytes and any length that disagrees with
+  the configuration (more opened leaves than `num_queries`, more siblings than
+  `num_queries · (log2 L − c')`). A verifier decodes the whole proof before absorbing
+  anything, then checks each encoded length against the query positions it samples, and
+  rejects on a mismatch.
+
+Every proof thus has one encoding (canonical elements, minimal lengths, no trailing
+bytes), and a malformed proof is rejected before any transcript permutation.
+
+### 12.5 Randomness of an attempt
+
+The attempt root is the hedge stream of §1.5 (*RNG hedge*), over `binding ‖ [a] ‖
+public values ‖ witness ‖ bytes_to_elems(e)` as there. B's hedge `binding` is B's O6
+items 1–5 exactly as its transcript absorbs them (§12.2), the protocol string included;
+the public values are those B absorbs (§12.6). The root is used only for the forks
+below: B forks, in this order, five bulk generators (§1.5, *Bulk randomness*), each
+seeded with the next 32 bytes of the root's `fill_bytes`:
+
+1. trace masks: the main trace and the LogUp trace randomizers;
+2. quotient masks;
+3. the randomizer polynomial;
+4. Merkle salts of the input trees;
+5. Merkle salts of the IOPP's trees.
+
+Each generator serves its purpose only, in a fixed draw order stated per purpose: the
+masks and the randomizer polynomial in the order of §12.6; the salts tree by tree in
+commitment order, within a tree leaf by leaf in index order, `SALT_ELEMS` successive
+elements per leaf. The choice between counter-mode Poseidon2 and ChaCha12 is a prover
+setting per suite, not bound, as in A. A retry is a new attempt (counter `a + 1`, fresh
+`e`), so all five forks are fresh.
+
+B therefore has five bulk generators per attempt: the per-attempt count of §1.5's
+computational terms (one per bulk generator; A has three) is five for B. B has no
+ChaCha12 inside a PCS, so the hiding-PCS term of §1.5 does not apply to B. The
+preprocessed tree is unsalted, being public, so B has no public root and no verifying-key
+generator.

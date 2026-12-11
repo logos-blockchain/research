@@ -21,6 +21,21 @@ use p3_field::{BasedVectorSpace, PrimeCharacteristicRing, PrimeField64};
 
 use crate::suite::{Digest, Dst, Suite};
 
+/// Prover B's protocol string of the FRI candidate (spec §12.2, protocol
+/// element `1`), absorbed between items 2 and 3 of the binding as
+/// `[|b|] ‖ bytes_to_elems(b)`, `|b|` its byte length.
+pub const PROVER_B_FRI: &str = "logos-pq/prover-b/fri/v1";
+/// Prover B's protocol string of the STIR candidate (spec §12.2, protocol
+/// element `2`, reserved).
+pub const PROVER_B_STIR: &str = "logos-pq/prover-b/stir/v1";
+/// Prover B's protocol string of the WHIR candidate (spec §12.2, protocol
+/// element `3`, reserved).
+pub const PROVER_B_WHIR: &str = "logos-pq/prover-b/whir/v1";
+/// Prover B's protocol strings, entry `i` that of protocol element `i + 1`
+/// (spec §12.2). None has a byte length of 13, the element count that
+/// starts prover A's item 3.
+pub const PROVER_B_PROTOCOLS: [&str; 3] = [PROVER_B_FRI, PROVER_B_STIR, PROVER_B_WHIR];
+
 /// Elements of data per proof-sponge block: `R − 1 = W − D − 1` (7 on
 /// Goldilocks, 14 on KoalaBear).
 pub const fn proof_rate<S: Suite>() -> usize {
