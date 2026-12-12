@@ -10,8 +10,9 @@
 //!   degree, the blowup, the queries, each proof-of-work site, the
 //!   batching, the salt and the cap height; `FriParams`: the arity, the
 //!   final length and the input coset leaves);
-//! - another byte input (`msg`, `k_part_one`, `k_part_two`), or one a
-//!   trailing zero byte shorter or longer (31 or 33 bytes, 15 or 17 bytes);
+//! - another byte input (`msg`, `k_part_one`, `k_part_two`), or one a byte
+//!   shorter (its last byte dropped) or longer (a zero byte appended): 31
+//!   or 33 bytes, 15 or 17 bytes;
 //! - a preprocessed commitment supplied with the proof (B's proof never
 //!   carries one: the verifier's own key is the only one it reads).
 //!
@@ -252,7 +253,9 @@ where
         }
 
         // Another suite of the field: the same statement, its own honest
-        // instance.
+        // instance. The proof hash differs too, so this rejection does not
+        // isolate the suite name; `suite_name_binds` (`tests/transcript.rs`)
+        // does, on the binding alone.
         let inst2 = instances::<S2>().swap_remove(index);
         assert_eq!(inst2.id, inst.id);
         let other = Prepared::<S2, EF, Fri>::new(inst2.id, (inst2.circuit)(), b.clone(), p)

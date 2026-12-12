@@ -8,15 +8,15 @@
 //!   in every basis direction, for 100 seeds, and it is in the DEEP
 //!   polynomial: `f`'s coefficient of `X^{T−1}` is `R_EF`'s (every other
 //!   term has degree `< T − 1`), with every coordinate nonzero.
-//! - `retry_on_forced_zeta`, `retry_on_forced_logup_zero` (Review Focus 3,
-//!   S11): `ζ` forced into `H′` or the LDE coset, or the LogUp
+//! - `retry_on_forced_zeta`, `retry_on_forced_logup_zero` (the restart
+//!   loop): `ζ` forced into `H′` or the LDE coset, or the LogUp
 //!   challenge forced onto a fingerprint (the real `ZeroDenominator` path),
 //!   on the first `n` attempts: the prover retries with fresh randomness,
 //!   the proof verifies and carries none of the rejected values; at
 //!   `n = 7` the eighth attempt succeeds, at `n = 8` it is
 //!   `Err(TooManyRetries)`, no panic.
 //! - `budget_refused_when_queries_exceed_mask`, `salt_rule_refused_at_kb_2_24`
-//!   (Review Focus 4): the leakage budget and the D4 salt rule fail closed,
+//!   (failing closed): the leakage budget and the D4 salt rule fail closed,
 //!   at configuration time, at their exact boundaries.
 //! - `revealed_values_are_uniform` (release, ignored by default): over 4 000
 //!   proofs each of two witnesses of the gate circuit, the opened values at

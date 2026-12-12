@@ -8,7 +8,8 @@
 //! - query indices are capped at 24 bits on KoalaBear;
 //! - the binding is §12.2's layout, rejects byte inputs of another length,
 //!   and parts from prover A's at the element after item 2 (`13` in A, `|b|`
-//!   in B), so neither binding is a prefix of the other.
+//!   in B), so neither binding is a prefix of the other; the suite name
+//!   alone moves it (two suites of one field part inside item 2).
 
 use p3_field::{ExtensionField, PrimeCharacteristicRing, PrimeField64};
 use pq_primitives::{
@@ -389,6 +390,39 @@ fn b_and_a_bindings_differ() {
         b_and_a_differ::<KbP2>(k, 5);
         b_and_a_differ::<KbRpo>(k, 5);
     }
+}
+
+/// The suite name alone moves the binding: two suites of one field, with
+/// the same statement, configuration, circuit digest and byte inputs, give
+/// bindings that first differ inside item 2 (the suite name) and agree
+/// after it.
+fn suite_binds<S: Suite, S2: Suite<F = S::F>>(k: usize, salt_elems: usize) {
+    assert_eq!(S::DIGEST_LEN, S2::DIGEST_LEN);
+    let d = digest::<S>(11);
+    let cfg = fri_config(k, salt_elems);
+    let msg = [5u8; 32];
+    let id = StatementId::ZK_TRANSFER;
+    let one = binding::<S>(id, &cfg, &d, &[&msg]).expect("binding");
+    let two = binding::<S2>(id, &cfg, &d, &[&msg]).expect("binding");
+    let (p1, p2) = (
+        Binding::<S::F>::statement_prefix::<S>(&id).len(),
+        Binding::<S::F>::statement_prefix::<S2>(&id).len(),
+    );
+    let item1 = 1 + bytes_to_elems::<S::F>(id.name().as_bytes()).len();
+    let first = one
+        .iter()
+        .zip(&two)
+        .position(|(x, y)| x != y)
+        .expect("the bindings differ");
+    assert!(item1 <= first && first < p1.min(p2), "{first}");
+    assert_eq!(&one[..item1], &two[..item1]);
+    assert_eq!(&one[p1..], &two[p2..]);
+}
+
+#[test]
+fn suite_name_binds() {
+    suite_binds::<GlP2, GlRpo>(3, 3);
+    suite_binds::<KbP2, KbRpo>(5, 5);
 }
 
 /// With the operation log: a prover that grinds and a verifier that checks

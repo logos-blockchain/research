@@ -1,7 +1,9 @@
 //! A fuzzer over prover B's proof bytes (FRI, spec §12.4, §12.7): every
 //! mutant of an honest proof is rejected, and the verifier never panics.
 //!
-//! For ZKTransfer, PoL and PoQ (core role) on each suite, an honest proof
+//! For ZKTransfer, PoL and PoQ on each suite (PoQ in its core role only:
+//! its three roles are one circuit, so one role covers its proof's
+//! layout), an honest proof
 //! is cut into its fields in the order of the encoding (the caps, the
 //! proof-of-work witnesses, the values at `ζ` and `ζ·g`, FRI's caps,
 //! witnesses, final polynomial and layer openings, the input trees'

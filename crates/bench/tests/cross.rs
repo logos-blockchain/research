@@ -334,6 +334,28 @@ fn a_rejects_bytes<P: serde::de::DeserializeOwned, E>(
 
 /// The honest vectors under A and B, and each prover's proofs given to the
 /// other's verifier.
+/// One statement case `c`: A (`a`) and B (`b`) each prove and verify it,
+/// agree on its outputs, and each rejects the other's proof (`label` names
+/// the case).
+macro_rules! exchange {
+    ($a:expr, $b:expr, $c:expr, $label:expr) => {{
+        let (a, b, c, label) = (&$a, &$b, $c, $label);
+        let (pa, out_a) = a.prove(&c.public, &c.witness).expect("A proves");
+        a.verify(&c.public, &out_a, &pa).expect("A verifies");
+        let (pb, out_b) = b.prove(&c.public, &c.witness).expect("B proves");
+        b.verify(&c.public, &out_b, &pb).expect("B verifies");
+        assert_eq!(out_a, c.outputs);
+        assert_eq!(out_b, c.outputs);
+        let a_bytes = postcard::to_allocvec(&pa).expect("serialize");
+        rejected(&format!("{label}: A's proof to B"), || {
+            b.verify(&c.public, &c.outputs, &a_bytes)
+        });
+        a_rejects_bytes(&format!("{label}: B's proof to A"), &pb, |proof| {
+            a.verify(&c.public, &c.outputs, proof)
+        });
+    }};
+}
+
 macro_rules! vectors_tests {
     ($s:ty, $ef:ty, $w:literal, $d:literal, $salt:literal) => {
         type S = $s;
@@ -345,61 +367,23 @@ macro_rules! vectors_tests {
             let (b, p) = b_zk_params::<S>();
             let name = S::NAME;
 
-            // ZKTransfer.
-            let a = ZkTransfer::<S, EF, $w, $d, $salt>::new(a_params(k)).expect("A");
-            let bt = BTransfer::<S, EF>::new(b.clone(), p).expect("B");
-            let c = &v.transfer;
-            let (pa, out_a) = a.prove(&c.public, &c.witness).expect("A proves");
-            a.verify(&c.public, &out_a, &pa).expect("A verifies");
-            let (pb, out_b) = bt.prove(&c.public, &c.witness).expect("B proves");
-            bt.verify(&c.public, &out_b, &pb).expect("B verifies");
-            assert_eq!(out_a, c.outputs);
-            assert_eq!(out_b, c.outputs);
-            let a_bytes = postcard::to_allocvec(&pa).expect("serialize");
-            rejected(&format!("{name} transfer: A's proof to B"), || {
-                bt.verify(&c.public, &c.outputs, &a_bytes)
-            });
-            a_rejects_bytes(&format!("{name} transfer: B's proof to A"), &pb, |proof| {
-                a.verify(&c.public, &c.outputs, proof)
-            });
-
-            // PoL.
-            let a = ZkPol::<S, EF, $w, $d, $salt>::new(a_params(k)).expect("A");
-            let bp = BPol::<S, EF>::new(b.clone(), p).expect("B");
-            let c = &v.pol;
-            let (pa, out_a) = a.prove(&c.public, &c.witness).expect("A proves");
-            a.verify(&c.public, &out_a, &pa).expect("A verifies");
-            let (pb, out_b) = bp.prove(&c.public, &c.witness).expect("B proves");
-            bp.verify(&c.public, &out_b, &pb).expect("B verifies");
-            assert_eq!(out_a, c.outputs);
-            assert_eq!(out_b, c.outputs);
-            let a_bytes = postcard::to_allocvec(&pa).expect("serialize");
-            rejected(&format!("{name} pol: A's proof to B"), || {
-                bp.verify(&c.public, &c.outputs, &a_bytes)
-            });
-            a_rejects_bytes(&format!("{name} pol: B's proof to A"), &pb, |proof| {
-                a.verify(&c.public, &c.outputs, proof)
-            });
-
+            exchange!(
+                ZkTransfer::<S, EF, $w, $d, $salt>::new(a_params(k)).expect("A"),
+                BTransfer::<S, EF>::new(b.clone(), p).expect("B"),
+                &v.transfer,
+                format!("{name} transfer")
+            );
+            exchange!(
+                ZkPol::<S, EF, $w, $d, $salt>::new(a_params(k)).expect("A"),
+                BPol::<S, EF>::new(b.clone(), p).expect("B"),
+                &v.pol,
+                format!("{name} pol")
+            );
             // PoQ, every role.
             let a = ZkPoq::<S, EF, $w, $d, $salt>::new(a_params(k)).expect("A");
             let bq = BPoq::<S, EF>::new(b, p).expect("B");
             for (role, c) in v.poq.iter().enumerate() {
-                let (pa, nf_a) = a.prove(&c.public, &c.witness).expect("A proves");
-                a.verify(&c.public, &nf_a, &pa).expect("A verifies");
-                let (pb, nf_b) = bq.prove(&c.public, &c.witness).expect("B proves");
-                bq.verify(&c.public, &nf_b, &pb).expect("B verifies");
-                assert_eq!(nf_a, c.outputs);
-                assert_eq!(nf_b, c.outputs);
-                let a_bytes = postcard::to_allocvec(&pa).expect("serialize");
-                rejected(&format!("{name} poq {role}: A's proof to B"), || {
-                    bq.verify(&c.public, &c.outputs, &a_bytes)
-                });
-                a_rejects_bytes(
-                    &format!("{name} poq {role}: B's proof to A"),
-                    &pb,
-                    |proof| a.verify(&c.public, &c.outputs, proof),
-                );
+                exchange!(a, bq, c, format!("{name} poq {role}"));
             }
         }
     };
