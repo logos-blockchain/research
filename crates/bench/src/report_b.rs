@@ -606,9 +606,10 @@ pub fn summary(b: &[Record]) -> String {
         .collect();
     let mut s = String::new();
     let count = |col: &str, v: &str| own.iter().filter(|r| r.get(col) == v).count();
+    let baseline: Vec<&Record> = b.iter().filter(|r| r.get("status") == "baseline").collect();
     let _ = writeln!(
         s,
-        "- Rows: {} measured by the run, {} copies of a configuration measured under another key, {} infeasible, {} unbuildable.",
+        "- Rows: {} measured by the run, {} copies of a configuration measured under another key, {} infeasible, {} unbuildable, and {} baseline rows ({} measured, {} copies).",
         own.len(),
         b.iter()
             .filter(|r| measured(r) && !r.get("measured_as").is_empty())
@@ -616,6 +617,15 @@ pub fn summary(b: &[Record]) -> String {
         b.iter().filter(|r| r.get("status") == "infeasible").count(),
         b.iter()
             .filter(|r| r.get("status") == "unbuildable")
+            .count(),
+        baseline.len(),
+        baseline
+            .iter()
+            .filter(|r| r.get("measured_as").is_empty())
+            .count(),
+        baseline
+            .iter()
+            .filter(|r| !r.get("measured_as").is_empty())
             .count(),
     );
     let _ = writeln!(

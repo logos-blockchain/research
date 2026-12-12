@@ -332,8 +332,6 @@ fn a_rejects_bytes<P: serde::de::DeserializeOwned, E>(
     });
 }
 
-/// The honest vectors under A and B, and each prover's proofs given to the
-/// other's verifier.
 /// One statement case `c`: A (`a`) and B (`b`) each prove and verify it,
 /// agree on its outputs, and each rejects the other's proof (`label` names
 /// the case).
