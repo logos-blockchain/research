@@ -1,6 +1,6 @@
 //! PoQ's negatives (`tests/poq.rs`, spec §8, §2.6 O1, O3, O4, O5).
 //!
-//! - Boundaries (Review Focus 4): `pol_sl` equal to the first and to the
+//! - Boundaries: `pol_sl` equal to the first and to the
 //!   last window slot, `index = quota − 1`, the quotas of the other roles
 //!   unconstrained (`< p` only, Q0): accepted; N1e `index = quota`, a
 //!   selected quota of `2^20`: rejected. A PoW ticket integer equal to the
@@ -291,7 +291,7 @@ fn lane_tampered<S: AirSuite>(
         .expect("trace")
 }
 
-/// Review Focus 4: `pol_sl` equal to the first, then the last, window slot;
+/// Boundaries: `pol_sl` equal to the first, then the last, window slot;
 /// `index = quota − 1`; the other roles' quotas at `p − 1` (only `< p`, Q0):
 /// accepted. N1e `index = quota` and a selected quota of `2^20`: rejected
 /// by Q2's range checks.

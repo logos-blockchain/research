@@ -37,7 +37,7 @@
 //! (`registered`, `leader`, `pow_wins`); only the role check reads them, and
 //! with one-hot flags it is `bit(role) = 1`, the circom's `:185-188`. The
 //! two other bits are unconstrained, so the unselected branches may hold
-//! any data of the statement's shape (completeness, Review Focus 3). Every
+//! any data of the statement's shape (completeness). Every
 //! range check (limbs, borrows, differences, canonical decompositions) is
 //! unconditional, whatever the role.
 //!
@@ -746,8 +746,8 @@ pub enum PoqProveError<P = ProveError> {
 /// Why [`verify_poq`] rejected a proof.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PoqVerifyError {
-    /// A public input or the output has no encoding (Review Focus 5: an
-    /// `Err`, never a panic).
+    /// A public input or the output has no encoding (an `Err`, never a
+    /// panic).
     Malformed(PublicEncodingError),
     /// The circuit's verifier rejected the proof.
     Verify(VerifyError),

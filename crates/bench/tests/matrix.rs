@@ -67,7 +67,7 @@ fn check_row(row: &Row) {
             let fri = row.fri.expect("a configuration");
             let report = &row.reports[Regime::ALL.iter().position(|r| *r == regime).unwrap()];
             assert!(report.passes_128, "{:?}", row.spec);
-            // The ruling: D4 and the salt check, not soundness alone.
+            // Feasible means D4 and the salt check too, not soundness alone.
             assert!(report.zk.passes_128 && report.zk.salts_ok, "{:?}", row.spec);
             assert!(
                 report.zk.salt_bits >= TARGET_BITS + report.zk.log2_leaves,

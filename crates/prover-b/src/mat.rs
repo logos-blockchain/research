@@ -1,5 +1,5 @@
-//! The matrix type of prover B: Plonky3's row-major matrix (ruling 3:
-//! `p3-matrix` for matrices).
+//! The matrix type of prover B: Plonky3's row-major matrix (B takes
+//! `p3-matrix` for matrices only).
 
 use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
 use pq_circuit::Trace;

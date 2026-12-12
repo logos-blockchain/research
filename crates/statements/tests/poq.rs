@@ -431,7 +431,7 @@ fn not_leader_fails<S: Suite>() {
     }
 }
 
-/// Review Focus 3, at the freeze: the greatest nullifier (`next_nf = 0`) is
+/// At the freeze: the greatest nullifier (`next_nf = 0`) is
 /// accepted, the sentinel `(0, 0)` as low leaf included.
 fn unspent_at_freeze_next_nf_zero_accepted<S: Suite>() {
     let (mut p, mut w) = build::<S>(Leader);

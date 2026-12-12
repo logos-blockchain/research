@@ -17,7 +17,7 @@
 //!   verify against another public vector, a public vector of another
 //!   length, or another circuit.
 //! - The layout compiler refuses a bus whose ids have two sources or whose
-//!   counts do not sum to zero (Review Focus 1).
+//!   counts do not sum to zero.
 //! - A wire of another builder (or of another builder's circuit) is
 //!   refused, at an index the builder also has.
 //!

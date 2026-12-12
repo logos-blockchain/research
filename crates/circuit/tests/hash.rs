@@ -11,7 +11,7 @@
 //!   `pq_circuit::mutations`), a non-boolean bit with both Link constraints
 //!   satisfied by construction, and a port-bound input lane changed (a
 //!   witness, a public, a constant) are rejected.
-//! - Review Focus 2: a kb-p2 schedule whose permutations fill the power-of-
+//! - A kb-p2 schedule whose permutations fill the power-of-
 //!   two height exactly proves, and no next-row selector is set on the last
 //!   row.
 //! - Every data lane of every call kind has a binding (handover 3).

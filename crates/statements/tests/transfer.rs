@@ -126,7 +126,7 @@ fn exact_balance_has_no_excess<S: Suite>() {
     assert_eq!(out, recompute::<S>(&p, &w));
 }
 
-/// Review Focus 2: an inactive input needs no Merkle path.
+/// An inactive input needs no Merkle path.
 fn inactive_input_needs_no_path<S: Suite>() {
     let (p, mut w) = build::<S>(2, 3);
     let expected = check_transfer::<S>(&p, &w).unwrap();

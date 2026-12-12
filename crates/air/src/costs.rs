@@ -633,7 +633,7 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
             **Prove times at 2^8 since the periodic columns (historical \
             records, not this run's).** The numbers below are fixed records \
             of commits `b25dff9` (preprocessed constants) and `081a9af`, and \
-            of two re-runs of 2^8 during plan 2b Task 9 (same machine, median \
+            of two later re-runs of 2^8 (same machine, median \
             of 3 each); regenerating this table does not re-measure them. At \
             2^10 and 2^12 the prove times of `081a9af` are within ±5 % of \
             `b25dff9`'s; at 2^8 some rose:\n\n\
@@ -653,8 +653,8 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
             tried, one scalar suite permutation each; it depends on the \
             transcript, which changed with the AIR. At 2^8 it went from \
             30 914 to 3 497 on gl-p2, from 18 235 to 79 506 on gl-rpo and \
-            from 74 151 to 214 849 on kb-p2 (`b25dff9` against plan 2b Task \
-            9, the same instances, one proof each). That matches the \
+            from 74 151 to 214 849 on kb-p2 (`b25dff9` against the later \
+            re-runs, the same instances, one proof each). That matches the \
             direction of every one-thread change, but not the gl-p2 pool \
             rise (+11–15 % while its grinding fell 9×); the residual cause \
             is unconfirmed. The Keccak reference times at 2^8 did not rise (gl-rpo 98.4 → \

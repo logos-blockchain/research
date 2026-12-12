@@ -437,7 +437,7 @@ fn labels_name_their_basis() {
         assert_eq!(reports[1].label, jb_label);
         assert_eq!(reports[2].label, Regime::Conjectured.label());
     }
-    // S-3 with ruling B1: one birthday term.
+    // S-3: the birthday events counted as one term.
     assert!(COMPOSITION_LABEL.contains("additive"));
     assert!(COMPOSITION_LABEL.contains("counted once at the smallest"));
     // S-5: the kb-rpo design level.

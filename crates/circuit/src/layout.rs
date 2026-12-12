@@ -1,6 +1,6 @@
 //! The layout compiler: assigns every gate to a row and every hash call to
 //! its permutation rows, every wire cell to the wire bus with an id and a
-//! count, fills the preprocessed trace, and checks the bus (Review Focus 1).
+//! count, fills the preprocessed trace, and checks the bus.
 //!
 //! # Rows and parts
 //!
@@ -583,7 +583,7 @@ fn inject(entries: &mut [Vec<Entry>], faults: &[LayoutFault]) {
     }
 }
 
-/// Review Focus 1: every wire on the bus has exactly one source, every
+/// The bus check: every wire on the bus has exactly one source, every
 /// other entry is a use of count `−1`, and its counts sum to zero.
 ///
 /// # Panics

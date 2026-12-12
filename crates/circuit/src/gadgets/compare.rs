@@ -83,8 +83,8 @@ pub fn lt_bit<S: AirSuite>(b: &mut CircuitBuilder<S>, a: &RangedLimbs, c: &Range
 }
 
 /// `a < c` on `m`-bit limbs, required: the strict [`borrow_chain`] with the
-/// last borrow constrained 0 (the constant 0 in the last column; ruling
-/// R1). Same precondition. Returns the chain's wires (negative tests).
+/// last borrow constrained 0 (the constant 0 in the last column, so
+/// that `a < c` holds strictly). Same precondition. Returns the chain's wires (negative tests).
 pub fn assert_lt<S: AirSuite>(
     b: &mut CircuitBuilder<S>,
     a: &RangedLimbs,

@@ -8,7 +8,7 @@
 //!   witnesses (the Core, Leader and Pow vectors);
 //! - a prepared proof verifies with the free `verify_*` (a key derived
 //!   afresh), and a proof of the free `prove_*` with the prepared key;
-//! - Review Focus 5 through `Prepared*::verify`: a changed public output is
+//! - Malformed verifier input through `Prepared*::verify`: a changed public output is
 //!   `Verify(Rejected)`, a public input with no encoding is `Malformed`;
 //! - a `PreparedTransfer` of a non-default shape refuses an instance and
 //!   outputs of the spec's `(4, 8)` slots, prover and verifier side

@@ -89,7 +89,7 @@ fn regeneration_is_byte_identical<S: Suite>() {
     }
 }
 
-/// Review Focus 1: an element string `≥ p` is rejected, not reduced; `p − 1`
+/// An element string `≥ p` is rejected, not reduced; `p − 1`
 /// is read.
 fn element_not_below_p_rejected<S: Suite>() {
     let p = S::F::ORDER_U64;
@@ -146,7 +146,7 @@ suite_tests! {
 
 // ---------------------------------------------------------------- suite mixing
 
-/// Review Focus 5: the `gl-p2` vectors checked as `gl-rpo` (same field,
+/// The `gl-p2` vectors checked as `gl-rpo` (same field,
 /// other permutation) fail every relation.
 #[test]
 fn gl_p2_vectors_fail_as_gl_rpo() {

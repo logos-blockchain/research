@@ -4,9 +4,9 @@
 //! - Completeness: the committed vectors (`vectors/<suite>/poq.json`, one
 //!   case per role) check, and the circuit's key nullifier is `check_poq`'s;
 //!   three honest instances of `build_poq` per role, whose unselected
-//!   branches hold failing data (Review Focus 3): the circuit's role bits
+//!   branches hold failing data (completeness): the circuit's role bits
 //!   are exactly the selected role's.
-//! - Boundaries (Review Focus 4): `pol_sl` equal to the first and to the
+//! - Boundaries: `pol_sl` equal to the first and to the
 //!   last window slot, `index = quota − 1`, the quotas of the other roles
 //!   unconstrained (`< p` only, Q0); N1e `index = quota`, a selected quota
 //!   of `2^20`: rejected. A PoW ticket integer equal to the difficulty loses,
@@ -111,7 +111,7 @@ fn vectors_check<S: AirSuite>() {
 
 /// `build_poq` for each role, seeds 1–3: the circuit accepts, and its role
 /// bits are exactly the selected role's (the unselected branches hold
-/// failing data: Review Focus 3).
+/// failing data: completeness).
 fn random_instances_check<S: AirSuite>() {
     let t = poq_circuit_wires::<S>();
     let bits = [t.wires.registered.bit, t.wires.leader, t.wires.pow_wins];
@@ -134,7 +134,7 @@ fn random_instances_check<S: AirSuite>() {
 }
 
 // ---------------------------------------------------------------------------
-// Malformed public values (Review Focus 5)
+// Malformed public values: an `Err`, never a panic
 
 type Malformed<F> = (PoqPublic<F>, Digest<F>, PublicEncodingError);
 
@@ -191,7 +191,7 @@ fn malformed<S: AirSuite>(p: &PoqPublic<S::F>, kn: &Digest<S::F>) -> Vec<Malform
     cases
 }
 
-/// Review Focus 5: public values with no encoding are an `Err` of the
+/// Public values with no encoding are an `Err` of the
 /// encoder and of `prove_poq`, never a panic.
 fn malformed_public_values_rejected<S: AirSuite, SC: CircuitConfig<S>>(config: &SC) {
     let d = S::DIGEST_LEN;

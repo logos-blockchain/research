@@ -104,7 +104,7 @@ pub fn suite_config<S: ProofHashSuite>() -> S::Config {
 /// Seals the methods of [`CircuitConfig`]: they take a [`sealed::Token`],
 /// which only this crate can construct, so a caller outside it cannot use
 /// this trait to call Plonky3's prover or verifier and skip [`Circuit`]'s
-/// checks (the proof shape before the verifier: Review Focus 5). It does not
+/// checks (the proof shape before the verifier, so that malformed input is an `Err`). It does not
 /// stop a caller from passing [`Circuit::air`] to Plonky3's
 /// `prove_batch` / `verify_batch` directly: that path is Plonky3's own, with
 /// its own checks, and outside this crate's verification API.

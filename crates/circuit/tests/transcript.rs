@@ -7,7 +7,7 @@
 //! - `n6` (release builds; GL³ and KB⁵, the smallest extension of each
 //!   field): an honest ZK proof of each statement (PoQ: the core role) is
 //!   accepted with the honest inputs and rejected — an `Err`, never a panic
-//!   (Review Focus 5) — when verified with, each in turn:
+//!   — when verified with, each in turn:
 //!   - another statement ID (a later version, another statement's);
 //!   - another suite: the proof read as a proof of the other suite of its
 //!     field and verified there;

@@ -66,8 +66,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The Plonky3 crates B's `src/` may use (Global Constraints, ruling 3,
-/// controller reading S22).
+/// The Plonky3 crates B's `src/` may use (the fields, the
+/// permutations, FFTs and matrices, and the AIR and lookup builder traits).
 const PERMITTED_P3: &[&str] = &[
     "p3_field",
     "p3_goldilocks",
@@ -93,7 +93,7 @@ const PROTOCOL_P3: &[&str] = &[
     "p3_sumcheck",
 ];
 
-/// The only file that may use `p3_dft` (ruling 3: FFTs only, through one
+/// The only file that may use `p3_dft` (FFTs only, through one
 /// wrapper).
 const DFT_FILE: &str = "ntt.rs";
 
@@ -101,7 +101,7 @@ const DFT_FILE: &str = "ntt.rs";
 const SYMMETRIC_ITEMS: &[&str] = &["Permutation", "CryptographicPermutation"];
 
 /// What B takes from `p3_lookup`: the builder traits and the symbolic
-/// interaction types (S22), at the crate root or in `p3_lookup::symbolic`.
+/// interaction types, at the crate root or in `p3_lookup::symbolic`.
 const LOOKUP_ITEMS: &[&str] = &[
     "InteractionBuilder",
     "IndexedLookupBuilder",
@@ -117,7 +117,7 @@ const LOOKUP_ITEMS: &[&str] = &[
 /// `p3_lookup` items named explicitly: Plonky3's LogUp and lookup protocol.
 const LOOKUP_PROTOCOL: &[&str] = &["logup", "LogUpGadget", "protocol", "LookupProtocol"];
 
-/// What B takes from `pq_prover` (S17): the randomness, the statement IDs,
+/// What B takes from `pq_prover`: the randomness, the statement IDs,
 /// the byte-input check and the circuit digest. Nothing of A's protocol.
 const PQ_PROVER_ITEMS: &[&str] = &[
     "ProofRng",
@@ -135,7 +135,7 @@ const PQ_AIR_FORBIDDEN: &[&str] = &["config", "costs"];
 const GUARDED_PQ: &[&str] = &["pq_prover", "pq_circuit", "pq_air"];
 
 /// Whether a `pq_circuit` path segment reaches prover A's protocol: the
-/// items of S17 (`Prepared`, `prove`, `suite_config`, `CircuitConfig`,
+/// items of prover A's protocol (`Prepared`, `prove`, `suite_config`, `CircuitConfig`,
 /// `Proof`), every other prove/verify entry point and prepared statement
 /// (`prove_transfer`, `verify_poq`, `PreparedPoq`, `ProveError`, …), the
 /// Keccak test configurations and the cost tables.
@@ -557,7 +557,7 @@ fn check_rooted(file: &str, root: &str, rest: &[String], glob: bool, out: &mut V
             return;
         }
         if root == "p3_dft" && file != DFT_FILE {
-            fail("p3_dft only in src/ntt.rs (ruling 3)");
+            fail("p3_dft only in src/ntt.rs (FFTs only)");
         }
         if root == "p3_symmetric" {
             if glob {
@@ -592,7 +592,7 @@ fn check_rooted(file: &str, root: &str, rest: &[String], glob: bool, out: &mut V
                 .iter()
                 .any(|s| s == "ProofChallenger" || s == "ZkPrepared")
             {
-                fail("prover A's protocol (S17)");
+                fail("prover A's protocol");
             } else if glob {
                 fail("glob import from pq_prover");
             } else if rest
@@ -600,13 +600,13 @@ fn check_rooted(file: &str, root: &str, rest: &[String], glob: bool, out: &mut V
                 .is_some_and(|s| !PQ_PROVER_ITEMS.contains(&s.as_str()))
             {
                 fail(
-                    "pq_prover: only ProofRng, BulkRng, os_entropy, StatementId, ByteInputsError, circuit_digest (S17)",
+                    "pq_prover: only ProofRng, BulkRng, os_entropy, StatementId, ByteInputsError, circuit_digest",
                 );
             }
         }
         "pq_circuit" => {
             if rest.iter().any(|s| pq_circuit_forbidden(s)) {
-                fail("prover A's protocol through pq_circuit (S17)");
+                fail("prover A's protocol through pq_circuit");
             } else if glob {
                 fail("glob import from pq_circuit");
             }
@@ -924,7 +924,7 @@ fn scanner_catches_back_doors() {
         "x.rs",
         "use pq_prover::{BulkRng, ByteInputsError, ProofRng, StatementId, circuit_digest, os_entropy};",
     );
-    // pq_circuit: the S17 items, in groups, renamed, fully qualified, nested.
+    // pq_circuit: prover A's protocol items, in groups, renamed, fully qualified, nested.
     caught("use pq_circuit::Prepared;");
     caught("use pq_circuit::{Trace, suite_config};");
     caught("use pq_circuit::{Circuit, prove::{CircuitConfig as Cfg}};");

@@ -5,9 +5,9 @@
 //!   check, and the circuit's nullifier and commitment digests are
 //!   `check_transfer`'s outputs; honest instances of `build_transfer` with
 //!   `(n_in, n_out)` in `{(1, 1), (4, 8), (2, 5), (0, 1)}` (inactive inputs
-//!   with random keys and paths; no active input at all: Review Focus 3);
+//!   with random keys and paths; no active input at all);
 //!   four inputs of `2^64 − 1` and no output (`excess_value = 4·(2^64 − 1)`,
-//!   Review Focus 4).
+//!   the integer extremes).
 //! - N2a: an inactive input whose limbs are those of `p` (`(1, 2^32 − 1)` /
 //!   `(1, 32512, 0, 0)`), and outputs carrying `p` more than the active
 //!   input: the limb-wise balance holds over the integers, C1 rejects.
@@ -198,7 +198,7 @@ fn carries<S: AirSuite>(
         .collect()
 }
 
-/// Review Focus 4: the integer extremes of C5, accepted. Four inputs of
+/// The integer extremes of C5, accepted. Four inputs of
 /// `2^64 − 1` and no output (`excess_value = 4·(2^64 − 1)`, carries up to
 /// +3); four inputs and four outputs of `2^64 − 1` (`excess_value = 0`);
 /// one input of `2^{b+3}` and eight outputs of `2^b − 1`, whose column 0
@@ -228,7 +228,7 @@ fn extreme_values<S: AirSuite>() {
 // ---------------------------------------------------------------------------
 // Malformed public values
 
-/// Review Focus 5: public values with no encoding are an `Err` of the
+/// Public values with no encoding are an `Err` of the
 /// encoder and of `prove_transfer`, never a panic (`verify_transfer`:
 /// `public_values_bound`, release).
 fn malformed_public_values_rejected<S: AirSuite, SC: CircuitConfig<S>>(config: &SC) {

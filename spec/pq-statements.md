@@ -364,8 +364,7 @@ with, in this order:
    `1, 2, …` for each retry of the replay-and-retry loop (security review Z1, Z4);
 3. the public values: the proof's public-value vector, as Plonky3 absorbs it (§2.6 O6,
    note item 8);
-4. the witness: the circuit's witness vector, in the circuit's fixed order (plan 2c
-   ruling R10). For ZKTransfer and PoL it holds the items of §6.2 and §7.2 in table order
+4. the witness: the circuit's witness vector, in the circuit's fixed order. For ZKTransfer and PoL it holds the items of §6.2 and §7.2 in table order
    (ZKTransfer: every row of input 0, then of inputs 1, 2, 3, then every row of outputs
    0 to 7, then `nonce_randomness`; every slot, active or not): a digest or a secret as
    its elements, a 64-bit integer as its limbs of §2.1, a bit as `0` or `1`, a path as
@@ -502,7 +501,7 @@ the §2.6 O6 binding, with no secret, attempt counter or entropy. The salts are 
 fixed by the statement, the suite and the configuration, and a verifier rebuilds the key
 from them alone; its generators are never drawn from while verifying.
 
-**ChaCha12 in the hiding PCS (accepted, project ruling R5 of plan 2c; normative).**
+**ChaCha12 in the hiding PCS (accepted, a project decision; normative).**
 Prover A runs Plonky3 unpatched, and at the revision of §1.1 its hiding PCS forks a
 `StdRng` (ChaCha12) from the PCS's generator with `StdRng::from_rng`, i.e. keyed by 32
 bytes of that generator's bulk stream (in counter mode 4 Goldilocks or 8 KoalaBear
@@ -1172,7 +1171,7 @@ challenger before Plonky3 starts; Plonky3's own absorptions follow, as Plonky3 m
 them (next note). The public values of the proof are the public inputs and outputs of
 §2.5, so items 1–5 and Plonky3's absorptions together cover the list above.
 
-*Scope (project ruling R11 of plan 2c).* The binding is prover A's, the zero-knowledge
+*Scope.* The binding is prover A's, the zero-knowledge
 product path. The non-ZK configurations of plan 2b (the suite's own proof hash, and the
 Keccak test configuration) stay unbound: they are the like-for-like benchmark baseline,
 pinned byte for byte, and are not a product path. A byte input reaches their proofs
@@ -1213,11 +1212,11 @@ observes its seed into that state rather than resetting it
    which has no proof of work. The FRI layer later observes its own seeds
    (`"p3-fri-pcs"`, `"p3-fri"`) and parameters when it is reached, after `ζ`.
 
-**Keccak-256 in Plonky3's seed (accepted, project ruling R3 of plan 2c; normative).** At
+**Keccak-256 in Plonky3's seed (accepted, a project decision; normative).** At
 the revision of §1.1, Plonky3 computes the 32-byte pattern fingerprint of item 6 with
 Keccak-256 in every prove and every verify, and its seeds (item 6 and the FRI layer's)
 carry such a fingerprint. Apart from the prover's randomness (§1.5: the hiding PCS's
-ChaCha12, plan 2c ruling R5, and the bulk generator, ChaCha12 or Poseidon2 in counter
+ChaCha12, accepted above, and the bulk generator, ChaCha12 or Poseidon2 in counter
 mode, which on the RPO suites is not the suite permutation), this is the only primitive
 other than the suite permutation in proving and verifying, and it is accepted, not patched, as a constant of the protocol's shape: its
 input is the static interaction pattern, a function of the statement, the suite and the

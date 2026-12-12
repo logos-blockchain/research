@@ -63,7 +63,7 @@ pub fn excess_bound_bits(inputs: usize) -> usize {
 }
 
 /// A public value with no encoding, or an `excess_value` no statement can
-/// output (malformed verifier input, Review Focus 5): the encoders return it
+/// output (malformed verifier input): the encoders return it
 /// instead of panicking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PublicEncodingError {

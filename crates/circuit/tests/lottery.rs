@@ -345,7 +345,7 @@ fn wins_matches_native<S: AirSuite>() {
     }
 }
 
-/// Completeness at the largest quotient (Review Focus 4): `v = 2^64 − 1`,
+/// Completeness at the largest quotient (the integer extremes): `v = 2^64 − 1`,
 /// `t0 = t1 = VRF_order − 1` give `v·(t0 + t1·v) = (V − 1)·(2^128 − 2^64)`,
 /// so `q = 2^128 − 2^64 − 1`, the largest quotient of any statement input.
 /// It fits the `128/m` limbs of `q` (§2.6 O3), and the circuit accepts it
@@ -889,7 +889,7 @@ fn rows<S: AirSuite>(n: usize, f: impl FnOnce(&mut CircuitBuilder<S>, &[Wire])) 
     b.build().shape().used_gate_rows
 }
 
-/// Gate rows per gadget (printed with `--nocapture`; the costs of Task 9).
+/// Gate rows per gadget (printed with `--nocapture`, for the cost tables).
 /// The inputs are bare witnesses taken as range-checked limbs, so each
 /// count is the gadget's own.
 fn gate_counts<S: AirSuite>() {

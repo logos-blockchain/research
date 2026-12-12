@@ -6,7 +6,7 @@
 //!   `x` (N1b at gadget level: every `x` on KoalaBear, `x < 2^32 − 1` on
 //!   Goldilocks) is rejected.
 //! - Borrow chains: the bit of `a < c` and `a ≤ c` on random and extreme
-//!   64-bit values (Review Focus 4: `2^64 − 1`); a last borrow set to the
+//!   64-bit values (up to `2^64 − 1`); a last borrow set to the
 //!   field solution of its column (not a bit) is rejected.
 //! - Digest order: the per-element bit matches `pq_primitives::digest_lt`
 //!   on random pairs and on pairs equal up to each index; the one-hot form
@@ -236,7 +236,7 @@ fn chain_witness<S: AirSuite>(a: u64, c: u64) -> Vec<S::F> {
     w
 }
 
-/// Review Focus 4: the extremes, carries across every limb boundary.
+/// The extremes, carries across every limb boundary.
 fn chain_pairs(rng: &mut SmallRng) -> Vec<(u64, u64)> {
     let max = u64::MAX;
     let mut pairs = vec![
@@ -926,7 +926,7 @@ fn rows<S: AirSuite>(n: usize, f: impl FnOnce(&mut CircuitBuilder<S>, &[Wire])) 
     b.build().shape().used_gate_rows
 }
 
-/// Gate rows per gadget (printed with `--nocapture`; the costs of Task 9).
+/// Gate rows per gadget (printed with `--nocapture`, for the cost tables).
 fn gate_counts<S: AirSuite>() {
     let d = S::DIGEST_LEN;
     let m = m_bits::<S>();

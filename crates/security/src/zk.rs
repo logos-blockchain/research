@@ -1,5 +1,5 @@
 //! The zero-knowledge terms of prover A (design target D4, security review
-//! Z1, Z3, Z4; spec §1.5 ruling R5).
+//! Z1, Z3, Z4; spec §1.5, ChaCha12 accepted as a PRG).
 //!
 //! **Target (D4).** Distinguishing advantage `≤ Q_P·(ε_HVZK + q·L/2^s)` over
 //! `Q_P` proofs, `q` random-oracle queries of the distinguisher (not the FRI
@@ -43,7 +43,7 @@
 //!   rejected ([`pq_prover::retry::MAX_ATTEMPTS`]; the prover returns
 //!   `TooManyRetries`), `Pr[bad]` the sum of the Z1 and Z4 terms. It is the
 //!   only cost of rejecting those two events (argument below).
-//! - **ChaCha12** (ruling R5): the hiding PCS draws the trace randomization,
+//! - **ChaCha12** (accepted as a PRG, spec §1.5): the hiding PCS draws the trace randomization,
 //!   the random codewords and the quotient masks from ChaCha12 keyed by the
 //!   proof's generator. Zero knowledge is statistical up to ChaCha12's
 //!   advantage as a PRG, one term per key: a computational assumption with no
@@ -77,7 +77,7 @@ use pq_prover::{ZkParams, salt_elems};
 
 use crate::{BaseField, Error, Extension, FriShape, Instance, TARGET_BITS};
 
-/// The computational assumption of the zero-knowledge claim (ruling R5).
+/// The computational assumption of the zero-knowledge claim (spec §1.5).
 pub const CHACHA12_ASSUMPTION: &str = "ChaCha12 is a secure PRG: Plonky3's hiding PCS draws the \
      trace randomization, the random codewords and the quotient masks from ChaCha12 keyed by the \
      proof's generator; computational, one term per key, not part of the statistical total";
@@ -157,7 +157,7 @@ pub struct ZkTerms {
     /// The computational assumption ([`CHACHA12_ASSUMPTION`]).
     pub chacha12: &'static str,
     /// ChaCha12 keys per proof: the main trace's, the quotient's and the
-    /// LogUp permutation trace's (spec §1.5, ruling R5).
+    /// LogUp permutation trace's (spec §1.5).
     pub chacha12_keys: usize,
 }
 

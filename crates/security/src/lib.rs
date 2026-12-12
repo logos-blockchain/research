@@ -412,7 +412,7 @@ impl FriShape {
     }
 }
 
-/// The regimes of a report (security review §4.3, ruling D5).
+/// The regimes of a report (security review §4.3; no capacity-bound regime).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Regime {
     /// Proven, unique decoding (BCIKS20's unique-decoding proximity gaps).

@@ -14,19 +14,19 @@
 //!   circuit and the parameters accepts.
 //! - `same_entropy_same_bytes`, `bytes_identical_across_thread_counts`:
 //!   proofs are a function of the inputs and the entropy alone.
-//! - `prover_and_verifier_logs_equal` (S10): the prover's and the
+//! - `prover_and_verifier_logs_equal`: the prover's and the
 //!   verifier's transcript operations are equal, every statement, both
 //!   batchings.
-//! - `proof_bytes_pinned` (S16): FNV-1a-64 of a fixed-entropy
+//! - `proof_bytes_pinned`: FNV-1a-64 of a fixed-entropy
 //!   proof of the gate circuit per suite (the direct low-degree test, the
 //!   default bulk generator): a change of the proof bytes, for instance by a
 //!   performance change, fails here.
 //! - `malformed_proofs_rejected`: truncation, trailing bytes, a flipped
 //!   byte anywhere: `Err`, never a panic.
-//! - `pow_cap_enforced` (S19): 24 bits on KoalaBear, 57 on
+//! - `pow_cap_enforced`: 24 bits on KoalaBear, 57 on
 //!   Goldilocks, at every site.
 //! - `log_blowup_zero_refused`: `|K| = T` is refused at configuration time.
-//! - `prove_trace_mutated_rejected` (B3, item 4): proving a given
+//! - `prove_trace_mutated_rejected`: proving a given
 //!   trace (the A/B cross-check's entry point) without the prover's own
 //!   check: the honest trace's proof verifies, and for traces with one cell
 //!   changed the verifier rejects exactly when `Circuit::check` does.

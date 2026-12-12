@@ -123,7 +123,7 @@ fn random_instances_check<S: AirSuite>() {
 }
 
 // ---------------------------------------------------------------------------
-// Malformed public values (Review Focus 5)
+// Malformed public values: an `Err`, never a panic
 
 /// A malformed `(public, outputs)` pair and its encoding error.
 type Malformed<F> = (PolPublic<F>, PolOutputs<F>, PublicEncodingError);
@@ -169,7 +169,7 @@ fn malformed<S: AirSuite>(p: &PolPublic<S::F>, o: &PolOutputs<S::F>) -> Vec<Malf
     cases
 }
 
-/// Review Focus 5: public values with no encoding are an `Err` of the
+/// Public values with no encoding are an `Err` of the
 /// encoder and of `prove_pol`, never a panic (`verify_pol`:
 /// `public_values_bound`, release). A constant in `[VRF_order, 2^{bK})` is
 /// encodable; `prove_pol` refuses it as a statement violation (P0).

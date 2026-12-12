@@ -14,7 +14,7 @@
 //!   proper subfield (Z1; KB⁸ through its subfield `F_{p^4}`), `ζ` in the
 //!   trace domain `H′` or in the LDE coset (Z4).
 //! - Proofs (release builds only):
-//!   - `fresh_key_verifies_in_zk` (Review Focus 1): a verifier that rebuilds
+//!   - `fresh_key_verifies_in_zk`: a verifier that rebuilds
 //!     the key from the circuit and the configuration accepts an honest ZK
 //!     proof of the gate circuit, of the hash smoke circuit and of
 //!     ZKTransfer, PoL and PoQ (the three roles), and rejects a changed
@@ -32,7 +32,7 @@
 //!     prover retry `n` times with fresh randomness; the proof verifies and
 //!     its challenges are none of the rejected ones; `n ≥ 8` gives
 //!     `TooManyRetries` after 8 attempts, without a panic;
-//!   - `prover_panics` (Review Focus 3): Plonky3's LDE-coset panic is a
+//!   - `prover_panics`: Plonky3's LDE-coset panic is a
 //!     rejected attempt, retried; any other panic is returned at once as
 //!     `ZkProveError::Panic`, not retried;
 //!   - `zk_verify_with_non_zk_key_rejected`: a proof of the other mode's

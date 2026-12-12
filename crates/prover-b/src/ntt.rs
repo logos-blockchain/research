@@ -1,5 +1,5 @@
 //! Interpolation and coset evaluation of matrix columns: thin wrappers over
-//! `p3-dft`'s `Radix2DitParallel` (ruling 3: FFTs only; the one file of B
+//! `p3-dft`'s `Radix2DitParallel` (`p3-dft` for FFTs only; the one file of B
 //! that uses `p3-dft`, `tests/deps.rs`).
 //!
 //! Conventions, fixed here for all of B:
