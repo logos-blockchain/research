@@ -204,7 +204,7 @@ where
 /// The `α` that zeroes the fingerprint of interaction `i` on row `r` of the
 /// trace `main` for `β`: `b_i + Σ_j β^j·f_{i,j}(row r)`. Test hooks force a
 /// zero denominator with it (spec §12.6, restarts).
-pub fn zeroing_alpha<F: TwoAdicField, EF: ExtensionField<F>>(
+pub(crate) fn zeroing_alpha<F: TwoAdicField, EF: ExtensionField<F>>(
     program: &Program<F>,
     main: &Mat<F>,
     publics: &[F],
@@ -484,8 +484,9 @@ impl<EF: Field> LogUpPrep<EF> {
 /// accumulator), the accumulator on the next row `acc_next`, and `L_0` at
 /// the point. `V` is the base values' type (base field, packed, or the
 /// extension at an out-of-domain point), `E` the extension values'.
-/// [`constraints_prepared`] with the preparation of `publics` and the
-/// challenges.
+///
+/// Equivalent to [`constraints_prepared`] with the preparation of `publics`
+/// and the challenges.
 #[allow(clippy::too_many_arguments)]
 pub fn constraints<F, EF, V, E>(
     program: &Program<F>,

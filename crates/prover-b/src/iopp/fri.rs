@@ -111,6 +111,20 @@ pub struct Layer {
     pub committed: bool,
 }
 
+impl Layer {
+    /// `log2` of the layer tree's leaves: `N_i / a_i` coset leaves.
+    pub const fn log_leaves(&self) -> usize {
+        self.log_height - self.log_arity
+    }
+
+    /// The layer tree's cap height `c' = min(c, log2(N_i / a_i))` for the
+    /// configured `cap_height` `c` (spec §12.3), the clamp `merkle::commit`
+    /// applies: the decoder and the verifier's shape check read it here.
+    pub fn cap_height(&self, cap_height: usize) -> usize {
+        cap_height.min(self.log_leaves())
+    }
+}
+
 /// The layers of `p`'s folds on an LDE coset of `2^log_lde` points, for
 /// the tested degree `2^log_degree`.
 pub fn layers(log_lde: usize, log_degree: usize, p: &FriParams) -> Vec<Layer> {
@@ -214,7 +228,7 @@ fn leaf_chain(layers: &[Layer], queries: &[usize]) -> Vec<Vec<usize>> {
     layers
         .iter()
         .map(|l| {
-            let mask = (1usize << (l.log_height - l.log_arity)) - 1;
+            let mask = (1usize << l.log_leaves()) - 1;
             index.iter_mut().for_each(|j| *j &= mask);
             index.clone()
         })
@@ -372,7 +386,7 @@ where
         layers(log_degree + b.log_blowup, log_degree, p)
             .into_iter()
             .filter(|l| l.committed)
-            .map(|l| 1usize << (l.log_height - l.log_arity))
+            .map(|l| 1usize << l.log_leaves())
             .collect()
     }
 
@@ -392,7 +406,7 @@ where
         let mut trees: Vec<Tree<S>> = Vec::new();
         for layer in &layers {
             let cap = layer.committed.then(|| {
-                let leaves = 1usize << (layer.log_height - layer.log_arity);
+                let leaves = 1usize << layer.log_leaves();
                 let s = salts(salt_rng, leaves, b.salt_elems);
                 nested_phase!(FriMerkle);
                 let (cap, tree) = merkle::commit::<S>(
@@ -472,9 +486,9 @@ where
             // Each cap exactly 2^{c'} digests, c' = min(c, log2 L) (§12.3),
             // whatever produced the proof, not only as the decoder reads it.
             || proof.rounds.iter().zip(&layers).any(|(r, l)| {
-                r.cap.as_ref().is_some_and(|cap| {
-                    cap.len() != 1 << b.cap_height.min(l.log_height - l.log_arity)
-                })
+                r.cap
+                    .as_ref()
+                    .is_some_and(|cap| cap.len() != 1 << l.cap_height(b.cap_height))
             })
         {
             return Err(VerifyError::Iopp("FRI proof shape"));
@@ -545,7 +559,7 @@ where
             };
             let mut shift = shift0;
             for (i, layer) in layers.iter().enumerate() {
-                let log_leaves = layer.log_height - layer.log_arity;
+                let log_leaves = layer.log_leaves();
                 let leaf = chain[i][q];
                 let coset: Vec<EF> = match &opened[i] {
                     Some((set, o)) => {
@@ -566,9 +580,7 @@ where
                 shift = shift.exp_power_of_2(layer.log_arity);
                 index = leaf;
             }
-            let log_final_height = layers
-                .last()
-                .map_or(log_lde, |l| l.log_height - l.log_arity);
+            let log_final_height = layers.last().map_or(log_lde, Layer::log_leaves);
             let x = shift * S::F::two_adic_generator(log_final_height).exp_u64(index as u64);
             if Some(eval_at(&proof.final_coeffs, x)) != known {
                 return Err(VerifyError::Iopp("FRI final polynomial"));
@@ -603,12 +615,11 @@ where
     ) -> Result<FriProof<S, EF>, DecodeError> {
         let k = EF::DIMENSION;
         let layers = layers(log_degree + b.log_blowup, log_degree, p);
-        let cap_height = |l: &Layer| b.cap_height.min(l.log_height - l.log_arity);
         let mut rounds = Vec::with_capacity(layers.len());
         for l in &layers {
             let cap = if l.committed {
                 Some(
-                    (0..1usize << cap_height(l))
+                    (0..1usize << l.cap_height(b.cap_height))
                         .map(|_| r.digest())
                         .collect::<Result<_, _>>()?,
                 )
@@ -626,12 +637,11 @@ where
         let query_pow = r.elem()?;
         let mut openings = Vec::new();
         for l in layers.iter().filter(|l| l.committed) {
-            let log_leaves = l.log_height - l.log_arity;
             openings.push(r.opening(
                 (1 << l.log_arity) * k,
                 b.salt_elems,
                 b.num_queries,
-                b.num_queries * (log_leaves - cap_height(l)),
+                b.num_queries * (l.log_leaves() - l.cap_height(b.cap_height)),
             )?);
         }
         Ok(FriProof {

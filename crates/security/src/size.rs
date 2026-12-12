@@ -74,8 +74,9 @@ impl ProofSize {
     }
 }
 
-/// Bytes of a varint (`postcard` lengths).
-fn varint(n: usize) -> f64 {
+/// Bytes of a varint (`postcard` lengths), the same count as a minimal
+/// LEB128 length (prover B's lengths).
+pub(crate) fn varint(n: usize) -> f64 {
     let mut bytes = 1;
     let mut v = n >> 7;
     while v > 0 {

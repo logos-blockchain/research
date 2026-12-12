@@ -325,7 +325,7 @@ impl Instance {
             .iter()
             .filter(|l| l.committed)
             .fold(input_trees << log_leaves, |sum, l| {
-                sum.saturating_add(1u64 << (l.log_height - l.log_arity))
+                sum.saturating_add(1u64 << l.log_leaves())
             });
         let salts_ok = salt_check(field, params.salt_elems, (private_leaves as f64).log2()).ok;
 
@@ -430,7 +430,7 @@ pub fn fri_shape(params: &BParams, fri: &FriParams, log_degree: usize) -> FriSha
 }
 
 /// The hash term, over `ext`'s field.
-fn hash_term(hash: &HashConfig, ext: Extension) -> Result<HashTerm, Error> {
+pub(crate) fn hash_term(hash: &HashConfig, ext: Extension) -> Result<HashTerm, Error> {
     let term = hash.hash_term()?;
     if hash.field != ext.field {
         return Err(Error::NoHashTerm(

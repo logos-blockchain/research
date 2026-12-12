@@ -25,7 +25,8 @@ use pq_prover_b::iopp::fri::FriParams;
 use pq_prover_b::merkle::expected_siblings;
 use pq_prover_b::stark::BParams;
 
-use crate::prover_b::Instance;
+use crate::prover_b::{self, Instance};
+use crate::size::varint;
 use crate::{Error, Extension, HashConfig};
 
 /// The expected bytes of a prover-B proof, by part.
@@ -79,17 +80,6 @@ impl ProofSize {
     }
 }
 
-/// Bytes of a minimal LEB128 length.
-fn leb128(n: usize) -> f64 {
-    let mut bytes = 1;
-    let mut v = n >> 7;
-    while v > 0 {
-        bytes += 1;
-        v >>= 7;
-    }
-    bytes as f64
-}
-
 /// The expected distinct leaves of `q` uniform indices into `2^log_leaves`.
 fn distinct(log_leaves: usize, q: usize) -> f64 {
     let l = (log_leaves as f64).exp2();
@@ -124,7 +114,7 @@ fn opening(
         values: leaves * leaf_elems as f64 * elem,
         salts: leaves * salt_elems as f64 * elem,
         merkle: siblings * digest,
-        lengths: leb128(leaves.round() as usize) + leb128(siblings.round() as usize),
+        lengths: varint(leaves.round() as usize) + varint(siblings.round() as usize),
         siblings,
         leaves,
     }
@@ -144,12 +134,7 @@ pub fn size(
     ext: Extension,
     hash: &HashConfig,
 ) -> Result<ProofSize, Error> {
-    hash.hash_term()?;
-    if hash.field != ext.field {
-        return Err(Error::NoHashTerm(
-            "the hash configuration is over another field",
-        ));
-    }
+    prover_b::hash_term(hash, ext)?;
     let d = instance.dims(params, fri, ext)?;
     let e = ext.field.element_bytes() as f64;
     let k = ext.degree;
@@ -197,8 +182,8 @@ pub fn size(
 
     // FRI's committed layers (§12.7): leaves of a_i points of k coordinates.
     for layer in d.layers.iter().filter(|l| l.committed) {
-        let log_leaves = layer.log_height - layer.log_arity;
-        let cap = params.cap_height.min(log_leaves);
+        let log_leaves = layer.log_leaves();
+        let cap = layer.cap_height(params.cap_height);
         s.fri_caps += (cap as f64).exp2() * digest;
         let o = opening(log_leaves, cap, q, k << layer.log_arity, salt, e, digest);
         s.fri_values += o.values;

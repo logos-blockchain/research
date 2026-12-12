@@ -168,6 +168,10 @@ fn ceil_log2(x: usize) -> usize {
 /// sizes they derive. Fails closed: whatever B would not prove with zero
 /// knowledge and 128-bit salts is refused here.
 ///
+/// `pq_security::prover_b`'s `Instance::dims` mirrors this function (the budget,
+/// `K_q`, the chunks, the salt count and the refusal order) so that the
+/// calculator refuses what B refuses; a change here changes it there too.
+///
 /// # Errors
 ///
 /// A [`ConfigError`] for the first rule that fails.
@@ -511,7 +515,6 @@ fn eval_columns<F: Field, EF: ExtensionField<F>>(coeffs: &Mat<F>, z: EF) -> Vec<
     if w == 0 {
         return Vec::new();
     }
-    let rows = coeffs.values.len() / w;
     const BLOCK: usize = 1 << 10;
     let block = |(b, chunk): (usize, &[F])| -> Vec<EF> {
         let mut acc = vec![EF::ZERO; w];
@@ -530,7 +533,6 @@ fn eval_columns<F: Field, EF: ExtensionField<F>>(coeffs: &Mat<F>, z: EF) -> Vec<
         }
         a
     };
-    let _ = rows;
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
@@ -1521,7 +1523,6 @@ where
         let d = &self.dims;
         let p = &self.params;
         let program = &self.program;
-        let k = EF::DIMENSION;
         let shift = ntt::default_shift::<S::F>();
 
         // Step 3.
@@ -1648,7 +1649,6 @@ where
                     out.push(deep.at(rows4, rand, x));
                 }
             }
-            let _ = k;
             Ok(out)
         };
         I::verify(p, &self.iopp, &proof.iopp, d.log_t, transcript, &mut input)?;
