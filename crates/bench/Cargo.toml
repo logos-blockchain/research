@@ -1,6 +1,6 @@
 [package]
 name = "pq-bench"
-description = "Benchmark matrix of prover A in zero knowledge: every statement, suite, extension, regime and FRI shape sized to 128 classical bits by pq-security, then proven, verified and measured."
+description = "Benchmark matrices of prover A and of prover B with FRI in zero knowledge: every statement, suite, extension, regime and FRI shape sized to 128 classical bits by pq-security, then proven, verified and measured."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

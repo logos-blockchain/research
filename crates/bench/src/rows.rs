@@ -23,7 +23,8 @@ use pq_security::{
     FriShape, Grinding, Instance, Regime, Report, TuneTarget, Tuned, ZkShape, assess, tune,
 };
 
-use crate::spec::{CircuitKind, Section, Spec, Statement, SuiteExt};
+use crate::spec::{CircuitKind, Prover, Section, Spec, Statement, SuiteExt};
+use pq_prover_b::Batching;
 
 /// The blowups of the main matrix, as `log2`: 2, 4, 8, 16, 32.
 pub const LOG_BLOWUPS: [usize; 5] = [1, 2, 3, 4, 5];
@@ -441,6 +442,9 @@ pub fn main_specs(query_pow: usize, max_grinding: usize) -> Vec<Spec> {
                         cap: 0,
                         query_pow,
                         max_grinding,
+                        prover: Prover::A,
+                        batching: Batching::Powers,
+                        coset_leaves: false,
                     });
                 }
             }
@@ -523,6 +527,9 @@ pub fn baseline_rows(instances: &Instances) -> Vec<Row> {
                 cap: p.cap_height,
                 query_pow: p.query_pow_bits,
                 max_grinding: 0,
+                prover: Prover::A,
+                batching: Batching::Powers,
+                coset_leaves: false,
             });
         }
     }
@@ -590,6 +597,9 @@ pub fn model_check_rows(instances: &Instances) -> Vec<Row> {
                 cap,
                 query_pow: QUERY_POW,
                 max_grinding: MAX_GRINDING,
+                prover: Prover::A,
+                batching: Batching::Powers,
+                coset_leaves: false,
             });
         }
     }
@@ -706,6 +716,9 @@ pub fn fri_extended_cells(instances: &Instances, main: &[Row], cells: &[FriCell]
                     cap: 0,
                     query_pow: QUERY_POW,
                     max_grinding: MAX_GRINDING,
+                    prover: Prover::A,
+                    batching: Batching::Powers,
+                    coset_leaves: false,
                 };
                 let instance = instances.get(suite_ext, statement);
                 let mut evaluated = 0;
@@ -800,6 +813,9 @@ pub fn air_opt_rows(instances: &Instances, v1: &[crate::table::Record]) -> Vec<R
             cap: 0,
             query_pow: QUERY_POW,
             max_grinding: MAX_GRINDING,
+            prover: Prover::A,
+            batching: Batching::Powers,
+            coset_leaves: false,
         });
     }
     specs.sort();

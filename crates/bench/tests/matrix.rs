@@ -12,9 +12,11 @@
 use std::collections::BTreeSet;
 
 use pq_bench::rows::{self, GRINDING_BUDGETS, LOG_BLOWUPS, MAX_GRINDING, QUERY_POW};
+use pq_bench::spec::Prover;
 use pq_bench::table::{self, Record};
 use pq_bench::{Instances, Row, Section, Spec, Statement, Status, SuiteExt, measure};
 use pq_prover::{BulkRng, ZkParams};
+use pq_prover_b::Batching;
 use pq_security::size::size;
 use pq_security::{
     BaseField, Extension, FriShape, HashConfig, Instance, Regime, TARGET_BITS, ZkShape, assess,
@@ -32,6 +34,9 @@ fn main_spec(st: Statement, se: SuiteExt, regime: Regime, log_blowup: usize) -> 
         cap: 0,
         query_pow: QUERY_POW,
         max_grinding: MAX_GRINDING,
+        prover: Prover::A,
+        batching: Batching::Powers,
+        coset_leaves: false,
     }
 }
 
@@ -1450,4 +1455,525 @@ fn repin_findings_by_field_and_regime() {
         ),
         ["F3"]
     );
+}
+
+// ---------------------------------------------------------------------------
+// Prover B with FRI (`--prover b-fri`, `pq_bench::rows_b`).
+
+use pq_bench::MatrixRow;
+use pq_bench::rows_b::{self, BInstances, BRow};
+use pq_security::prover_b as calc_b;
+use pq_security::prover_b_size;
+
+fn b_main_spec(st: Statement, se: SuiteExt, regime: Regime, log_blowup: usize) -> Spec {
+    Spec {
+        prover: Prover::BFri,
+        batching: Batching::Independent,
+        ..main_spec(st, se, regime, log_blowup)
+    }
+}
+
+/// The checks every prover-B row must pass whatever its section.
+fn check_b_row(row: &BRow) {
+    let spec = &row.spec;
+    let se = spec.suite_ext;
+    assert_eq!(spec.prover, Prover::BFri);
+    assert!(
+        [
+            Extension::GL3,
+            Extension::GL5,
+            Extension::KB5,
+            Extension::KB8
+        ]
+        .contains(&se.ext()),
+        "{spec:?}"
+    );
+    let hash = se.hash();
+    assert!(hash.hash_term().expect("a hash term").bits >= TARGET_BITS);
+    match &row.status {
+        Status::Feasible => {
+            let regime = spec.regime.expect("a regime");
+            let params = row.params.as_ref().expect("a configuration");
+            let fri = row.fri.expect("FRI's parameters");
+            let report = &row.reports[Regime::ALL.iter().position(|r| *r == regime).unwrap()];
+            assert!(report.passes_128, "{spec:?}");
+            assert!(
+                report.zk.passes_128 && report.zk.salts_ok && report.zk.budget_ok,
+                "{spec:?}"
+            );
+            assert_eq!(params.pow.query, spec.query_pow, "{spec:?}");
+            let p = params.pow;
+            assert!(
+                [p.lookup, p.ood, p.batch, p.commit]
+                    .iter()
+                    .all(|&g| g <= spec.max_grinding),
+                "{spec:?}"
+            );
+            assert_eq!(params.batching, spec.batching);
+            assert_eq!(params.log_blowup, spec.log_blowup);
+            assert_eq!(params.cap_height, spec.cap);
+            assert_eq!(
+                (fri.log_arity, fri.log_final_len, fri.input_coset_leaves),
+                (spec.log_arity, spec.log_final, spec.coset_leaves)
+            );
+            if regime == Regime::ProvenJb {
+                assert!(report.m.is_some(), "proven-JB carries its m");
+            }
+            assert!(row.model.is_some());
+        }
+        Status::Baseline => {
+            assert!(spec.regime.is_none());
+            let params = row.params.as_ref().expect("parameters");
+            let a = ZkParams::baseline(se.ext().degree);
+            assert_eq!(
+                (params.log_blowup, params.num_queries, params.pow.query),
+                (a.log_blowup, a.num_queries, a.query_pow_bits)
+            );
+            assert_eq!(
+                [
+                    params.pow.lookup,
+                    params.pow.ood,
+                    params.pow.batch,
+                    params.pow.commit
+                ],
+                [0; 4]
+            );
+        }
+        Status::Infeasible(reason) => assert!(!reason.is_empty(), "{spec:?}"),
+        Status::Unbuildable(_) => panic!("the calculator never marks a row unbuildable"),
+    }
+}
+
+/// The main matrix of prover B: {ZKTransfer, PoL} × the eight suites and
+/// extensions × the three regimes × blowups 2 to 32, binary folding to a
+/// constant, the root as the cap, no input coset leaves, independent
+/// batching, query proof of work 16 and every other site at most 16.
+#[test]
+fn b_main_row_set_is_the_matrix() {
+    let instances = BInstances::build();
+    let main = rows_b::main_rows(&instances);
+    let mut expected = BTreeSet::new();
+    for st in [Statement::ZkTransfer, Statement::Pol] {
+        for se in SuiteExt::ALL {
+            for regime in Regime::ALL {
+                for lb in [1, 2, 3, 4, 5] {
+                    expected.insert(b_main_spec(st, se, regime, lb));
+                }
+            }
+        }
+    }
+    let got: BTreeSet<Spec> = main.iter().map(|r| r.spec).collect();
+    assert_eq!(got.len(), main.len(), "no duplicate row");
+    assert_eq!(got, expected);
+    assert_eq!(main.len(), 240);
+    for row in &main {
+        check_b_row(row);
+        assert!(
+            row.spec.key().starts_with("b-fri|main|"),
+            "{}",
+            row.spec.key()
+        );
+        assert_eq!(Spec::from_key(&row.spec.key()), Some(row.spec));
+    }
+    // A's keys are unchanged.
+    let a = main_spec(Statement::Pol, SuiteExt::KbP2Kb5, Regime::Conjectured, 3);
+    assert_eq!(
+        a.key(),
+        "main|PoL|kb-p2|KB5|conjectured|lb3|a1|f0|c0|qp16|mg16"
+    );
+    assert_eq!(Spec::from_key(&a.key()), Some(a));
+    let feasible = main.iter().filter(|r| r.status == Status::Feasible).count();
+    assert!(feasible >= 200, "{feasible} feasible main rows");
+}
+
+/// The other sections of prover B: PoQ's three roles at the smallest
+/// configuration per regime; the baseline at A's baseline parameters; the
+/// grinding trade-off as A's; the FRI shape sweep (arity × final length ×
+/// cap × input coset leaves × batching, 480 shapes per cell, ranked by the
+/// size model); the extended sweep (blowups up to 128 and beyond where its
+/// smallest shape sits at the edge, final lengths up to 128).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: thousands of calls of tune_fri"
+)]
+fn b_sections_counts() {
+    let instances = BInstances::build();
+    let main = rows_b::main_rows(&instances);
+    let poq = rows_b::poq_rows(&instances);
+    assert_eq!(poq.len(), 9);
+    for regime in Regime::ALL {
+        let of: Vec<&BRow> = poq
+            .iter()
+            .filter(|r| r.spec.regime == Some(regime))
+            .collect();
+        assert_eq!(of.len(), 3, "{regime:?}");
+        let roles: BTreeSet<Statement> = of.iter().map(|r| r.spec.statement).collect();
+        assert_eq!(roles, Statement::POQ.into_iter().collect());
+        let shapes: BTreeSet<(SuiteExt, usize)> = of
+            .iter()
+            .map(|r| (r.spec.suite_ext, r.spec.log_blowup))
+            .collect();
+        assert_eq!(shapes.len(), 1, "one configuration per regime");
+    }
+    poq.iter().for_each(check_b_row);
+    let baseline = rows_b::baseline_rows(&instances);
+    assert_eq!(baseline.len(), 5 * 8);
+    for row in &baseline {
+        assert_eq!(row.status, Status::Baseline, "{:?}", row.spec);
+        check_b_row(row);
+    }
+    let grinding = rows_b::grinding_rows(&instances, &main);
+    assert!(grinding.len() == 6 * 36 || grinding.len() == 7 * 36);
+    let budgets: BTreeSet<(usize, usize)> = grinding
+        .iter()
+        .map(|r| (r.spec.query_pow, r.spec.max_grinding))
+        .collect();
+    assert_eq!(budgets.len(), 36);
+    grinding.iter().for_each(check_b_row);
+
+    let cells = rows_b::fri_cells(&instances, &main);
+    assert_eq!(cells.len(), 2 * 8 * 3);
+    assert_eq!(rows_b::FRI_SHAPES, 4 * 6 * 5 * 2 * 2);
+    for cell in &cells {
+        assert_eq!(cell.evaluated, rows_b::FRI_SHAPES, "{:?}", cell.base);
+        assert!(!cell.ranked.is_empty(), "{:?}", cell.base);
+        for pair in cell.ranked.windows(2) {
+            assert!(pair[0].model_bytes() <= pair[1].model_bytes());
+        }
+        for row in &cell.ranked {
+            assert_eq!(row.status, Status::Feasible);
+            assert_eq!(row.spec.section, Section::FriShape);
+            assert_eq!(row.spec.log_blowup, cell.base.log_blowup);
+            check_b_row(row);
+        }
+    }
+    let extended = rows_b::fri_extended_cells(&instances, &main, &cells);
+    assert!((6..=12).contains(&extended.len()), "{}", extended.len());
+    for cell in &extended {
+        assert!(cell.evaluated >= 7 * 8 * 4 * 5 * 2, "{:?}", cell.base);
+        let best = cell.ranked.first().expect("a feasible extended shape");
+        for pair in cell.ranked.windows(2) {
+            assert!(pair[0].model_bytes() <= pair[1].model_bytes());
+        }
+        // Widened where the smallest shape sat at the edge: it is inside
+        // the range evaluated, or at the widening's limit.
+        assert!(cell.max_log_blowup >= 7 && cell.max_log_final >= 7);
+        assert!(
+            best.spec.log_blowup < cell.max_log_blowup
+                || cell.max_log_blowup >= rows_b::EXTENDED_LOG_BLOWUP_LIMIT,
+            "{:?}: smallest at the blowup edge",
+            best.spec
+        );
+        assert!(
+            best.spec.log_final < cell.max_log_final
+                || cell.max_log_final >= rows_b::EXTENDED_LOG_FINAL_LIMIT,
+            "{:?}: smallest at the final-length edge",
+            best.spec
+        );
+        cell.ranked.iter().for_each(check_b_row);
+    }
+}
+
+/// Prover B's instance of `st` in `se`'s suite, rebuilt here from the
+/// prover's shape at a configuration of its own.
+fn fresh_b_instance(se: SuiteExt, st: Statement) -> calc_b::Instance {
+    use pq_circuit::statements::{pol::pol_circuit, poq::poq_circuit, transfer::transfer_circuit};
+    use pq_prover_b::field::{Gl3, Gl5, Kb5, Kb8};
+    use pq_prover_b::{FriParams, Prepared, ProofShape, stark::BParams, stark::PowSites};
+    fn shape<S: pq_air::AirSuite, EF: pq_prover_b::BExt<S::F>>(st: Statement) -> calc_b::Instance
+    where
+        S::F: p3_field::TwoAdicField + Ord,
+    {
+        let circuit = match st {
+            Statement::ZkTransfer => transfer_circuit::<S>(),
+            Statement::Pol => pol_circuit::<S>(),
+            _ => poq_circuit::<S>(),
+        };
+        let params = BParams {
+            log_blowup: 2,
+            num_queries: 3,
+            pow: PowSites::default(),
+            batching: Batching::Independent,
+            cap_height: 1,
+            salt_elems: pq_prover_b::zk::salt_elems::<S::F>(),
+        };
+        let fri = FriParams {
+            log_arity: 2,
+            log_final_len: 1,
+            input_coset_leaves: false,
+        };
+        let p = Prepared::<S, EF, pq_prover_b::Fri>::new(st.id(), circuit, params, fri)
+            .expect("a configuration B accepts");
+        calc_b::Instance::from_shape(&ProofShape::of(&p))
+    }
+    use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo};
+    match se {
+        SuiteExt::GlP2Gl3 => shape::<GlP2, Gl3>(st),
+        SuiteExt::GlP2Gl5 => shape::<GlP2, Gl5>(st),
+        SuiteExt::GlRpoGl3 => shape::<GlRpo, Gl3>(st),
+        SuiteExt::GlRpoGl5 => shape::<GlRpo, Gl5>(st),
+        SuiteExt::KbP2Kb5 => shape::<KbP2, Kb5>(st),
+        SuiteExt::KbP2Kb8 => shape::<KbP2, Kb8>(st),
+        SuiteExt::KbRpoKb5 => shape::<KbRpo, Kb5>(st),
+        SuiteExt::KbRpoKb8 => shape::<KbRpo, Kb8>(st),
+    }
+}
+
+/// Every figure of a prover-B record is `pq-security`'s: compared with a
+/// fresh `assess_fri` and `prover_b_size::size` of its configuration, on an
+/// instance rebuilt from the prover.
+#[test]
+fn every_b_figure_comes_from_pq_security() {
+    let instances = BInstances::build();
+    let main = rows_b::main_rows(&instances);
+    let mut all = main.clone();
+    all.extend(rows_b::baseline_rows(&instances));
+    let mut fresh = std::collections::HashMap::new();
+    let mut checked = 0;
+    for row in &all {
+        let rec: Record = row.record(None, None);
+        assert_eq!(rec.get("key"), row.spec.key());
+        assert_eq!(Spec::from_key(&rec.get("key")), Some(row.spec));
+        assert_eq!(rec.get("status"), row.status.name());
+        assert_eq!(
+            rec.get("batching"),
+            pq_bench::spec::batching_name(row.spec.batching)
+        );
+        assert_eq!(rec.get("coset_leaves"), row.spec.coset_leaves.to_string());
+        let (Some(params), Some(fri)) = (&row.params, row.fri) else {
+            assert_eq!(rec.get("queries"), "");
+            continue;
+        };
+        let se = row.spec.suite_ext;
+        let inst = fresh
+            .entry((se, row.spec.statement.circuit()))
+            .or_insert_with(|| fresh_b_instance(se, row.spec.statement))
+            .clone();
+        assert_eq!(&inst, instances.get(se, row.spec.statement));
+        let ext = se.ext();
+        let hash = fresh_hash(se);
+        let reports = calc_b::assess_fri(&inst, params, &fri, ext, &hash).expect("assess_fri");
+        let model = prover_b_size::size(&inst, params, &fri, ext, &hash).expect("size");
+        for (i, name) in ["udr", "jb", "conj"].iter().enumerate() {
+            assert_eq!(
+                rec.get(&format!("{name}_bits")),
+                f2(reports[i].composed_bits)
+            );
+            assert_eq!(rec.get(&format!("{name}_binding")), reports[i].binding_term);
+            assert_eq!(
+                rec.get(&format!("{name}_quantum")),
+                f2(reports[i].quantum_bits)
+            );
+        }
+        if let Some(regime) = row.spec.regime {
+            let r = reports.iter().find(|r| r.regime == regime).unwrap();
+            assert_eq!(rec.get("composed_bits"), f2(r.composed_bits));
+            assert_eq!(rec.get("algebraic_bits"), f2(r.algebraic_bits));
+        }
+        assert_eq!(
+            rec.get("jb_m"),
+            reports[1].m.map_or(String::new(), |m| m.to_string())
+        );
+        let p = params.pow;
+        for (col, v) in [
+            ("queries", params.num_queries),
+            ("g_lookup", p.lookup),
+            ("g_ood", p.ood),
+            ("g_batch", p.batch),
+            ("g_commit", p.commit),
+            ("g_query", p.query),
+        ] {
+            assert_eq!(rec.get(col), v.to_string(), "{col}");
+        }
+        let zkt = &reports[0].zk;
+        assert_eq!(rec.get("zk_total"), f2(zkt.total));
+        assert_eq!(rec.get("salt_bits"), f2(zkt.salt_bits));
+        assert_eq!(rec.get("log2_leaves"), f2(zkt.log2_leaves));
+        assert_eq!(rec.get("salts_ok"), zkt.salts_ok.to_string());
+        assert_eq!(rec.get("budget_ok"), zkt.budget_ok.to_string());
+        assert_eq!(rec.get("model_bytes"), format!("{:.0}", model.total()));
+        let rounds = pq_prover_b::iopp::fri::fold_schedule(
+            inst.log_degree(),
+            fri.log_arity,
+            fri.log_final_len,
+        )
+        .len();
+        assert_eq!(
+            rec.get("expected_hashes"),
+            format!(
+                "{:.0}",
+                calc_b::grinding(&p).work(rounds, inst.logup.is_some())
+            )
+        );
+        checked += 1;
+    }
+    assert!(checked > 230, "{checked} rows with a configuration");
+}
+
+/// One prover-B row per suite, extension and regime, ZKTransfer and PoL in
+/// turn, both bulk generators in turn, proven and verified with a key
+/// rebuilt from the circuit by a statement prepared afresh (inside
+/// `measure_b::measure`); the decoded byte breakdown accounts for the
+/// proof, and the size model, an expectation over the query positions, is
+/// within 5 % of it.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: proves in zero knowledge")]
+fn sampled_b_rows_verify_with_a_fresh_key() {
+    let instances = BInstances::build();
+    let main = rows_b::main_rows(&instances);
+    let mut proven = 0;
+    for (i, se) in SuiteExt::ALL.into_iter().enumerate() {
+        for (j, regime) in Regime::ALL.into_iter().enumerate() {
+            let st = if (i + j) % 2 == 0 {
+                Statement::ZkTransfer
+            } else {
+                Statement::Pol
+            };
+            let row = main
+                .iter()
+                .find(|r| r.spec == b_main_spec(st, se, regime, 3) && r.status == Status::Feasible)
+                .unwrap_or_else(|| panic!("a feasible {st:?} {se:?} {regime:?} row"));
+            let bulk = BulkRng::ALL[(i + j) % 2];
+            let m = pq_bench::measure_b::measure(row, 1, bulk)
+                .unwrap_or_else(|e| panic!("{:?}: {e}", row.spec));
+            assert!(m.fresh_key_ok, "{:?}", row.spec);
+            assert_eq!(m.proofs.len(), 1);
+            let b = &m.proofs[0].breakdown;
+            // Only the multi-openings' LEB128 counts are left unassigned.
+            assert!(
+                b.other >= 0.0 && b.other < 0.01 * b.total,
+                "{:?}: other {}",
+                row.spec,
+                b.other
+            );
+            let model = row.model_bytes();
+            let err = (model - b.total) / b.total;
+            assert!(
+                err.abs() < 0.05,
+                "{:?}: model {model}, measured {}",
+                row.spec,
+                b.total
+            );
+            proven += 1;
+        }
+    }
+    assert_eq!(proven, 24);
+}
+
+/// Prover B's CSV (`docs/benchmarks/<rows_b::CSV_STEM>.csv`), which must
+/// exist. Calculator only, nothing proven.
+///
+/// - Every row is a row the binary builds, sized again by
+///   `rows_b::evaluate` to the same status and calculator columns, with no
+///   duplicate key; the section counts are the matrix's.
+/// - Every measured row verified with a rebuilt key, names the faster
+///   generator, carries both generators' times, reports the faster's.
+/// - Every measured PoL and ZKTransfer row has four-thread times or is
+///   `skipped: over budget estimate`; a row with four-thread times is
+///   within budget exactly when its time is under it.
+#[test]
+fn b_csv_matches_the_calculator() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../docs/benchmarks/{}.csv", rows_b::CSV_STEM));
+    // Committed with the document: its absence is a failure.
+    assert!(path.exists(), "{}: missing", path.display());
+    let records = table::read(&path).expect("prover B's CSV");
+    let instances = BInstances::build();
+    let columns = table::columns_of(&records);
+    let first_measured = columns
+        .iter()
+        .position(|c| *c == table::FIRST_MEASURED)
+        .unwrap();
+    let mut keys = BTreeSet::new();
+    let mut per_section = std::collections::BTreeMap::<String, usize>::new();
+    for rec in &records {
+        let key = rec.get("key");
+        assert!(keys.insert(key.clone()), "{key}: duplicate");
+        let spec = Spec::from_key(&key).unwrap_or_else(|| panic!("a row key: {key}"));
+        assert_eq!(spec.prover, Prover::BFri, "{key}");
+        let row = rows_b::evaluate(&spec, instances.get(spec.suite_ext, spec.statement));
+        let fresh = row.record(None, None);
+        let unbuildable = rec.get("status") == "unbuildable";
+        if unbuildable {
+            assert_eq!(row.status, Status::Feasible, "{key}");
+        }
+        for c in &columns[..first_measured] {
+            if unbuildable && (*c == "status" || *c == "reason") {
+                continue;
+            }
+            assert_eq!(rec.get(c), fresh.get(c), "{key}: column {c}");
+        }
+        if !rec.get("bytes_mean").is_empty() {
+            assert_eq!(rec.get("fresh_key_ok"), "true", "{key}");
+            let fast = BulkRng::from_name(&rec.get("fast_rng"))
+                .unwrap_or_else(|| panic!("{key}: fast_rng {:?}", rec.get("fast_rng")));
+            let pool = |b: BulkRng| {
+                rec.num(&format!("prove_ms_pool_{}", table::generator_suffix(b)))
+                    .unwrap_or_else(|| panic!("{key}: {} pool time", b.name()))
+            };
+            for b in BulkRng::ALL {
+                assert!(
+                    pool(fast) <= pool(b),
+                    "{key}: {} is not the faster",
+                    fast.name()
+                );
+            }
+            let g = table::generator_suffix(fast);
+            assert_eq!(
+                rec.get("prove_ms_pool"),
+                rec.get(&format!("prove_ms_pool_{g}"))
+            );
+            assert_eq!(rec.get("prove_ms_1t"), rec.get(&format!("prove_ms_1t_{g}")));
+            if spec.section != Section::Grinding {
+                for b in BulkRng::ALL {
+                    let one = format!("prove_ms_1t_{}", table::generator_suffix(b));
+                    assert!(rec.num(&one).is_some(), "{key}: {one}");
+                }
+            }
+            // The size model is within 5 % of the measured mean.
+            let err: f64 = rec.num("model_err_pct").expect("a model error");
+            assert!(err.abs() < 5.0, "{key}: model error {err} %");
+        }
+        *per_section.entry(rec.get("section")).or_default() += 1;
+    }
+    for rec in records.iter().filter(|r| !r.get("bytes_mean").is_empty()) {
+        let key = rec.get("key");
+        let budget = table::wallet_budget_ms(&rec.get("statement"));
+        let within = rec.get("within_budget");
+        if within == table::SKIPPED_OVER_BUDGET {
+            assert!(table::over_budget_estimate(rec), "{key}: skipped");
+            assert!(rec.get("prove_ms_4t").is_empty(), "{key}");
+            continue;
+        }
+        let four = rec
+            .num("prove_ms_4t")
+            .unwrap_or_else(|| panic!("{key}: no four-thread time"));
+        let fast = BulkRng::from_name(&rec.get("fast_rng_4t"))
+            .unwrap_or_else(|| panic!("{key}: fast_rng_4t {:?}", rec.get("fast_rng_4t")));
+        let t = |b: BulkRng| {
+            rec.num(&format!("prove_ms_4t_{}", table::generator_suffix(b)))
+                .unwrap_or_else(|| panic!("{key}: {} four-thread time", b.name()))
+        };
+        for b in BulkRng::ALL {
+            assert!(t(fast) <= t(b), "{key}: {} is not the faster", fast.name());
+        }
+        assert_eq!(four, t(fast), "{key}");
+        match budget {
+            Some(budget) => assert_eq!(within, (four < budget).to_string(), "{key}"),
+            None => assert_eq!(within, "", "{key}"),
+        }
+    }
+    let main = rows_b::main_rows(&instances);
+    let grinding = rows_b::grinding_rows(&instances, &main).len();
+    for (s, n) in [
+        ("main", 240),
+        ("poq", 9),
+        ("baseline", 40),
+        ("grinding", grinding),
+    ] {
+        assert_eq!(per_section.get(s).copied().unwrap_or(0), n, "{s}");
+    }
+    assert!(per_section["fri-shape"] >= 48 * rows_b::FRI_TOP);
+    assert!(per_section["fri-extended"] >= 6 * rows_b::FRI_TOP);
 }

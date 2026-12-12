@@ -125,6 +125,39 @@ pub const COLUMNS: &[&str] = &[
     "b_other",
 ];
 
+/// Prover B's columns: [`COLUMNS`] with the batching and the input coset
+/// leaves after the budgets (`max_grinding`). Its byte breakdown fills A's
+/// `b_*` columns part for part: B has no out-of-domain opening of the
+/// randomizer (`b_ood_random` 0), its randomizer's opened columns are
+/// `b_q_random`, and `b_other` holds the multi-openings' LEB128 counts.
+pub static B_COLUMNS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+    let mut cols = COLUMNS.to_vec();
+    let at = cols
+        .iter()
+        .position(|c| *c == "max_grinding")
+        .expect("max_grinding")
+        + 1;
+    cols.splice(at..at, ["batching", "coset_leaves"]);
+    cols
+});
+
+/// The columns of a record of `key`: [`B_COLUMNS`] for prover B's keys,
+/// [`COLUMNS`] otherwise.
+pub fn columns_for(key: &str) -> &'static [&'static str] {
+    if key.starts_with("b-fri|") {
+        &B_COLUMNS
+    } else {
+        COLUMNS
+    }
+}
+
+/// The columns of a CSV of `records` (its first record's, [`columns_for`]).
+pub fn columns_of(records: &[Record]) -> &'static [&'static str] {
+    records
+        .first()
+        .map_or(COLUMNS, |r| columns_for(&r.get("key")))
+}
+
 /// The first measurement column: from there on, the columns are copied as a
 /// whole when a row's configuration was already measured under another key.
 pub const FIRST_MEASURED: &str = "proofs";
@@ -182,9 +215,9 @@ impl Record {
         }
     }
 
-    /// The values in [`COLUMNS`] order.
+    /// The values in the order of its key's columns ([`columns_for`]).
     pub fn line(&self) -> String {
-        COLUMNS
+        columns_for(&self.get("key"))
             .iter()
             .map(|c| self.get(c))
             .collect::<Vec<_>>()
@@ -235,10 +268,43 @@ pub fn params_string(row: &Row) -> String {
     })
 }
 
+/// What a record reads of a row, prover A's or B's ([`record_of`]).
+pub struct RowView<'a> {
+    /// The row's spec.
+    pub spec: &'a crate::spec::Spec,
+    /// Its status.
+    pub status: &'a crate::rows::Status,
+    /// Its parameters, compactly (the measurement-sharing key).
+    pub params: String,
+    /// Its figures, if the calculator gave a configuration.
+    pub figures: Option<crate::rows::Figures>,
+    /// The calculator's three reports.
+    pub reports: &'a [pq_security::Report],
+    /// The size model's expected bytes and sibling digests.
+    pub model: Option<(f64, f64)>,
+}
+
 /// The record of `row`, measured by a one-thread child (`one`) and a
 /// default-pool child (`pool`), if any.
 pub fn record(row: &Row, one: Option<&Measured>, pool: Option<&Measured>) -> Record {
-    let s = &row.spec;
+    record_of(
+        &RowView {
+            spec: &row.spec,
+            status: &row.status,
+            params: params_string(row),
+            figures: row.figures(),
+            reports: &row.reports,
+            model: row.model.map(|m| (m.total(), m.merkle_digests)),
+        },
+        one,
+        pool,
+    )
+}
+
+/// The record of a row read through `v` ([`record`]); prover B's rows also
+/// get their batching and input coset leaves.
+pub fn record_of(v: &RowView<'_>, one: Option<&Measured>, pool: Option<&Measured>) -> Record {
+    let s = v.spec;
     let mut r = Record::default();
     r.set("key", s.key());
     r.set("section", s.section.name());
@@ -252,10 +318,14 @@ pub fn record(row: &Row, one: Option<&Measured>, pool: Option<&Measured>) -> Rec
     r.set("cap", s.cap.to_string());
     r.set("query_pow_budget", s.query_pow.to_string());
     r.set("max_grinding", s.max_grinding.to_string());
-    r.set("status", row.status.name());
-    r.set("reason", row.status.reason());
-    r.set("params", params_string(row));
-    if let Some(f) = row.figures() {
+    if s.prover == crate::spec::Prover::BFri {
+        r.set("batching", crate::spec::batching_name(s.batching));
+        r.set("coset_leaves", s.coset_leaves.to_string());
+    }
+    r.set("status", v.status.name());
+    r.set("reason", v.status.reason());
+    r.set("params", v.params.clone());
+    if let Some(f) = &v.figures {
         let g = f.grinding;
         r.set("queries", f.queries.to_string());
         r.set("g_lookup", g.lookup.to_string());
@@ -278,7 +348,7 @@ pub fn record(row: &Row, one: Option<&Measured>, pool: Option<&Measured>) -> Rec
         r.set("budget_ok", f.budget_ok.to_string());
     }
     r.set("calculator", CALCULATOR);
-    if row.reports.len() == 3 {
+    if v.reports.len() == 3 {
         // The target regime's levels (C17: one pair of columns per row);
         // none for a baseline row, which claims no level.
         if let Some(regime) = s.regime {
@@ -286,10 +356,10 @@ pub fn record(row: &Row, one: Option<&Measured>, pool: Option<&Measured>) -> Rec
                 .iter()
                 .position(|r| *r == regime)
                 .expect("a regime of Regime::ALL");
-            r.set("algebraic_bits", f2(row.reports[i].algebraic_bits));
-            r.set("composed_bits", f2(row.reports[i].composed_bits));
+            r.set("algebraic_bits", f2(v.reports[i].algebraic_bits));
+            r.set("composed_bits", f2(v.reports[i].composed_bits));
         }
-        let jb = &row.reports[1];
+        let jb = &v.reports[1];
         r.set("jb_bound", jb.jb_bound.map_or("", jb_bound_name));
         r.set("bciks20_bits", jb.bciks20_bits.map_or(String::new(), f2));
         let logup = jb.zk.logup_zero_denominator;
@@ -302,9 +372,9 @@ pub fn record(row: &Row, one: Option<&Measured>, pool: Option<&Measured>) -> Rec
             },
         );
     }
-    if let Some(m) = row.model {
-        r.set("model_bytes", format!("{:.0}", m.total()));
-        r.set("model_digests", format!("{:.1}", m.merkle_digests));
+    if let Some((total, digests)) = v.model {
+        r.set("model_bytes", format!("{total:.0}"));
+        r.set("model_digests", format!("{digests:.1}"));
     }
     let measured: Vec<&Measured> = [one, pool].into_iter().flatten().collect();
     if !measured.is_empty() {
@@ -321,8 +391,8 @@ pub fn record(row: &Row, one: Option<&Measured>, pool: Option<&Measured>) -> Rec
             "bytes_max",
             format!("{:.0}", bytes.iter().copied().fold(0.0, f64::max)),
         );
-        if let Some(m) = row.model {
-            r.set("model_err_pct", f2(100.0 * (m.total() - mean) / mean));
+        if let Some((total, _)) = v.model {
+            r.set("model_err_pct", f2(100.0 * (total - mean) / mean));
         }
         let prove = |m: Option<&Measured>| {
             m.and_then(|m| median(m.proofs.iter().map(|p| p.prove_ms).collect()))
@@ -353,13 +423,18 @@ pub fn record(row: &Row, one: Option<&Measured>, pool: Option<&Measured>) -> Rec
         );
         r.set("rss_1t_mib", rss(one));
         r.set("rss_pool_mib", rss(pool));
+        // Prover B's restarts are not visible from its public prove path.
         r.set(
             "retries",
-            proofs
-                .iter()
-                .map(|p| p.attempts.saturating_sub(1))
-                .sum::<usize>()
-                .to_string(),
+            if s.prover == crate::spec::Prover::BFri {
+                String::new()
+            } else {
+                proofs
+                    .iter()
+                    .map(|p| p.attempts.saturating_sub(1))
+                    .sum::<usize>()
+                    .to_string()
+            },
         );
         r.set(
             "fresh_key_ok",
@@ -401,7 +476,7 @@ fn prove_median(m: &Measured) -> Option<f64> {
 /// ([`record`] of its children; `fast_rng` names it), and every run's
 /// one-thread and pool medians fill its own `prove_ms_1t_<g>` and
 /// `prove_ms_pool_<g>` columns. `runs` must not be empty.
-pub fn record_generators(row: &Row, runs: &[GeneratorRun]) -> Record {
+pub fn record_generators<R: crate::MatrixRow>(row: &R, runs: &[GeneratorRun]) -> Record {
     let fast = runs
         .iter()
         .min_by(|a, b| {
@@ -409,7 +484,7 @@ pub fn record_generators(row: &Row, runs: &[GeneratorRun]) -> Record {
             t(a).total_cmp(&t(b))
         })
         .expect("at least one generator's run");
-    let mut r = record(row, fast.one.as_ref(), Some(&fast.pool));
+    let mut r = row.record(fast.one.as_ref(), Some(&fast.pool));
     r.set("fast_rng", fast.bulk.name());
     for run in runs {
         let g = generator_suffix(run.bulk);
@@ -556,7 +631,7 @@ pub fn write(path: &Path, records: &[Record]) -> io::Result<()> {
     let tmp = path.with_extension("csv.tmp");
     {
         let mut f = std::fs::File::create(&tmp)?;
-        writeln!(f, "{}", COLUMNS.join(","))?;
+        writeln!(f, "{}", columns_of(records).join(","))?;
         for r in records {
             writeln!(f, "{}", r.line())?;
         }
@@ -570,7 +645,7 @@ pub fn append(path: &Path, record: &Record) -> io::Result<()> {
     let new = !path.exists() || std::fs::metadata(path)?.len() == 0;
     let mut f = OpenOptions::new().create(true).append(true).open(path)?;
     if new {
-        writeln!(f, "{}", COLUMNS.join(","))?;
+        writeln!(f, "{}", columns_for(&record.get("key")).join(","))?;
     }
     writeln!(f, "{}", record.line())?;
     f.flush()
@@ -606,8 +681,8 @@ pub fn read(path: &Path) -> io::Result<Vec<Record>> {
 /// (infeasible, unbuildable). A record whose measurement a re-pin cleared
 /// ([`crate::repin`]), or of another configuration, is not: a run measures
 /// it again and replaces it.
-pub fn is_done(rec: &Record, row: &Row) -> bool {
-    rec.get("params") == params_string(row)
+pub fn is_done<R: crate::MatrixRow>(rec: &Record, row: &R) -> bool {
+    rec.get("params") == row.params_string()
         && (!rec.get("bytes_mean").is_empty()
             || matches!(rec.get("status").as_str(), "infeasible" | "unbuildable"))
 }

@@ -221,7 +221,7 @@ impl Progress {
                     rec.get("max_grinding")
                 );
             }
-            "fri-shape" => {
+            "fri-shape" | "fri-extended" => {
                 let pow = |c: &str| {
                     rec.get(c)
                         .parse::<u32>()
@@ -233,6 +233,14 @@ impl Progress {
                     pow("log_final"),
                     rec.get("cap")
                 );
+                // Prover B's own axes.
+                if !rec.get("batching").is_empty() {
+                    shape += &format!(
+                        " coset-leaves={} {}",
+                        rec.get("coset_leaves"),
+                        rec.get("batching")
+                    );
+                }
             }
             _ => {}
         }

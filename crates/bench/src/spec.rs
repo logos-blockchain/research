@@ -1,7 +1,47 @@
 //! The axes of the matrix and the identifier of a row ([`Spec`]).
 
 use pq_prover::StatementId;
+use pq_prover_b::Batching;
 use pq_security::{Extension, HashConfig, Regime};
+
+/// The prover a row is proven with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Prover {
+    /// Prover A (`pq-prover`, Plonky3's STARK in zero knowledge).
+    A,
+    /// Prover B with its FRI candidate (`pq-prover-b`).
+    BFri,
+}
+
+impl Prover {
+    /// The name on the command line and the prefix of B's row keys.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::A => "a",
+            Self::BFri => "b-fri",
+        }
+    }
+
+    /// The prover named `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::A, Self::BFri].into_iter().find(|p| p.name() == name)
+    }
+}
+
+/// A batching's name in the CSV (column `batching`).
+pub const fn batching_name(batching: Batching) -> &'static str {
+    match batching {
+        Batching::Powers => "powers",
+        Batching::Independent => "independent",
+    }
+}
+
+/// The batching named `name`.
+pub fn batching_from_name(name: &str) -> Option<Batching> {
+    [Batching::Powers, Batching::Independent]
+        .into_iter()
+        .find(|b| batching_name(*b) == name)
+}
 
 /// The statements, PoQ in each role (one circuit serves the three).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -288,13 +328,32 @@ pub struct Spec {
     pub query_pow: usize,
     /// The most grinding bits of every other site (`TuneTarget::max_grinding`).
     pub max_grinding: usize,
+    /// The prover.
+    pub prover: Prover,
+    /// How the constraint combination and the opening batch draw their
+    /// coefficients: prover A always takes the powers of one challenge;
+    /// prover B either.
+    pub batching: Batching,
+    /// Whether the input trees' leaves are the first fold's cosets (prover
+    /// B's FRI; always `false` for A).
+    pub coset_leaves: bool,
 }
 
 impl Spec {
     /// The fields in order, the regime by its index (`Regime` has no order).
     #[allow(clippy::type_complexity)]
-    fn tuple(&self) -> (Section, Statement, SuiteExt, Option<usize>, [usize; 6]) {
+    fn tuple(
+        &self,
+    ) -> (
+        Prover,
+        Section,
+        Statement,
+        SuiteExt,
+        Option<usize>,
+        [usize; 8],
+    ) {
         (
+            self.prover,
             self.section,
             self.statement,
             self.suite_ext,
@@ -307,13 +366,16 @@ impl Spec {
                 self.cap,
                 self.query_pow,
                 self.max_grinding,
+                self.batching.value(),
+                usize::from(self.coset_leaves),
             ],
         )
     }
 
-    /// The row's identifier in the CSV.
+    /// The row's identifier in the CSV: prover A's as before; prover B's
+    /// prefixed by `b-fri|`, with its batching and input coset leaves after.
     pub fn key(&self) -> String {
-        format!(
+        let a = format!(
             "{}|{}|{}|{}|{}|lb{}|a{}|f{}|c{}|qp{}|mg{}",
             self.section.name(),
             self.statement.name(),
@@ -326,13 +388,35 @@ impl Spec {
             self.cap,
             self.query_pow,
             self.max_grinding,
-        )
+        );
+        match self.prover {
+            Prover::A => a,
+            Prover::BFri => format!(
+                "{}|{a}|{}|cl{}",
+                Prover::BFri.name(),
+                batching_name(self.batching),
+                u8::from(self.coset_leaves)
+            ),
+        }
     }
 
     /// The spec of identifier `key` ([`Self::key`]).
     pub fn from_key(key: &str) -> Option<Self> {
         let parts: Vec<&str> = key.split('|').collect();
-        let [section, statement, suite, ext, regime, lb, a, f, c, qp, mg] = parts[..] else {
+        let (prover, a, batching, coset_leaves) = match parts[..] {
+            [b, ref a @ .., batching, cl] if b == Prover::BFri.name() => (
+                Prover::BFri,
+                a,
+                batching_from_name(batching)?,
+                match cl {
+                    "cl0" => false,
+                    "cl1" => true,
+                    _ => return None,
+                },
+            ),
+            ref a => (Prover::A, a, Batching::Powers, false),
+        };
+        let [section, statement, suite, ext, regime, lb, a, f, c, qp, mg] = a[..] else {
             return None;
         };
         let num = |s: &str, prefix: &str| s.strip_prefix(prefix)?.parse().ok();
@@ -351,6 +435,9 @@ impl Spec {
             cap: num(c, "c")?,
             query_pow: num(qp, "qp")?,
             max_grinding: num(mg, "mg")?,
+            prover,
+            batching,
+            coset_leaves,
         })
     }
 }

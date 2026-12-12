@@ -40,7 +40,8 @@ use pq_statements::transfer::TransferShape;
 
 use crate::report::{ext_label, group};
 use crate::rows::{MAX_GRINDING, QUERY_POW, Status, evaluate, instance_of};
-use crate::spec::{CircuitKind, Section, Spec, Statement, SuiteExt, regime_name};
+use crate::spec::{CircuitKind, Prover, Section, Spec, Statement, SuiteExt, regime_name};
+use pq_prover_b::Batching;
 
 /// The suites, in table order.
 pub const SUITES: [&str; 4] = ["gl-p2", "gl-rpo", "kb-p2", "kb-rpo"];
@@ -158,6 +159,9 @@ pub fn smallest_bytes(
                 cap,
                 query_pow: QUERY_POW,
                 max_grinding: MAX_GRINDING,
+                prover: Prover::A,
+                batching: Batching::Powers,
+                coset_leaves: false,
             };
             let row = evaluate(&spec, instance);
             let (Status::Feasible, Some(model), Some(fri)) = (&row.status, row.model, row.fri)

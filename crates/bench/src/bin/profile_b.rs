@@ -117,6 +117,9 @@ impl Cell {
             cap: 0,
             query_pow: QUERY_POW,
             max_grinding: MAX_GRINDING,
+            prover: pq_bench::spec::Prover::A,
+            batching: Batching::Powers,
+            coset_leaves: false,
         }
     }
 }
