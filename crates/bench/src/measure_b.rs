@@ -1,5 +1,5 @@
 //! One prover-B row proven in zero knowledge, verified and measured
-//! ([`measure()`]), as prover A's ([`crate::measure`]).
+//! ([`measure()`]), as prover A's ([`crate::measure`](mod@crate::measure)).
 //!
 //! Each proof is made by B's public prove path (its restart loop inside,
 //! operating-system entropy) with the bulk generator asked for

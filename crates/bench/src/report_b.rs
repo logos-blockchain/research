@@ -112,13 +112,16 @@ fn in_a_range(r: &Record) -> bool {
     r.num("log_blowup").is_some_and(|x| x <= 7.0) && r.num("log_final").is_some_and(|x| x <= 7.0)
 }
 
-/// A titled filter of records, with the header of its ratio column.
-type Keep = (&'static str, fn(&Record) -> bool, &'static str);
+/// A titled filter of records, the header of its ratio column, and whether
+/// the table adds a like-for-like ratio (B's smallest that also lies within
+/// A's search range, against the same A cell) and marks a B choice beyond
+/// that range.
+type Keep = (&'static str, fn(&Record) -> bool, &'static str, bool);
 
 /// The headline: per statement and regime, B's smallest proof within A's
 /// search range (like for like: A's search never left it), within the
-/// wallet budget, and overall (B's extended sweep widened to 1024), next to
-/// A's same cells.
+/// wallet budget (with the like-for-like ratio next to it), and overall
+/// (B's extended sweep widened to 1024), next to A's same cells.
 pub fn headline(b: &[Record], a: &[Record]) -> String {
     let mut out = String::new();
     let keeps: [Keep; 3] = [
@@ -126,15 +129,22 @@ pub fn headline(b: &[Record], a: &[Record]) -> String {
             "Smallest within prover A's search range (blowup and final length at most 128): like for like",
             in_a_range,
             "B / A bytes",
+            false,
         ),
-        ("Smallest within the wallet budget", within, "B / A bytes"),
+        (
+            "Smallest within the wallet budget",
+            within,
+            "B / A bytes",
+            true,
+        ),
         (
             "Smallest overall: B searched up to blowup and final length 1024, A up to 128",
             any,
             "B / A bytes, not like for like",
+            false,
         ),
     ];
-    for (title, keep, ratio_head) in keeps {
+    for (title, keep, ratio_head, like_for_like) in keeps {
         let _ = writeln!(out, "**{title}.**\n");
         let mut rows = Vec::new();
         for statement in STATEMENTS {
@@ -145,7 +155,11 @@ pub fn headline(b: &[Record], a: &[Record]) -> String {
                     match r {
                         Some(r) => [
                             if b_side {
-                                b_configuration(r)
+                                let mut c = b_configuration(r);
+                                if like_for_like && !in_a_range(r) {
+                                    c += " (beyond A's range)";
+                                }
+                                c
                             } else {
                                 configuration(r)
                             },
@@ -158,28 +172,32 @@ pub fn headline(b: &[Record], a: &[Record]) -> String {
                 let mut row = vec![statement.to_string(), regime.to_string()];
                 row.extend(cell(rb, true));
                 row.extend(cell(ra, false));
-                row.push(ratio(
-                    rb.map_or(f64::NAN, bytes),
-                    ra.map_or(f64::NAN, bytes),
-                ));
+                let a_bytes = ra.map_or(f64::NAN, bytes);
+                row.push(ratio(rb.map_or(f64::NAN, bytes), a_bytes));
+                if like_for_like {
+                    let rbr = smallest(b, statement, regime, |r| keep(r) && in_a_range(r));
+                    row.push(ratio(rbr.map_or(f64::NAN, bytes), a_bytes));
+                }
                 rows.push(row);
             }
         }
-        out += &md(
-            &[
-                "statement",
-                "regime",
-                "prover B",
-                "bytes",
-                "ms, 4 / 16 / 1 thr",
-                "prover A",
-                "bytes",
-                "ms, 4 / 16 / 1 thr",
-                ratio_head,
-            ],
-            &[3, 4, 6, 7, 8],
-            &rows,
-        );
+        let mut head = vec![
+            "statement",
+            "regime",
+            "prover B",
+            "bytes",
+            "ms, 4 / 16 / 1 thr",
+            "prover A",
+            "bytes",
+            "ms, 4 / 16 / 1 thr",
+            ratio_head,
+        ];
+        let mut numeric = vec![3, 4, 6, 7, 8];
+        if like_for_like {
+            head.push("B / A, B within A's range");
+            numeric.push(9);
+        }
+        out += &md(&head, &numeric, &rows);
         out.push('\n');
     }
     out

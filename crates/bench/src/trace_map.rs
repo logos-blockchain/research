@@ -1276,6 +1276,9 @@ pub fn markdown(maps: &[Map], capacity: &[Capacity]) -> String {
          the calculator's own (`pq_security::tune`, query proof of work 16, other sites at most \
          16 bits), the bytes `pq_security::size` on the current circuit: the model, within ±3 % \
          of the measured proofs ([matrix, model accuracy](2026-12-09-prover-a-matrix.md#model-accuracy)). \
+         The figures are calculator v2's ([calculator v2](2026-12-10-prover-a-fast.md#calculator-v2)), \
+         regenerated when it replaced calculator v1: the matrix document's are v1's, so a query \
+         count or a grinding site here can differ from the matrix's for the same shape. \
          Bars share one scale per image. Parts: Merkle paths (the input trees' and FRI layers' \
          multi-proofs), leaf openings (opened rows, their salts, the random codewords' \
          openings), FRI layers (commitments, sibling values, salts), the final polynomial, the \
