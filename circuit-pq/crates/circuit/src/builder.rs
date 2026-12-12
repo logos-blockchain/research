@@ -182,7 +182,7 @@ impl<F> Program<F> {
 }
 
 /// A deliberate fault in the compiled wire bus, for the tests of the layout
-/// compiler's own checks (Review Focus 1): [`CircuitBuilder::build`] must
+/// compiler's own checks (every wire on the bus has one source): [`CircuitBuilder::build`] must
 /// refuse it. Not part of the circuit-writing API (feature `test-config`).
 #[cfg(any(test, feature = "test-config"))]
 #[doc(hidden)]

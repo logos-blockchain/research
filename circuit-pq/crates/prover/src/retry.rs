@@ -1,4 +1,5 @@
-//! The honest prover's replay-and-retry loop (security review Z1, Z4).
+//! The honest prover's replay-and-retry loop: `α` in a proper subfield and
+//! `ζ` in the trace domain or the LDE coset are resampled.
 //!
 //! Plonky3 draws the FRI batching challenge `α` and the out-of-domain point
 //! `ζ` inside its prover, with no check. After each attempt the prover
@@ -7,12 +8,16 @@
 //! and `PcsVerifierTranscript`, then the FRI verifier to the end, on the
 //! configuration's own challenger) and recovers `α` and `ζ`. It starts a new
 //! attempt, with fresh randomness, while `α` lies in a proper subfield of
-//! the extension (Z1: the randomizer's base columns are then not uniform in
-//! the extension) or `ζ` in the trace domain `H′` or the LDE coset (Z4); at
+//! the extension (the randomizer's base columns are then not uniform in
+//! the extension) or `ζ` in the trace domain `H′` or the LDE coset (an
+//! opening there reveals real rows or panics the prover); at
 //! most [`MAX_ATTEMPTS`] attempts. The verifier is unchanged.
 //!
 //! The replay's FRI check passes only with the `α` and `ζ` the proof was
-//! made with: a replay that drew other challenges would fail it.
+//! made with: a replay that drew other challenges would fail it. It does
+//! not check the constraints at `ζ`: with the trace check off
+//! ([`ZkConfig::checks_trace`]), a proof of an unsatisfied trace passes the
+//! replay and fails verification.
 
 use core::marker::PhantomData;
 use std::any::Any;
@@ -65,7 +70,7 @@ pub struct Challenges<F, EF> {
 }
 
 impl<F: TwoAdicField + PrimeField64, EF: ExtensionField<F>> Challenges<F, EF> {
-    /// `α` lies in a proper subfield of the extension (Z1): fixed by the
+    /// `α` lies in a proper subfield of the extension: fixed by the
     /// Frobenius `x ↦ x^{p^{k/q}}` for some prime `q` dividing `k`.
     pub fn alpha_in_proper_subfield(&self) -> bool {
         let k = EF::DIMENSION;
@@ -77,13 +82,13 @@ impl<F: TwoAdicField + PrimeField64, EF: ExtensionField<F>> Challenges<F, EF> {
             })
     }
 
-    /// `ζ ∈ H′`: `ζ^{|H′|} = 1` (Z4; it contains the trace domain `H` the
+    /// `ζ ∈ H′`: `ζ^{|H′|} = 1` (it contains the trace domain `H` the
     /// verifier rejects).
     pub fn zeta_in_trace_domain(&self) -> bool {
         self.zeta.exp_power_of_2(self.log_trace_domain) == EF::ONE
     }
 
-    /// `ζ` in the LDE coset `g·K`: `ζ^{|K|} = g^{|K|}` (Z4; Plonky3's prover
+    /// `ζ` in the LDE coset `g·K`: `ζ^{|K|} = g^{|K|}` (Plonky3's prover
     /// panics there, its verifier fails only if a query hits `ζ`). It
     /// contains every smaller LDE coset of the proof.
     pub fn zeta_in_lde_coset(&self) -> bool {
@@ -116,10 +121,11 @@ fn panic_message(payload: &(dyn Any + Send)) -> Option<&str> {
 /// A zero-knowledge proof of `circuit` (`publics`, `witness`, the byte
 /// inputs `byte_inputs`) and its attempt count: the binding built
 /// ([`ZkConfig::binding`]; byte inputs not the statement's are
-/// [`ZkProveError::ByteInputs`]) and the trace checked once, then, for
-/// attempt `a = 0, 1, …`, a fresh configuration from the root of
-/// `binding ‖ [a] ‖ publics ‖ witness ‖ entropy()`, its transcript bound by
-/// `binding`, proves it; the proof is
+/// [`ZkProveError::ByteInputs`]) and the trace built, and checked once if
+/// [`ZkConfig::checks_trace`], then, for attempt `a = 0, 1, …`, a fresh
+/// configuration whose bulk generators ([`ZkConfig::bulk_rng`]) fork from
+/// the root of `binding ‖ [a] ‖ publics ‖ witness ‖ entropy()`, its
+/// transcript bound by `binding`, proves it; the proof is
 /// replayed ([`replay`]) and returned if its challenges are good
 /// ([`Challenges::is_good`], always required) and `accept` takes them:
 /// `accept` can only add conditions, never release a proof with `α` in a
@@ -232,9 +238,11 @@ where
     let trace = circuit
         .trace(publics, witness)
         .map_err(|e| ZkProveError::Prove(ProveError::Witness(e)))?;
-    circuit
-        .check(&trace, publics)
-        .map_err(|e| ZkProveError::Prove(ProveError::Unsatisfied(e)))?;
+    if config.checks_trace() {
+        circuit
+            .check(&trace, publics)
+            .map_err(|e| ZkProveError::Prove(ProveError::Unsatisfied(e)))?;
+    }
     let mut coset_panics = 0;
     for attempt in 0..MAX_ATTEMPTS {
         let e = entropy().map_err(ZkProveError::Entropy)?;
@@ -397,7 +405,7 @@ where
         root: &mut ProofRng<S>,
         binding: &Binding<S::F>,
     ) -> Self {
-        config.stark_config(root, config.challenger(binding))
+        config.attempt_stark_config(root, config.challenger(binding))
     }
 
     fn replay_proof(

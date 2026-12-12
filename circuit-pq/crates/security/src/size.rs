@@ -74,8 +74,9 @@ impl ProofSize {
     }
 }
 
-/// Bytes of a varint (`postcard` lengths).
-fn varint(n: usize) -> f64 {
+/// Bytes of a varint (`postcard` lengths), the same count as a minimal
+/// LEB128 length (prover B's lengths).
+pub(crate) fn varint(n: usize) -> f64 {
     let mut bytes = 1;
     let mut v = n >> 7;
     while v > 0 {
@@ -86,15 +87,11 @@ fn varint(n: usize) -> f64 {
 }
 
 /// The expected number of digests of a pruned multi-opening of `q` uniform
-/// queries in a binary tree of height `t` below a cap of height `cap`.
+/// queries in a binary tree of height `t` below a cap of height `cap`:
+/// [`pq_prover_b::merkle::expected_siblings`], the one formula of both
+/// provers' size models.
 pub fn expected_digests(t: usize, q: usize, cap: usize) -> f64 {
-    let q = q as f64;
-    (0..t.saturating_sub(cap))
-        .map(|l| {
-            let a = ((l as f64) - (t as f64)).exp2();
-            ((t - l) as f64).exp2() * ((1.0 - a).powf(q) - (1.0 - 2.0 * a).powf(q))
-        })
-        .sum()
+    pq_prover_b::merkle::expected_siblings(t, cap, q)
 }
 
 /// The expected serialized size of a zero-knowledge proof of `instance` under

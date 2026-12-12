@@ -720,10 +720,10 @@ fn model_errors(records: &[Record]) -> String {
     )
 }
 
-/// The plan-2b non-ZK proofs (`2026-12-08-statement-air-costs.csv` in
+/// The non-ZK baseline proofs (`2026-12-08-statement-air-costs.csv` in
 /// `out`) against the baseline rows in zero knowledge.
 fn cost_of_zk(records: &[Record], out: &Path) -> String {
-    let plan2b = table::read(&out.join("2026-12-08-statement-air-costs.csv")).unwrap_or_default();
+    let non_zk = table::read(&out.join("2026-12-08-statement-air-costs.csv")).unwrap_or_default();
     let mut lines = Vec::new();
     for b in section(records, "baseline") {
         let ext = b.get("ext");
@@ -731,10 +731,10 @@ fn cost_of_zk(records: &[Record], out: &Path) -> String {
             continue;
         }
         let case = b.get("statement");
-        // Plan 2b's one-thread row, and its default-pool row whatever the
+        // The non-ZK one-thread row, and its default-pool row whatever the
         // machine's thread count.
         let find = |one: bool| {
-            plan2b.iter().find(|r| {
+            non_zk.iter().find(|r| {
                 r.get("case") == case
                     && r.get("suite") == b.get("suite")
                     && (r.get("threads") == "1") == one
@@ -781,7 +781,7 @@ fn cost_of_zk(records: &[Record], out: &Path) -> String {
 }
 
 /// Every table of the matrix document, from `records`; `out` holds the
-/// plan-2b CSV.
+/// non-ZK baseline's CSV.
 pub fn markdown(records: &[Record], out: &Path) -> String {
     let mut s = String::new();
     let main = section(records, "main");
@@ -824,7 +824,7 @@ pub fn markdown(records: &[Record], out: &Path) -> String {
     s += &table(&ROW_HEAD, &rows_of("baseline"));
     let _ = writeln!(
         s,
-        "\n## Cost of zero knowledge (plan 2b non-ZK vs baseline ZK)\n"
+        "\n## Cost of zero knowledge (non-ZK baseline vs baseline ZK)\n"
     );
     s += &cost_of_zk(records, out);
     let _ = writeln!(s, "\n## Where the bytes go: smallest main rows\n");
@@ -1281,7 +1281,7 @@ pub fn zk_accounting(before: &[Record], after: &[Record]) -> String {
     let _ = writeln!(
         s,
         "The retry loop rejects `α` in a proper subfield and `ζ` in the trace domain or the LDE \
-         coset (security review Z1, Z4) by rejection sampling: a released proof's `α` and `ζ` are \
+         coset by rejection sampling: a released proof's `α` and `ζ` are \
          random-oracle outputs conditioned on the good set, the distribution a simulator samples \
          and programs, and the attempt count is not in the proof. These events cost no \
          statistical distance. The one residual is the abort after {} rejected attempts \

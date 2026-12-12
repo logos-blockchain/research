@@ -651,8 +651,8 @@ pub enum PolProveError<P = ProveError> {
 /// Why [`verify_pol`] rejected a proof.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PolVerifyError {
-    /// A public input or output has no encoding (Review Focus 5: an `Err`,
-    /// never a panic).
+    /// A public input or output has no encoding (an `Err`, never a
+    /// panic).
     Malformed(PublicEncodingError),
     /// The circuit's verifier rejected the proof.
     Verify(VerifyError),

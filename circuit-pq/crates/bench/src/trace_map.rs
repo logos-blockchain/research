@@ -40,7 +40,8 @@ use pq_statements::transfer::TransferShape;
 
 use crate::report::{ext_label, group};
 use crate::rows::{MAX_GRINDING, QUERY_POW, Status, evaluate, instance_of};
-use crate::spec::{CircuitKind, Section, Spec, Statement, SuiteExt, regime_name};
+use crate::spec::{CircuitKind, Prover, Section, Spec, Statement, SuiteExt, regime_name};
+use pq_prover_b::Batching;
 
 /// The suites, in table order.
 pub const SUITES: [&str; 4] = ["gl-p2", "gl-rpo", "kb-p2", "kb-rpo"];
@@ -158,6 +159,9 @@ pub fn smallest_bytes(
                 cap,
                 query_pow: QUERY_POW,
                 max_grinding: MAX_GRINDING,
+                prover: Prover::A,
+                batching: Batching::Powers,
+                coset_leaves: false,
             };
             let row = evaluate(&spec, instance);
             let (Status::Feasible, Some(model), Some(fri)) = (&row.status, row.model, row.fri)
@@ -1272,6 +1276,9 @@ pub fn markdown(maps: &[Map], capacity: &[Capacity]) -> String {
          the calculator's own (`pq_security::tune`, query proof of work 16, other sites at most \
          16 bits), the bytes `pq_security::size` on the current circuit: the model, within ±3 % \
          of the measured proofs ([matrix, model accuracy](2026-12-09-prover-a-matrix.md#model-accuracy)). \
+         The figures are calculator v2's ([calculator v2](2026-12-10-prover-a-fast.md#calculator-v2)), \
+         regenerated when it replaced calculator v1: the matrix document's are v1's, so a query \
+         count or a grinding site here can differ from the matrix's for the same shape. \
          Bars share one scale per image. Parts: Merkle paths (the input trees' and FRI layers' \
          multi-proofs), leaf openings (opened rows, their salts, the random codewords' \
          openings), FRI layers (commitments, sibling values, salts), the final polynomial, the \

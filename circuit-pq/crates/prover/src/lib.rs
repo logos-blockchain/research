@@ -9,16 +9,20 @@
 //!   absorption, proof of work through its own permutation, `g = 0`
 //!   accepting only the witness `0`), built with the transcript binding of
 //!   spec §2.6 O6 pre-absorbed.
-//! - [`ProofHashTypes`]: these types pinned per suite (review S3: GL width
-//!   12, digest and capacity 4; KB width 24, digest and capacity 9).
+//! - [`ProofHashTypes`]: these types pinned per suite (the design's sizes,
+//!   not Plonky3's 124-bit KoalaBear examples: GL width 12, digest and
+//!   capacity 4; KB width 24, digest and capacity 9).
 //!
-//! - [`ProofRng`]: the random generators of spec §1.5 (*RNG hedge*), the
-//!   `PROOF_RNG_V1` sponge read as a stream.
+//! - [`ProofRng`]: the random generators of spec §1.5 (*RNG hedge*, *Bulk
+//!   randomness*): the `PROOF_RNG_V1` sponge read as a stream, and the bulk
+//!   generators ([`BulkRng`]: counter-mode Poseidon2 or ChaCha12) an
+//!   attempt's forks switch to once keyed from it.
 //! - [`ZkConfig`]: the zero-knowledge configuration (hiding FRI PCS over
 //!   hiding Merkle trees of the proof hash, `SALT_ELEMS` 3 / 5), with public
-//!   salts for the verifier key's preprocessed commitment (R2), hedged
-//!   randomness per proof and the replay-and-retry loop of [`retry`]
-//!   (review Z1, Z4).
+//!   salts for the verifier key's preprocessed commitment (so that a
+//!   verifier rebuilds the key), hedged randomness per proof and the
+//!   replay-and-retry loop of [`retry`] (`α` in a proper subfield, `ζ` in
+//!   the trace domain or the LDE coset).
 //! - [`Binding`]: the transcript binding of spec §2.6 O6 (statement ID,
 //!   suite, configuration, [`circuit_digest`], byte inputs at their fixed
 //!   length), built by [`ZkConfig::binding`] from the configuration's
@@ -40,7 +44,7 @@ mod zk;
 pub use binding::{Binding, ByteInputsError, ConfigParams, StatementId, circuit_digest};
 pub use challenger::ProofChallenger;
 pub use proof_hash::{ProofCompression, ProofLeafHasher};
-pub use rng::{ProofRng, os_entropy};
+pub use rng::{BulkRng, ProofRng, os_entropy};
 pub use zk::{
     GlZkConfig, KbZkConfig, ZkConfig, ZkFriMmcs, ZkKey, ZkMmcs, ZkParams, ZkPcs, ZkProof,
     ZkProveError, ZkStarkConfig, salt_elems,
@@ -49,7 +53,7 @@ pub use zk::{
 use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo, Suite};
 
 /// The proof-hash types of a suite, with the suite's own permutation and
-/// the design's sizes (review S3): width `W = S::WIDTH`, digest and capacity
+/// the design's sizes: width `W = S::WIDTH`, digest and capacity
 /// `D = S::DIGEST_LEN`.
 pub trait ProofHashTypes: Suite {
     /// [`ProofLeafHasher`] of the suite.

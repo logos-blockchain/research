@@ -1,0 +1,58 @@
+[package]
+name = "pq-prover-b"
+description = "Prover B of the PQ Logos circuits: an own hash-based STARK over the pq-circuit AIRs, taking only fields, permutations, FFTs and matrices from Plonky3."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The Plonky3 crates B may use are fixed by `tests/deps.rs` (fields, FFTs,
+# matrices, the AIR builder traits and the symbolic interaction types); every
+# protocol crate is refused there.
+[dependencies]
+# The AIR's interface only: the builder traits (`AirBuilder`, `WindowAccess`,
+# `Air`, `BaseAir`) and `InteractionBuilder` / `Count` (`tests/deps.rs`).
+p3-air.workspace = true
+p3-dft.workspace = true
+p3-field.workspace = true
+p3-goldilocks.workspace = true
+p3-koala-bear.workspace = true
+p3-lookup.workspace = true
+p3-matrix.workspace = true
+# The suite trait of the statement AIRs (`AirSuite`).
+pq-air.workspace = true
+pq-circuit.workspace = true
+# The proof hash and the §1.5 duplex reference (`ProofTranscript`), the
+# protocol strings and `bytes_to_elems`.
+pq-primitives.workspace = true
+# The statements' public inputs, witnesses and outputs (`statements`).
+pq-statements.workspace = true
+# Only the items `tests/deps.rs` permits: randomness, statement IDs, the
+# byte-input check and the circuit digest.
+pq-prover.workspace = true
+# Multi-threaded FFTs (feature `parallel`).
+rayon = { workspace = true, optional = true }
+
+[features]
+default = ["parallel"]
+# Multi-threaded FFTs and matrix operations (rayon, through Plonky3's
+# `parallel` features of p3-dft and p3-matrix).
+parallel = ["p3-dft/parallel", "p3-matrix/parallel", "dep:rayon"]
+# The transcript's operation log (`Transcript::log`), for tests that compare
+# the prover's and the verifier's transcripts.
+log = []
+# Per-phase wall-clock timers of the prover (`profile`), for the benchmarks;
+# the proof bytes do not depend on it.
+profile = []
+# Test-only entry points (fixed entropy, restart injection, proving a given
+# trace, the decoded proof's parts), hidden from the documentation.
+test-config = []
+
+[dev-dependencies]
+# The crate's own tests build it with its test entry points and the
+# transcript log.
+pq-prover-b = { path = ".", features = ["test-config", "log"] }
+# The mutation inventory and the statements' honest instances (`tests/arith.rs`).
+pq-circuit = { workspace = true, features = ["test-config"] }
+rand = { workspace = true, features = ["std_rng"] }
+rayon.workspace = true

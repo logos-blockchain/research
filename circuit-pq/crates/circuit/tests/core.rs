@@ -10,12 +10,14 @@
 //!   knowledge, a small hash circuit (a sponge and a 2-level Merkle path:
 //!   periodic columns, next-row reads, input and output ports, `Link`). In
 //!   zero knowledge too, a key derived afresh from the circuit verifies:
-//!   the preprocessed commitment's salts are public (R2).
+//!   the preprocessed commitment's salts are public.
 //! - A tampered use cell, a tampered public value and an out-of-range value
-//!   are rejected by `check`; a proof does not verify against another public
-//!   vector, a public vector of another length, or another circuit.
+//!   (the byte cases `256`, `p − 1`: the mutation inventory's `byte-range`,
+//!   `pq_circuit::mutations`) are rejected by `check`; a proof does not
+//!   verify against another public vector, a public vector of another
+//!   length, or another circuit.
 //! - The layout compiler refuses a bus whose ids have two sources or whose
-//!   counts do not sum to zero (Review Focus 1).
+//!   counts do not sum to zero.
 //! - A wire of another builder (or of another builder's circuit) is
 //!   refused, at an index the builder also has.
 //!
@@ -27,6 +29,7 @@ use p3_field::{PrimeCharacteristicRing, PrimeField64};
 use p3_lookup::LookupTerminal;
 use pq_air::AirSuite;
 use pq_air::config::{GlChallenge, KbChallenge};
+use pq_circuit::mutations::{assert_mutation, range_circuit};
 use pq_circuit::{
     CellRole, CheckError, Circuit, CircuitBuilder, LaneBinding, LayoutFault, Prepared, Shape,
     VerifyError, Wire, WitnessError, suite_config, test_config,
@@ -223,15 +226,7 @@ fn tampered_public_rejected<S: AirSuite>() {
 /// Builds `range_byte(w)` (`k = None`) or `range_bits(w, k)` and reports
 /// whether `w = value` is accepted.
 fn range_accepts<S: AirSuite>(k: Option<usize>, value: S::F) -> Result<(), CheckError> {
-    let mut b = CircuitBuilder::<S>::new();
-    let w = b.witness();
-    match k {
-        None => b.range_byte(w),
-        Some(k) => {
-            b.range_bits(w, k);
-        }
-    }
-    let circuit = b.build();
+    let circuit = range_circuit::<S>(k);
     let trace = circuit.trace(&[], &[value]).expect("trace");
     circuit.check(&trace, &[])
 }
@@ -242,8 +237,8 @@ fn range_byte_bounds<S: AirSuite>() {
     let byte = Err(CheckError::Byte);
     assert_eq!(range_accepts::<S>(None, f(0)), Ok(()));
     assert_eq!(range_accepts::<S>(None, f(255)), Ok(()));
-    assert_eq!(range_accepts::<S>(None, f(256)), byte);
-    assert_eq!(range_accepts::<S>(None, p_minus_1), byte);
+    // 256 and p − 1: the mutation inventory's `byte-range`.
+    assert_mutation::<S>("byte-range");
 
     // `range_bits(·, k)` with `8 ∤ k`: a value just over the bound has an
     // honest byte decomposition whose top byte fails the shifted check
@@ -676,7 +671,7 @@ macro_rules! suite_tests {
 
             /// Proves `circuit` in zero knowledge; checks that the proof
             /// verifies with the prover's key, with a key derived afresh
-            /// from the circuit (R2: the preprocessed commitment's salts are
+            /// from the circuit (the preprocessed commitment's salts are
             /// public), and that a changed public value `tamper` is
             /// rejected.
             fn zk_smoke(circuit: &Circuit<S>, publics: &[F], witness: &[F], tamper: usize) {
@@ -697,7 +692,7 @@ macro_rules! suite_tests {
                 ));
             }
 
-            /// The ZK smoke test (handover 7): preprocessed columns, the
+            /// The ZK smoke test: preprocessed columns, the
             /// bus and the hiding PCS together, on the gate part
             /// (`mul_chain`) and on the hash part ([`hash_path`]: periodic
             /// columns, next-row reads, input and output ports, `Link`; on

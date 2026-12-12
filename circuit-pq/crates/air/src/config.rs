@@ -1,6 +1,7 @@
 //! STARK configurations: Plonky3's uni-stark with FRI over the suite field and
-//! the review's extension (review S1: Goldilocks cubic, KoalaBear quintic,
-//! never GL² / KB⁴), at the like-for-like baseline of review §4.8: rate
+//! smallest extension that can reach 128 bits (Goldilocks cubic, KoalaBear
+//! quintic, never GL² / KB⁴), at the like-for-like baseline of the security
+//! review §4.8: rate
 //! `ρ = 1/8`, 38 queries, 16 bits of query grinding.
 //!
 //! - `test_config_gl`, `test_config_kb` (one per field, tests only; feature
@@ -57,7 +58,7 @@ pub const NUM_QUERIES: usize = 38;
 pub const QUERY_POW_BITS: usize = 16;
 
 /// Whether an extension of degree `degree` over the prime field of order
-/// `order` is a permitted challenge field (review S1 and §4.7): GL³ or GL⁵
+/// `order` is a permitted challenge field (security review §4.7): GL³ or GL⁵
 /// over Goldilocks, KB⁵ or KB⁸ over KoalaBear. Never GL² or KB⁴, which
 /// cannot reach 128 bits, nor any other degree or field. `const`: the
 /// configurations assert it at compile time.

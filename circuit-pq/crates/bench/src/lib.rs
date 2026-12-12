@@ -1,4 +1,5 @@
-//! The benchmark matrix of prover A in zero knowledge.
+//! The benchmark matrices of prover A and of prover B with FRI, in zero
+//! knowledge.
 //!
 //! Every row is a statement, a suite with its challenge extension, a
 //! soundness regime and a FRI shape. The calculator (`pq-security`) sizes it
@@ -8,16 +9,25 @@
 //! (`pq_security::size`). A row the calculator cannot bring to 128 bits, or
 //! whose zero-knowledge check (D4) fails, is infeasible: listed with the
 //! reason, never proven. The others are proven in zero knowledge, verified
-//! with a key rebuilt from the circuit and measured ([`measure()`]), each in a
-//! child process of its own for its peak memory.
+//! with a key rebuilt from the circuit and measured ([`measure()`]) with each
+//! bulk generator of prover A (`pq_prover::BulkRng`), on one thread and on
+//! the pool, each measurement in a child process of its own for its peak
+//! memory.
 //!
-//! - [`spec`]: the axes and the row identifiers.
+//! - [`spec`]: the axes and the row identifiers (prover A's, and prover B's
+//!   prefixed `b-fri|`).
 //! - [`rows`]: the row sets (the main matrix, PoQ, the baseline, the grinding
 //!   trade-off, the FRI shape sweep), built without proving anything.
 //! - [`mod@measure`]: one row's proofs, verifications and byte breakdown.
+//! - [`rows_b`], [`measure_b`], [`report_b`]: prover B's row sets (sized by
+//!   `pq_security::prover_b`), its measurement and its document's tables.
 //! - [`table`]: the resumable CSV.
+//! - [`repin`]: a CSV re-pinned on the current calculator (`--repin`).
 //! - [`report`]: the document's Markdown tables, from the CSV.
+//! - [`fast_report`]: the 2026-12-10 document's tables (the wallet budget,
+//!   the re-pin on calculator v2).
 //! - [`progress`]: the progress log of a long run.
+//! - [`cpus`]: CPU lists and the children's pinning (`matrix`, `profile_b`).
 //! - [`trace_map`]: the trace maps (binary `trace_map`): where each
 //!   statement circuit's trace goes, by component, with its proof bytes.
 //!
@@ -25,10 +35,16 @@
 //! extensions are GL³, GL⁵, KB⁵ and KB⁸ (never GL², KB⁴: security review
 //! §4.7).
 
+pub mod cpus;
+pub mod fast_report;
 pub mod measure;
+pub mod measure_b;
 pub mod progress;
+pub mod repin;
 pub mod report;
+pub mod report_b;
 pub mod rows;
+pub mod rows_b;
 pub mod spec;
 pub mod table;
 pub mod trace_map;
@@ -36,3 +52,50 @@ pub mod trace_map;
 pub use measure::{Breakdown, Measured, ProofStats, measure};
 pub use rows::{Figures, Instances, Row, Status, evaluate};
 pub use spec::{Section, Spec, Statement, SuiteExt};
+
+/// A row of either prover's matrix, as the runner, the CSV and the progress
+/// log read it.
+pub trait MatrixRow: Clone {
+    /// What was asked.
+    fn spec(&self) -> &Spec;
+    /// The verdict.
+    fn status(&self) -> &Status;
+    /// The same row with another status (a failed proof: unbuildable).
+    fn with_status(&self, status: Status) -> Self;
+    /// Its CSV record, measured by a one-thread child (`one`) and a pool
+    /// child (`pool`), if any.
+    fn record(&self, one: Option<&Measured>, pool: Option<&Measured>) -> table::Record;
+    /// Its parameters, compactly (the measurement-sharing key).
+    fn params_string(&self) -> String;
+    /// The expected bytes, `+∞` without a model.
+    fn model_bytes(&self) -> f64;
+}
+
+impl MatrixRow for Row {
+    fn spec(&self) -> &Spec {
+        &self.spec
+    }
+
+    fn status(&self) -> &Status {
+        &self.status
+    }
+
+    fn with_status(&self, status: Status) -> Self {
+        Self {
+            status,
+            ..self.clone()
+        }
+    }
+
+    fn record(&self, one: Option<&Measured>, pool: Option<&Measured>) -> table::Record {
+        table::record(self, one, pool)
+    }
+
+    fn params_string(&self) -> String {
+        table::params_string(self)
+    }
+
+    fn model_bytes(&self) -> f64 {
+        Row::model_bytes(self)
+    }
+}

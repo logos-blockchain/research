@@ -1,6 +1,6 @@
 //! Hash calls in a circuit: tagged sponges ([`CircuitBuilder::hash`]),
 //! compressions ([`CircuitBuilder::compress`]) and Merkle paths
-//! ([`CircuitBuilder::merkle_root`]), carried by the plan 2a `HashAir` in
+//! ([`CircuitBuilder::merkle_root`]), carried by the hash AIR (`HashAir`) in
 //! the hash part of every row (layout module).
 //!
 //! # Calls and their order
@@ -10,7 +10,7 @@
 //! `PermutationAir::rows_per_permutation()` rows. A Merkle path is one Jive
 //! call per level, scheduled right after the call of its leaf.
 //!
-//! # Lane bindings (handover 3)
+//! # Lane bindings
 //!
 //! A hash data lane is a free hash input by design: every one is bound
 //! ([`LaneBinding`]):

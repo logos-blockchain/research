@@ -797,7 +797,7 @@ fn alpha_coprime<S: AirSuite>() -> bool {
 }
 
 /// `x ↦ x^α` is a bijection of each field, `gcd(α, p − 1) = 1`: the RPO
-/// inverse S-box output `y` with `y^α = x` is unique (review focus 3).
+/// inverse S-box output `y` with `y^α = x` is unique.
 #[test]
 fn alpha_is_invertible() {
     assert!(alpha_coprime::<GlRpo>());
@@ -806,7 +806,7 @@ fn alpha_is_invertible() {
     assert!(alpha_coprime::<KbP2>());
 }
 
-/// RPO inverse S-box (review focus 3): replacing an inverse half-round's
+/// RPO inverse S-box (checked forward, as `y^α = x`): replacing an inverse half-round's
 /// output `y` (the state of the row after it) by `y + 1` on one lane — every
 /// other cell recomputed honestly, the auxiliary cells from the row states
 /// and the rest of the permutation from the changed state — fails at the row
@@ -1073,7 +1073,7 @@ fn perms_for_height<S: AirSuite>(height: usize) -> usize {
         .expect("a number of permutations of that height")
 }
 
-/// Cross-suite mix (review focus 5): an honest trace of suite `A`, its values
+/// Cross-suite mix: an honest trace of suite `A`, its values
 /// read as integers in `B`'s field (unchanged when the fields are equal), is
 /// rejected by an instance of `B` of the same height, whose periodic columns
 /// hold `B`'s constants and selectors. Where the main widths match the

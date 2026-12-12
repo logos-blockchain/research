@@ -1,7 +1,8 @@
 //! Prover A's zero-knowledge configuration ([`ZkConfig`]): Plonky3's hiding
 //! FRI PCS over hiding Merkle trees of the spec §1.5 proof hash, a
 //! transcript with the O6 binding pre-absorbed, public salts for the
-//! verifier key's preprocessed commitment (R2) and hedged randomness for
+//! verifier key's preprocessed commitment (a verifier rebuilds the key) and
+//! hedged randomness for
 //! every proof (spec §1.5 *RNG hedge*).
 //!
 //! - A configuration holds one [`StatementId`]: the binding of every proof
@@ -22,12 +23,20 @@
 //!   the suite and the configuration alone, and a verifier rebuilds the key
 //!   from them ([`ZkConfig::verify`]). The preprocessed columns hold no
 //!   secret, and these salts hide nothing.
-//! - Every proof attempt builds a fresh configuration whose generators come
-//!   from the attempt's root ([`ProofRng::attempt_root`]): the hiding
-//!   MMCS's `from_rng(root)` (the FRI MMCS forked from it by Plonky3 when it
-//!   is cloned), then the PCS's `from_rng(root)`.
+//! - Every proof attempt builds a fresh configuration whose generators are
+//!   bulk generators ([`BulkRng`], the configuration's
+//!   [`ZkConfig::bulk_rng`]) forked from the attempt's root
+//!   ([`ProofRng::attempt_root`]): the hiding MMCS's
+//!   `bulk_from_rng(root)`, the FRI MMCS's forked from it in turn (as
+//!   Plonky3's clone of the MMCS would fork it), then the PCS's
+//!   `bulk_from_rng(root)`. The generator is the prover's choice: no
+//!   verifier reads it, and it is not bound.
 //! - [`ZkConfig::prove_with`] runs the replay-and-retry loop of
-//!   [`crate::retry`].
+//!   [`crate::retry`]; the trace is checked against the circuit's
+//!   constraints first only when [`ZkConfig::checks_trace`] (debug builds by
+//!   default, [`ZkConfig::with_trace_check`] otherwise): the statement-level
+//!   provers ([`crate::statements`]) check the witness themselves, and a
+//!   proof of an unsatisfied trace fails verification.
 
 use core::marker::PhantomData;
 
@@ -47,10 +56,10 @@ use rand::SeedableRng;
 use crate::binding::{Binding, ByteInputsError, ConfigParams, StatementId, circuit_digest};
 use crate::proof_hash::check_shape;
 use crate::retry::{self, Challenges, ReplayConfig};
-use crate::rng::{ProofRng, os_entropy};
+use crate::rng::{BulkRng, ProofRng, os_entropy};
 use crate::{ProofChallenger, ProofCompression, ProofLeafHasher};
 
-/// Salt elements per leaf of a hiding Merkle tree (D4, review Z3): 3 on
+/// Salt elements per leaf of a hiding Merkle tree (D4, spec §1.5): 3 on
 /// Goldilocks (192 bits), 5 on KoalaBear (154.9 bits).
 pub const fn salt_elems<S: Suite>() -> usize {
     if S::F::ORDER_U64 > u32::MAX as u64 {
@@ -213,6 +222,11 @@ pub struct ZkConfig<S: Suite, EF, const W: usize, const D: usize, const SALT: us
     params: ZkParams,
     /// One DFT for every configuration built: clones share its twiddles.
     dft: Radix2DitParallel<S::F>,
+    /// The bulk generator of every proof attempt (not bound: the verifier
+    /// is independent of it).
+    bulk: BulkRng,
+    /// Whether a proof checks the trace against the constraints first.
+    check_trace: bool,
     _ef: PhantomData<fn() -> EF>,
 }
 
@@ -323,6 +337,8 @@ where
             statement,
             params,
             dft: Radix2DitParallel::default(),
+            bulk: BulkRng::default_for::<S>(),
+            check_trace: cfg!(debug_assertions),
             _ef: PhantomData,
         };
         assert!(
@@ -342,6 +358,39 @@ impl<S: Suite, EF, const W: usize, const D: usize, const SALT: usize> ZkConfig<S
     /// The parameters.
     pub fn params(&self) -> &ZkParams {
         &self.params
+    }
+
+    /// This configuration with the bulk generator `bulk` for every proof
+    /// attempt (spec §1.5, *Bulk randomness*; [`BulkRng::default_for`] the
+    /// suite by default). Proofs, verifier key and verification are those of
+    /// any generator: only the prover's randomness changes.
+    pub fn with_bulk_rng(mut self, bulk: BulkRng) -> Self {
+        self.bulk = bulk;
+        self
+    }
+
+    /// The bulk generator of the proof attempts.
+    pub fn bulk_rng(&self) -> BulkRng {
+        self.bulk
+    }
+
+    /// This configuration with the trace checked (`check`) or not against
+    /// the circuit's constraints and buses before a proof
+    /// ([`Circuit::check`], an `Err` of [`ProveError::Unsatisfied`]).
+    /// Checked by default in debug builds only: the statement-level provers
+    /// validate the witness before proving. Unchecked, a proof of an
+    /// unsatisfied trace (a witness the statement does not accept, or a
+    /// circuit or trace-builder bug) is still made and returned, and fails
+    /// verification: the replay checks its openings and FRI, not the
+    /// constraints at the out-of-domain point.
+    pub fn with_trace_check(mut self, check: bool) -> Self {
+        self.check_trace = check;
+        self
+    }
+
+    /// Whether a proof checks the trace against the constraints first.
+    pub fn checks_trace(&self) -> bool {
+        self.check_trace
     }
 
     /// The transcript with `binding` observed: the constructor of every
@@ -380,7 +429,8 @@ impl<S: Suite, EF, const W: usize, const D: usize, const SALT: usize> ZkConfig<S
         }
     }
 
-    /// The public root of the verifier key's generators (R2): the hedge
+    /// The public root of the verifier key's generators (public salts, so
+    /// that a verifier rebuilds the key): the hedge
     /// stream of `[|id|] ‖ bytes_to_elems(id) ‖ [|suite|] ‖
     /// bytes_to_elems(suite)`, the statement ID and the suite name as the
     /// binding encodes them (spec §2.6 O6, items 1–2).
@@ -425,10 +475,10 @@ where
     ZkMmcs<S, W, D, SALT>: HidingMmcs<S::F> + Clone,
     ZkFriMmcs<S, EF, W, D, SALT>: HidingMmcs<EF>,
 {
-    /// The Plonky3 configuration whose generators fork from `root`, in the
-    /// order of spec §1.5: the hiding MMCS's `from_rng(root)`, the FRI
+    /// The Plonky3 configuration whose hedge generators fork from `root`,
+    /// in the order of spec §1.5: the hiding MMCS's `from_rng(root)`, the FRI
     /// MMCS's forked from it (Plonky3's clone), the PCS's `from_rng(root)`;
-    /// its transcript `challenger`.
+    /// its transcript `challenger`. The verifier key's configuration.
     pub(crate) fn stark_config(
         &self,
         root: &mut ProofRng<S>,
@@ -436,12 +486,45 @@ where
     ) -> ZkStarkConfig<S, EF, W, D, SALT> {
         let mmcs = self.mmcs(ProofRng::from_rng(root));
         let fri = self.fri_params(ExtensionMmcs::new(mmcs.clone()));
+        self.assemble(mmcs, fri, ProofRng::from_rng(root), challenger)
+    }
+
+    /// The Plonky3 configuration of a proof attempt: its generators are this
+    /// configuration's bulk generators ([`Self::bulk_rng`]) forked from the
+    /// attempt's `root` in the order of spec §1.5: the hiding MMCS's
+    /// `bulk_from_rng(root)`; the FRI MMCS's `bulk_from_rng` of the hiding
+    /// MMCS's generator, before it draws anything (where Plonky3's clone
+    /// draws its fork's seed); the PCS's `bulk_from_rng(root)`. Its
+    /// transcript is `challenger`.
+    pub(crate) fn attempt_stark_config(
+        &self,
+        root: &mut ProofRng<S>,
+        challenger: ProofChallenger<S, W, D>,
+    ) -> ZkStarkConfig<S, EF, W, D, SALT> {
+        let mut mmcs_rng = ProofRng::bulk_from_rng(root, self.bulk);
+        let fri_rng = ProofRng::bulk_from_rng(&mut mmcs_rng, self.bulk);
+        let mmcs = self.mmcs(mmcs_rng);
+        let fri = self.fri_params(ExtensionMmcs::new(self.mmcs(fri_rng)));
+        let pcs_rng = ProofRng::bulk_from_rng(root, self.bulk);
+        self.assemble(mmcs, fri, pcs_rng, challenger)
+    }
+
+    /// The Plonky3 configuration of the hiding MMCS `mmcs`, the FRI
+    /// parameters `fri`, the PCS generator `pcs_rng` and the transcript
+    /// `challenger`.
+    fn assemble(
+        &self,
+        mmcs: ZkMmcs<S, W, D, SALT>,
+        fri: FriParameters<ZkFriMmcs<S, EF, W, D, SALT>>,
+        pcs_rng: ProofRng<S>,
+        challenger: ProofChallenger<S, W, D>,
+    ) -> ZkStarkConfig<S, EF, W, D, SALT> {
         let pcs = HidingFriPcs::new::<EF>(
             self.dft.clone(),
             mmcs,
             fri,
             self.params.num_random_codewords,
-            ProofRng::from_rng(root),
+            pcs_rng,
         );
         StarkConfig::new(pcs, challenger)
             .with_lookup_proof_of_work_bits(self.params.lookup_pow_bits)
@@ -493,7 +576,8 @@ where
         }
     }
 
-    /// The circuit's prover data with the public preprocessed salts (R2);
+    /// The circuit's prover data with the public preprocessed salts (a
+    /// verifier rebuilds the key);
     /// its `common` part is the verifier key, the same on every call.
     pub fn setup_key(&self, circuit: &Circuit<S>) -> Result<ZkKey<S, EF, W, D, SALT>, ProveError> {
         // Plonky3's setup commits the preprocessed columns with the PCS
@@ -503,6 +587,12 @@ where
     }
 
     /// [`Self::prove_with`] with a key set up afresh.
+    ///
+    /// Without the trace check (the release default,
+    /// [`Self::with_trace_check`]), a witness the circuit does not accept
+    /// still yields a returned proof, which verification rejects: validate
+    /// the witness first, as the statement provers ([`crate::statements`])
+    /// do.
     pub fn prove(
         &self,
         circuit: &Circuit<S>,
@@ -515,8 +605,9 @@ where
     }
 
     /// A zero-knowledge proof that `publics` are the public values of a
-    /// witness of `circuit`: the trace checked ([`Circuit::check`]), then
-    /// proven with fresh hedged randomness (operating-system entropy) until
+    /// witness of `circuit`: the trace checked ([`Circuit::check`]) if
+    /// [`Self::checks_trace`], then proven with fresh hedged randomness
+    /// (operating-system entropy, the bulk generator [`Self::bulk_rng`]) until
     /// the proof's challenges are good ([`Challenges::is_good`]: `α` in no
     /// proper subfield, `ζ` in neither the trace domain nor the LDE coset),
     /// at most [`retry::MAX_ATTEMPTS`] attempts. The transcript and the hedge
@@ -524,6 +615,12 @@ where
     /// ([`Self::binding`]; byte inputs not the statement's are
     /// [`ZkProveError::ByteInputs`]); the hedge absorbs `witness` as given:
     /// the circuit's witness vector (spec §1.5, item 4).
+    ///
+    /// Without the trace check (the release default,
+    /// [`Self::with_trace_check`]), a witness the circuit does not accept
+    /// still yields a returned proof, which verification rejects: validate
+    /// the witness first, as the statement provers ([`crate::statements`])
+    /// do.
     pub fn prove_with(
         &self,
         circuit: &Circuit<S>,

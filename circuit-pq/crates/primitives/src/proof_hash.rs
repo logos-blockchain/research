@@ -9,7 +9,9 @@
 //! `D..W − 1`; a node permutes `l ‖ r ‖ 1 ‖ 0^{W−2D−1}`.
 //!
 //! The RNG hedge stream ([`proof_rng_stream`]) is the reference of the
-//! prover's random generators.
+//! prover's random generators, the counter-mode stream
+//! ([`proof_rng_ctr_stream`]) the reference of its counter-mode bulk
+//! randomness.
 //!
 //! The prover's Plonky3 types (crate `pq-prover`) must give the same outputs.
 
@@ -18,6 +20,21 @@ use std::collections::VecDeque;
 use p3_field::{BasedVectorSpace, PrimeCharacteristicRing, PrimeField64};
 
 use crate::suite::{Digest, Dst, Suite};
+
+/// Prover B's protocol string of the FRI candidate (spec §12.2, protocol
+/// element `1`), absorbed between items 2 and 3 of the binding as
+/// `[|b|] ‖ bytes_to_elems(b)`, `|b|` its byte length.
+pub const PROVER_B_FRI: &str = "logos-pq/prover-b/fri/v1";
+/// Prover B's protocol string of the STIR candidate (spec §12.2, protocol
+/// element `2`, reserved).
+pub const PROVER_B_STIR: &str = "logos-pq/prover-b/stir/v1";
+/// Prover B's protocol string of the WHIR candidate (spec §12.2, protocol
+/// element `3`, reserved).
+pub const PROVER_B_WHIR: &str = "logos-pq/prover-b/whir/v1";
+/// Prover B's protocol strings, entry `i` that of protocol element `i + 1`
+/// (spec §12.2). None has a byte length of 13, the element count that
+/// starts prover A's item 3.
+pub const PROVER_B_PROTOCOLS: [&str; 3] = [PROVER_B_FRI, PROVER_B_STIR, PROVER_B_WHIR];
 
 /// Elements of data per proof-sponge block: `R − 1 = W − D − 1` (7 on
 /// Goldilocks, 14 on KoalaBear).
@@ -71,6 +88,40 @@ pub fn proof_rng_stream<S: Suite>(input: &[S::F], n: usize) -> Vec<S::F> {
             S::permute(&mut state);
         }
         out.extend(state[d..w - 1].iter().take(n - out.len()));
+    }
+    out
+}
+
+/// Elements of a block of the counter-mode bulk stream: `W − 1 − D` (7 on
+/// Goldilocks, 14 on KoalaBear), the output lanes `D..W − 1`.
+pub const fn proof_rng_ctr_block<S: Suite>() -> usize {
+    S::WIDTH - 1 - S::DIGEST_LEN
+}
+
+/// Blocks `first, first + 1, …, first + n − 1` of the counter-mode bulk
+/// stream of §1.5 (`PROOF_RNG_CTR_V1`) keyed by `key` (`D` elements),
+/// concatenated: block `i` is `P2(x)[D..W − 1]` with
+/// `x = [i] ‖ tag(PROOF_RNG_CTR_V1) ‖ key ‖ 0^{W − 2D − 1} ‖ [1]`, `P2` the
+/// Poseidon2 permutation of the suite's field and width
+/// ([`Suite::poseidon2_permute`], in every suite). Panics unless `key` has
+/// `D` elements and every block index is below `p`.
+pub fn proof_rng_ctr_stream<S: Suite>(key: &[S::F], first: u64, n: usize) -> Vec<S::F> {
+    let (w, d) = (S::WIDTH, S::DIGEST_LEN);
+    assert_eq!(key.len(), d, "counter-mode key: D elements");
+    assert!(
+        first.saturating_add(n as u64) <= S::F::ORDER_U64,
+        "counter-mode block index below p"
+    );
+    let tag = crate::dst_tag::<S>(Dst::ProofRngCtrV1);
+    let mut out = Vec::with_capacity(n * proof_rng_ctr_block::<S>());
+    for i in first..first + n as u64 {
+        let mut x = vec![S::F::ZERO; w];
+        x[0] = S::F::from_u64(i);
+        x[1..d].copy_from_slice(&tag);
+        x[d..2 * d].copy_from_slice(key);
+        x[w - 1] = S::F::ONE;
+        S::poseidon2_permute(&mut x);
+        out.extend_from_slice(&x[d..w - 1]);
     }
     out
 }
@@ -182,6 +233,24 @@ impl<S: Suite> ProofTranscript<S> {
         }
         self.observe(witness);
         self.sample_bits(bits) == 0
+    }
+
+    /// What the proof-of-work check of a witness `w` computes (`bits ≥ 1`):
+    /// the state it permutes, the queued input written over the rate (the
+    /// rest of lanes `D..W − 1` zero) and lane `W − 1` set to `1`, and the
+    /// lane `w` takes, `D + |queued input|`. The check passes iff lane `D`
+    /// of the permuted state, with `w` in that lane, has its low `bits`
+    /// bits zero: observing `w` fills at most the rate, and the sample that
+    /// follows reads the first output of one permutation either way. A
+    /// grinding search builds the state once and permutes candidates
+    /// (packed, in parallel) with no transcript of its own.
+    pub fn pow_state(&self) -> (Vec<S::F>, usize) {
+        let (w, d) = (S::WIDTH, S::DIGEST_LEN);
+        let mut state = self.state.clone();
+        state[d..w - 1].fill(S::F::ZERO);
+        state[d..d + self.input.len()].copy_from_slice(&self.input);
+        state[w - 1] = S::F::ONE;
+        (state, d + self.input.len())
     }
 
     /// The smallest passing proof-of-work witness of `bits` bits (`0` at

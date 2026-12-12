@@ -565,7 +565,7 @@ pub enum TransferProveError<P = ProveError> {
 pub enum TransferVerifyError {
     /// A public input or output has no encoding, an `excess_value` exceeds
     /// any sum of the input values, or the slot counts are not the
-    /// circuit's (Review Focus 5: an `Err`, never a panic).
+    /// circuit's (an `Err`, never a panic).
     Malformed(PublicEncodingError),
     /// The circuit's verifier rejected the proof.
     Verify(VerifyError),

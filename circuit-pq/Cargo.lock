@@ -678,8 +678,10 @@ dependencies = [
  "pq-circuit",
  "pq-primitives",
  "pq-prover",
+ "pq-prover-b",
  "pq-security",
  "pq-statements",
+ "rayon",
  "serde",
  "serde_json",
 ]
@@ -730,6 +732,7 @@ dependencies = [
 name = "pq-prover"
 version = "0.1.0"
 dependencies = [
+ "chacha20",
  "p3-air",
  "p3-batch-stark",
  "p3-challenger",
@@ -750,6 +753,28 @@ dependencies = [
  "pq-primitives",
  "pq-statements",
  "rand",
+ "rayon",
+]
+
+[[package]]
+name = "pq-prover-b"
+version = "0.1.0"
+dependencies = [
+ "p3-air",
+ "p3-dft",
+ "p3-field",
+ "p3-goldilocks",
+ "p3-koala-bear",
+ "p3-lookup",
+ "p3-matrix",
+ "pq-air",
+ "pq-circuit",
+ "pq-primitives",
+ "pq-prover",
+ "pq-prover-b",
+ "pq-statements",
+ "rand",
+ "rayon",
 ]
 
 [[package]]
@@ -769,6 +794,7 @@ dependencies = [
  "pq-circuit",
  "pq-primitives",
  "pq-prover",
+ "pq-prover-b",
  "pq-statements",
 ]
 

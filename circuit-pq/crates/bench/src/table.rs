@@ -10,6 +10,9 @@ use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::Path;
 
+use pq_prover::BulkRng;
+use pq_security::{JbBound, Regime};
+
 use crate::measure::{Breakdown, MAIN, Measured, PERM, PREP, QUOTIENT, RANDOM};
 use crate::rows::Row;
 use crate::spec::regime_name;
@@ -56,6 +59,17 @@ pub const COLUMNS: &[&str] = &[
     "budget_ok",
     "model_bytes",
     "model_digests",
+    // Calculator v2 (absent from the CSVs of calculator v1, [`Record::calculator`]):
+    // the row's target regime's algebraic and composed levels (the
+    // `<regime>_bits` columns above are composed too), the proven-JB bound,
+    // the BCIKS20 level next to a KoalaBear proven-JB figure, and the LogUp
+    // zero-denominator term of the zero-knowledge total.
+    "calculator",
+    "algebraic_bits",
+    "composed_bits",
+    "jb_bound",
+    "bciks20_bits",
+    "zk_logup_bits",
     // The measurement, from here on.
     "proofs",
     "bytes_mean",
@@ -64,6 +78,21 @@ pub const COLUMNS: &[&str] = &[
     "model_err_pct",
     "prove_ms_1t",
     "prove_ms_pool",
+    // The bulk generator of the two prove columns above (the faster in the
+    // pool), then each generator's own prove times.
+    "fast_rng",
+    "prove_ms_1t_ctr",
+    "prove_ms_pool_ctr",
+    "prove_ms_1t_chacha",
+    "prove_ms_pool_chacha",
+    // The wallet pass (`matrix --wallet`): the pool child alone on the
+    // wallet's CPUs ([`WALLET_CPUS`]), both generators, the faster kept;
+    // merged into the record by key ([`merge_wallet`]).
+    "prove_ms_4t",
+    "prove_ms_4t_ctr",
+    "prove_ms_4t_chacha",
+    "fast_rng_4t",
+    "within_budget",
     "verify_ms_1t",
     "verify_ms_pool",
     "setup_ms",
@@ -96,9 +125,57 @@ pub const COLUMNS: &[&str] = &[
     "b_other",
 ];
 
+/// Prover B's columns: [`COLUMNS`] with the batching and the input coset
+/// leaves after the budgets (`max_grinding`). Its byte breakdown fills A's
+/// `b_*` columns part for part: B has no out-of-domain opening of the
+/// randomizer (`b_ood_random` 0), its randomizer's opened columns are
+/// `b_q_random`, and `b_other` holds the multi-openings' LEB128 counts.
+pub static B_COLUMNS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+    let mut cols = COLUMNS.to_vec();
+    let at = cols
+        .iter()
+        .position(|c| *c == "max_grinding")
+        .expect("max_grinding")
+        + 1;
+    cols.splice(at..at, ["batching", "coset_leaves"]);
+    cols
+});
+
+/// The columns of a record of `key`: [`B_COLUMNS`] for prover B's keys,
+/// [`COLUMNS`] otherwise.
+pub fn columns_for(key: &str) -> &'static [&'static str] {
+    if key.starts_with("b-fri|") {
+        &B_COLUMNS
+    } else {
+        COLUMNS
+    }
+}
+
+/// The columns of a CSV of `records` (its first record's, [`columns_for`]).
+pub fn columns_of(records: &[Record]) -> &'static [&'static str] {
+    records
+        .first()
+        .map_or(COLUMNS, |r| columns_for(&r.get("key")))
+}
+
 /// The first measurement column: from there on, the columns are copied as a
 /// whole when a row's configuration was already measured under another key.
 pub const FIRST_MEASURED: &str = "proofs";
+
+/// The calculator version of the records [`record`] writes (column
+/// `calculator`).
+pub const CALCULATOR: &str = "v2";
+
+/// The calculator version of a CSV without a `calculator` column.
+pub const CALCULATOR_V1: &str = "v1";
+
+/// The name of a proven-JB proximity bound in the CSV (column `jb_bound`).
+pub fn jb_bound_name(bound: JbBound) -> &'static str {
+    match bound {
+        JbBound::Bciks20Curves => "BCIKS20",
+        JbBound::Dkt26CurveExtension => "DKT26",
+    }
+}
 
 /// One CSV record, by column.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -128,9 +205,19 @@ impl Record {
         }
     }
 
-    /// The values in [`COLUMNS`] order.
+    /// The calculator version that sized the record: its `calculator`
+    /// column, [`CALCULATOR_V1`] when the CSV has none (the CSVs written
+    /// before calculator v2).
+    pub fn calculator(&self) -> String {
+        match self.get("calculator") {
+            v if v.is_empty() => CALCULATOR_V1.to_string(),
+            v => v,
+        }
+    }
+
+    /// The values in the order of its key's columns ([`columns_for`]).
     pub fn line(&self) -> String {
-        COLUMNS
+        columns_for(&self.get("key"))
             .iter()
             .map(|c| self.get(c))
             .collect::<Vec<_>>()
@@ -181,10 +268,43 @@ pub fn params_string(row: &Row) -> String {
     })
 }
 
+/// What a record reads of a row, prover A's or B's ([`record_of`]).
+pub struct RowView<'a> {
+    /// The row's spec.
+    pub spec: &'a crate::spec::Spec,
+    /// Its status.
+    pub status: &'a crate::rows::Status,
+    /// Its parameters, compactly (the measurement-sharing key).
+    pub params: String,
+    /// Its figures, if the calculator gave a configuration.
+    pub figures: Option<crate::rows::Figures>,
+    /// The calculator's three reports.
+    pub reports: &'a [pq_security::Report],
+    /// The size model's expected bytes and sibling digests.
+    pub model: Option<(f64, f64)>,
+}
+
 /// The record of `row`, measured by a one-thread child (`one`) and a
 /// default-pool child (`pool`), if any.
 pub fn record(row: &Row, one: Option<&Measured>, pool: Option<&Measured>) -> Record {
-    let s = &row.spec;
+    record_of(
+        &RowView {
+            spec: &row.spec,
+            status: &row.status,
+            params: params_string(row),
+            figures: row.figures(),
+            reports: &row.reports,
+            model: row.model.map(|m| (m.total(), m.merkle_digests)),
+        },
+        one,
+        pool,
+    )
+}
+
+/// The record of a row read through `v` ([`record`]); prover B's rows also
+/// get their batching and input coset leaves.
+pub fn record_of(v: &RowView<'_>, one: Option<&Measured>, pool: Option<&Measured>) -> Record {
+    let s = v.spec;
     let mut r = Record::default();
     r.set("key", s.key());
     r.set("section", s.section.name());
@@ -198,10 +318,14 @@ pub fn record(row: &Row, one: Option<&Measured>, pool: Option<&Measured>) -> Rec
     r.set("cap", s.cap.to_string());
     r.set("query_pow_budget", s.query_pow.to_string());
     r.set("max_grinding", s.max_grinding.to_string());
-    r.set("status", row.status.name());
-    r.set("reason", row.status.reason());
-    r.set("params", params_string(row));
-    if let Some(f) = row.figures() {
+    if s.prover == crate::spec::Prover::BFri {
+        r.set("batching", crate::spec::batching_name(s.batching));
+        r.set("coset_leaves", s.coset_leaves.to_string());
+    }
+    r.set("status", v.status.name());
+    r.set("reason", v.status.reason());
+    r.set("params", v.params.clone());
+    if let Some(f) = &v.figures {
         let g = f.grinding;
         r.set("queries", f.queries.to_string());
         r.set("g_lookup", g.lookup.to_string());
@@ -223,9 +347,34 @@ pub fn record(row: &Row, one: Option<&Measured>, pool: Option<&Measured>) -> Rec
         r.set("salts_ok", f.salts_ok.to_string());
         r.set("budget_ok", f.budget_ok.to_string());
     }
-    if let Some(m) = row.model {
-        r.set("model_bytes", format!("{:.0}", m.total()));
-        r.set("model_digests", format!("{:.1}", m.merkle_digests));
+    r.set("calculator", CALCULATOR);
+    if v.reports.len() == 3 {
+        // The target regime's levels (C17: one pair of columns per row);
+        // none for a baseline row, which claims no level.
+        if let Some(regime) = s.regime {
+            let i = Regime::ALL
+                .iter()
+                .position(|r| *r == regime)
+                .expect("a regime of Regime::ALL");
+            r.set("algebraic_bits", f2(v.reports[i].algebraic_bits));
+            r.set("composed_bits", f2(v.reports[i].composed_bits));
+        }
+        let jb = &v.reports[1];
+        r.set("jb_bound", jb.jb_bound.map_or("", jb_bound_name));
+        r.set("bciks20_bits", jb.bciks20_bits.map_or(String::new(), f2));
+        let logup = jb.zk.logup_zero_denominator;
+        r.set(
+            "zk_logup_bits",
+            if logup.is_finite() {
+                f2(logup)
+            } else {
+                String::new()
+            },
+        );
+    }
+    if let Some((total, digests)) = v.model {
+        r.set("model_bytes", format!("{total:.0}"));
+        r.set("model_digests", format!("{digests:.1}"));
     }
     let measured: Vec<&Measured> = [one, pool].into_iter().flatten().collect();
     if !measured.is_empty() {
@@ -242,8 +391,8 @@ pub fn record(row: &Row, one: Option<&Measured>, pool: Option<&Measured>) -> Rec
             "bytes_max",
             format!("{:.0}", bytes.iter().copied().fold(0.0, f64::max)),
         );
-        if let Some(m) = row.model {
-            r.set("model_err_pct", f2(100.0 * (m.total() - mean) / mean));
+        if let Some((total, _)) = v.model {
+            r.set("model_err_pct", f2(100.0 * (total - mean) / mean));
         }
         let prove = |m: Option<&Measured>| {
             m.and_then(|m| median(m.proofs.iter().map(|p| p.prove_ms).collect()))
@@ -274,13 +423,18 @@ pub fn record(row: &Row, one: Option<&Measured>, pool: Option<&Measured>) -> Rec
         );
         r.set("rss_1t_mib", rss(one));
         r.set("rss_pool_mib", rss(pool));
+        // Prover B's restarts are not visible from its public prove path.
         r.set(
             "retries",
-            proofs
-                .iter()
-                .map(|p| p.attempts.saturating_sub(1))
-                .sum::<usize>()
-                .to_string(),
+            if s.prover == crate::spec::Prover::BFri {
+                String::new()
+            } else {
+                proofs
+                    .iter()
+                    .map(|p| p.attempts.saturating_sub(1))
+                    .sum::<usize>()
+                    .to_string()
+            },
         );
         r.set(
             "fresh_key_ok",
@@ -288,6 +442,58 @@ pub fn record(row: &Row, one: Option<&Measured>, pool: Option<&Measured>) -> Rec
         );
         let b = Breakdown::mean(&proofs.iter().map(|p| p.breakdown).collect::<Vec<_>>());
         set_breakdown(&mut r, &b);
+    }
+    r
+}
+
+/// One bulk generator's measurement of a row: the one-thread child (none in
+/// the grinding trade-off) and the pool child.
+#[derive(Clone, Debug)]
+pub struct GeneratorRun {
+    /// The bulk generator the children proved with.
+    pub bulk: BulkRng,
+    /// The one-thread child.
+    pub one: Option<Measured>,
+    /// The pool child.
+    pub pool: Measured,
+}
+
+/// The suffix of a generator's own prove-time columns.
+pub fn generator_suffix(bulk: BulkRng) -> &'static str {
+    match bulk {
+        BulkRng::CounterPoseidon2 => "ctr",
+        BulkRng::ChaCha12 => "chacha",
+    }
+}
+
+/// The median prove time of `m`, ms.
+fn prove_median(m: &Measured) -> Option<f64> {
+    median(m.proofs.iter().map(|p| p.prove_ms).collect())
+}
+
+/// The record of `row` measured with each bulk generator of `runs`: the
+/// row's measurement is the run with the fastest pool median
+/// ([`record`] of its children; `fast_rng` names it), and every run's
+/// one-thread and pool medians fill its own `prove_ms_1t_<g>` and
+/// `prove_ms_pool_<g>` columns. `runs` must not be empty.
+pub fn record_generators<R: crate::MatrixRow>(row: &R, runs: &[GeneratorRun]) -> Record {
+    let fast = runs
+        .iter()
+        .min_by(|a, b| {
+            let t = |r: &GeneratorRun| prove_median(&r.pool).unwrap_or(f64::INFINITY);
+            t(a).total_cmp(&t(b))
+        })
+        .expect("at least one generator's run");
+    let mut r = row.record(fast.one.as_ref(), Some(&fast.pool));
+    r.set("fast_rng", fast.bulk.name());
+    for run in runs {
+        let g = generator_suffix(run.bulk);
+        let ms = |m: Option<&Measured>| {
+            m.and_then(prove_median)
+                .map_or(String::new(), |x| format!("{x:.0}"))
+        };
+        r.set(&format!("prove_ms_1t_{g}"), ms(run.one.as_ref()));
+        r.set(&format!("prove_ms_pool_{g}"), ms(Some(&run.pool)));
     }
     r
 }
@@ -318,12 +524,128 @@ fn set_breakdown(r: &mut Record, b: &Breakdown) {
     r.set("b_other", f0(b.other));
 }
 
+/// The wallet pass's CPUs: four distinct physical performance cores, no
+/// two hyper-threads of one core (CPUs 0, 2, 4, 6 of the benchmark machine,
+/// `lscpu -e`), with `RAYON_NUM_THREADS=4`.
+pub const WALLET_CPUS: [usize; 4] = [0, 2, 4, 6];
+
+/// The `within_budget` value of a row the wallet pass skipped: its prove time
+/// estimated from the one-thread column is over twice the budget.
+pub const SKIPPED_OVER_BUDGET: &str = "skipped: over budget estimate";
+
+/// The wallet's prove-time budget of `statement` on four threads, ms: PoL
+/// 3 s, ZKTransfer 15 s; none for the other statements (reported only).
+pub fn wallet_budget_ms(statement: &str) -> Option<f64> {
+    match statement {
+        "PoL" => Some(3000.0),
+        "ZKTransfer" => Some(15000.0),
+        _ => None,
+    }
+}
+
+/// An optimistic estimate of the four-thread prove time of a measured
+/// record, ms: the one-thread time over 4.5 (the wallet pass measured
+/// ratios of 2.7 to 4.5; the skip's factor 2 covers the rest), or (without
+/// one, the grinding trade-off) the pool time, which four threads cannot
+/// beat.
+pub fn wallet_estimate_ms(rec: &Record) -> Option<f64> {
+    rec.num("prove_ms_1t")
+        .map(|t| t / 4.5)
+        .or_else(|| rec.num("prove_ms_pool"))
+}
+
+/// Whether the wallet pass may skip a measured record: even its optimistic
+/// estimate ([`wallet_estimate_ms`]) is over twice its budget.
+pub fn over_budget_estimate(rec: &Record) -> bool {
+    match (
+        wallet_budget_ms(&rec.get("statement")),
+        wallet_estimate_ms(rec),
+    ) {
+        (Some(budget), Some(est)) => est > 2.0 * budget,
+        _ => false,
+    }
+}
+
+/// Merges the wallet pass's records (`pass`, keyed by `key`; each pass
+/// record's `prove_ms_pool*` and `fast_rng` are its four-thread figures)
+/// into `records`: a record measured in the pass at its own configuration
+/// (the same `params`), or copied from one that was (`measured_as`), gets `prove_ms_4t`, `prove_ms_4t_ctr`,
+/// `prove_ms_4t_chacha`, `fast_rng_4t` and `within_budget` (`true` /
+/// `false` against [`wallet_budget_ms`], empty without a budget). With
+/// `skip_over_budget`, a measured record without a pass record, without
+/// four-thread figures and [`over_budget_estimate`] gets
+/// [`SKIPPED_OVER_BUDGET`]. No other column
+/// changes. The number of records given four-thread figures.
+pub fn merge_wallet(records: &mut [Record], pass: &[Record], skip_over_budget: bool) -> usize {
+    let mut merged = 0;
+    for rec in records.iter_mut() {
+        if rec.get("bytes_mean").is_empty() {
+            continue;
+        }
+        let source = match rec.get("measured_as") {
+            s if s.is_empty() => rec.get("key"),
+            s => s,
+        };
+        // At the record's own configuration only: a pass record of another
+        // (from before a re-pin) is stale.
+        let measured = pass
+            .iter()
+            .find(|p| {
+                (p.get("key") == source || p.get("key") == rec.get("key"))
+                    && p.get("params") == rec.get("params")
+            })
+            .filter(|p| !p.get("prove_ms_pool").is_empty());
+        if let Some(p) = measured {
+            rec.set("prove_ms_4t", p.get("prove_ms_pool"));
+            rec.set("prove_ms_4t_ctr", p.get("prove_ms_pool_ctr"));
+            rec.set("prove_ms_4t_chacha", p.get("prove_ms_pool_chacha"));
+            rec.set("fast_rng_4t", p.get("fast_rng"));
+            let within = match (
+                wallet_budget_ms(&rec.get("statement")),
+                p.num("prove_ms_pool"),
+            ) {
+                (Some(budget), Some(ms)) => (ms < budget).to_string(),
+                _ => String::new(),
+            };
+            rec.set("within_budget", within);
+            merged += 1;
+        } else if skip_over_budget && rec.get("prove_ms_4t").is_empty() && over_budget_estimate(rec)
+        {
+            for c in [
+                "prove_ms_4t",
+                "prove_ms_4t_ctr",
+                "prove_ms_4t_chacha",
+                "fast_rng_4t",
+            ] {
+                rec.set(c, "");
+            }
+            rec.set("within_budget", SKIPPED_OVER_BUDGET);
+        }
+    }
+    merged
+}
+
+/// Rewrites the CSV at `path` with `records`, in [`COLUMNS`] order (through
+/// a temporary file renamed over it).
+pub fn write(path: &Path, records: &[Record]) -> io::Result<()> {
+    let tmp = path.with_extension("csv.tmp");
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        writeln!(f, "{}", columns_of(records).join(","))?;
+        for r in records {
+            writeln!(f, "{}", r.line())?;
+        }
+        f.flush()?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
 /// Appends `record` to the CSV at `path`, with the header if the file is new.
 pub fn append(path: &Path, record: &Record) -> io::Result<()> {
     let new = !path.exists() || std::fs::metadata(path)?.len() == 0;
     let mut f = OpenOptions::new().create(true).append(true).open(path)?;
     if new {
-        writeln!(f, "{}", COLUMNS.join(","))?;
+        writeln!(f, "{}", columns_for(&record.get("key")).join(","))?;
     }
     writeln!(f, "{}", record.line())?;
     f.flush()
@@ -352,6 +674,17 @@ pub fn read(path: &Path) -> io::Result<Vec<Record>> {
             )
         })
         .collect())
+}
+
+/// Whether `rec`, the CSV's record of `row`'s key, is done: recorded at the
+/// row's configuration (`params`) and either measured or not proven
+/// (infeasible, unbuildable). A record whose measurement a re-pin cleared
+/// ([`crate::repin`]), or of another configuration, is not: a run measures
+/// it again and replaces it.
+pub fn is_done<R: crate::MatrixRow>(rec: &Record, row: &R) -> bool {
+    rec.get("params") == row.params_string()
+        && (!rec.get("bytes_mean").is_empty()
+            || matches!(rec.get("status").as_str(), "infeasible" | "unbuildable"))
 }
 
 /// The keys of `records`: the rows already done.

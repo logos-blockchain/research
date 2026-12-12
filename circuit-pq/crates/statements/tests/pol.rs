@@ -197,7 +197,7 @@ fn reward_fields_change_the_reward_only<S: Suite>() {
     }
 }
 
-/// Review Focus 3: the greatest nullifier (`next_nf = 0`) is accepted, the
+/// The greatest nullifier (`next_nf = 0`) is accepted, the
 /// sentinel `(0, 0)` as low leaf included.
 fn next_nf_zero_accepted<S: Suite>() {
     let (_, mut p, mut w) = build::<S>();
@@ -306,7 +306,7 @@ fn latest_witness_of_another_set_fails<S: Suite>() {
     }
 }
 
-/// Pre-flight ruling: the note spent after the snapshot. The pre-spend witness
+/// The note spent after the snapshot. The pre-spend witness
 /// against the post-spend `eligible_latest` fails membership; the IMT leaves
 /// around nf fail the order checks (`low_nf = nf`, `next_nf = nf`).
 fn spent_after_snapshot_fails<S: Suite>() {

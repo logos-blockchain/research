@@ -37,14 +37,14 @@
 //! (`registered`, `leader`, `pow_wins`); only the role check reads them, and
 //! with one-hot flags it is `bit(role) = 1`, the circom's `:185-188`. The
 //! two other bits are unconstrained, so the unselected branches may hold
-//! any data of the statement's shape (completeness, Review Focus 3). Every
+//! any data of the statement's shape (completeness). Every
 //! range check (limbs, borrows, differences, canonical decompositions) is
 //! unconditional, whatever the role.
 //!
 //! # The circuit, constraint by constraint
 //!
 //! - Role flags (above).
-//! - Q1 (§8.5 Range, L5, O1): every limb of `pol_sl`, `pol_window_first_slot`
+//! - Q1 (§8.5 Range, O1): every limb of `pol_sl`, `pol_window_first_slot`
 //!   and `pol_window_last_slot` range-checked to `b` bits; `first ≤ pol_sl`
 //!   and `pol_sl ≤ last` by two borrow chains on the `b`-bit limbs
 //!   ([`assert_le`], last borrow 0).
@@ -463,7 +463,7 @@ pub fn poq_circuit_wires<S: AirSuite>() -> PoqCircuit<S> {
         (flag_rows, flag_sum_row)
     });
 
-    // Q1: the slots' limbs below 2^b (L5, O1), first ≤ pol_sl ≤ last.
+    // Q1: the slots' limbs below 2^b (O1), first ≤ pol_sl ≤ last.
     let q1 = format!("{RANGES} / Q1");
     let (slot_ranged, slot_range_rows) = b.scoped(&format!("{q1} / pol_sl range"), |b| {
         range_rows(b, &pol_sl, bits)
@@ -746,8 +746,8 @@ pub enum PoqProveError<P = ProveError> {
 /// Why [`verify_poq`] rejected a proof.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PoqVerifyError {
-    /// A public input or the output has no encoding (Review Focus 5: an
-    /// `Err`, never a panic).
+    /// A public input or the output has no encoding (an `Err`, never a
+    /// panic).
     Malformed(PublicEncodingError),
     /// The circuit's verifier rejected the proof.
     Verify(VerifyError),

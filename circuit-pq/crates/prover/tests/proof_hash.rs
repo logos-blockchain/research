@@ -14,14 +14,14 @@
 //!   `[len, tag(PROOF_LEAF_V1)]` and the transcript's
 //!   `[0, tag(PROOF_TRANSCRIPT_V1)]`; a proof of work of `0` bits touches
 //!   nothing and accepts only the witness `0`.
-//! - `config_matches_design` (review S3): width, digest, capacity, rate
+//! - `config_matches_design`: width, digest, capacity, rate
 //!   `R − 1` and the reserved and zero lanes per suite, at the type level.
 //! - With real proofs (release builds only), under a non-ZK and a hiding
 //!   configuration built from these types:
 //!   - `disjoint_from_statement_inputs`: no permutation input of the proof
 //!     hash, on proofs of ZKTransfer, PoL and PoQ, has the shape of a
 //!     statement input (S1, S2, J of §1.5);
-//!   - `prover_verifier_transcripts_equal` (Review Focus 2): the recorded
+//!   - `prover_verifier_transcripts_equal`: the recorded
 //!     challenger operations of a prove and of its verify are identical,
 //!     with proof of work at every site, one of them at `0` bits;
 //!   - `nonzero_witness_rejected_at_zero_bits`: a proof whose out-of-domain
@@ -423,7 +423,7 @@ fn pow_zero_bits<S: Suite, const W: usize, const D: usize>() {
 }
 
 // ---------------------------------------------------------------------------
-// Type level (review S3)
+// Type level: the design's sizes
 
 struct Design {
     width: usize,
@@ -813,7 +813,10 @@ impl<F: PrimeField64> Shapes<F> {
             .filter(|d| {
                 !matches!(
                     d,
-                    Dst::ProofLeafV1 | Dst::ProofTranscriptV1 | Dst::ProofRngV1
+                    Dst::ProofLeafV1
+                        | Dst::ProofTranscriptV1
+                        | Dst::ProofRngV1
+                        | Dst::ProofRngCtrV1
                 )
             })
             .map(dst_tag::<S>)

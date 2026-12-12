@@ -50,7 +50,7 @@ fn assert_invalid_data<T: std::fmt::Debug>(result: io::Result<T>, what: &str) {
 // ---------------------------------------------------------------- per suite
 
 /// Every committed vector is honest under its suite and its outputs are the
-/// statement's; the shapes are the ones of the plan.
+/// statement's; the shapes are the committed ones.
 fn committed_vectors_check<S: Suite>() {
     let v: Vectors<S::F> = read_vectors::<S>(&committed::<S>()).expect("committed vectors");
     assert_eq!(v.seed, SEED);
@@ -89,7 +89,7 @@ fn regeneration_is_byte_identical<S: Suite>() {
     }
 }
 
-/// Review Focus 1: an element string `≥ p` is rejected, not reduced; `p − 1`
+/// An element string `≥ p` is rejected, not reduced; `p − 1`
 /// is read.
 fn element_not_below_p_rejected<S: Suite>() {
     let p = S::F::ORDER_U64;
@@ -146,7 +146,7 @@ suite_tests! {
 
 // ---------------------------------------------------------------- suite mixing
 
-/// Review Focus 5: the `gl-p2` vectors checked as `gl-rpo` (same field,
+/// The `gl-p2` vectors checked as `gl-rpo` (same field,
 /// other permutation) fail every relation.
 #[test]
 fn gl_p2_vectors_fail_as_gl_rpo() {

@@ -82,11 +82,13 @@ fn hash_handles_multi_block_input<S: Suite>() {
 }
 
 fn tags_are_distinct_with_len_digest_minus_one<S: Suite>() {
-    // 13 statement tags, the wallet tag (spec §11.3) and the 3 reserved for
-    // proof-system hashing (spec §1.5), the RNG hedge's among them.
+    // 13 statement tags, the wallet tag (spec §11.3) and the 4 reserved for
+    // proof-system hashing (spec §1.5), the RNG hedge's and the counter-mode
+    // bulk stream's among them.
     let tags: Vec<_> = Dst::ALL.iter().map(|&d| dst_tag::<S>(d)).collect();
-    assert_eq!(tags.len(), 17);
+    assert_eq!(tags.len(), 18);
     assert!(Dst::ALL.contains(&Dst::ProofRngV1));
+    assert!(Dst::ALL.contains(&Dst::ProofRngCtrV1));
     for t in &tags {
         assert_eq!(t.len(), S::DIGEST_LEN - 1);
         assert!(t.iter().any(|e| *e != S::F::ZERO), "all-zero tag");
@@ -173,11 +175,11 @@ fn suite_parameters() {
 }
 
 /// The 13 circom DST names (`misc/constants.circom`), the wallet's
-/// `REWARD_RANDOMNESS_V1` (spec §11.3), then the three reserved for proof-system
+/// `REWARD_RANDOMNESS_V1` (spec §11.3), then the four reserved for proof-system
 /// hashing (spec §1.5).
 #[test]
 fn dst_ascii_names() {
-    let expected: [(Dst, &[u8]); 17] = [
+    let expected: [(Dst, &[u8]); 18] = [
         (Dst::Empty, b""),
         (Dst::Kdf, b"KDF"),
         (Dst::NfKdfV1, b"NF_KDF_V1"),
@@ -195,6 +197,7 @@ fn dst_ascii_names() {
         (Dst::ProofLeafV1, b"PROOF_LEAF_V1"),
         (Dst::ProofTranscriptV1, b"PROOF_TRANSCRIPT_V1"),
         (Dst::ProofRngV1, b"PROOF_RNG_V1"),
+        (Dst::ProofRngCtrV1, b"PROOF_RNG_CTR_V1"),
     ];
     assert_eq!(Dst::ALL.to_vec(), expected.map(|(d, _)| d).to_vec());
     for (dst, ascii) in expected {
@@ -283,7 +286,7 @@ fn digest_serde_rejects_non_canonical() {
 // their vectors are copied from the Plonky3 unit tests at the pinned revision, so
 // they pin "unmodified upstream". The gl-rpo vector is the Miden-crypto one quoted
 // by Plonky3, and `scripts/rpo_kat.py` re-derives it independently. No HorizenLabs
-// Poseidon2 vector for these two instances is available offline (review H10).
+// Poseidon2 vector for these two instances is available offline.
 
 fn permute_vec<S: Suite>(input: Vec<S::F>) -> Vec<S::F> {
     let mut state = input;
@@ -437,7 +440,7 @@ fn kb_rpo_permutation_kat() {
     assert_eq!(permute_vec::<KbRpo>(input), expected);
 }
 
-/// kb-rpo is the 8-round instance (review D3), not Plonky3's 7-round one: the
+/// kb-rpo is the 8-round instance (the Rescue-Prime formula's count), not Plonky3's 7-round one: the
 /// round count is read off the constants the permutation actually holds.
 #[test]
 fn kb_rpo_has_8_rounds() {

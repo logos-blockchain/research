@@ -220,7 +220,7 @@ fn other_role_fails<S: Suite>() {
     }
 }
 
-/// The plan's case: a Core witness with a correct core path, checked as a
+/// A Core witness with a correct core path, checked as a
 /// Leader, fails.
 fn core_witness_as_leader_fails<S: Suite>() {
     let (p, mut w) = build::<S>(Core);
@@ -431,7 +431,7 @@ fn not_leader_fails<S: Suite>() {
     }
 }
 
-/// Review Focus 3, at the freeze: the greatest nullifier (`next_nf = 0`) is
+/// At the freeze: the greatest nullifier (`next_nf = 0`) is
 /// accepted, the sentinel `(0, 0)` as low leaf included.
 fn unspent_at_freeze_next_nf_zero_accepted<S: Suite>() {
     let (mut p, mut w) = build::<S>(Leader);
@@ -547,7 +547,7 @@ fn pow_not_winning_fails<S: Suite>() {
 const BN254_R: &str =
     "21888242871839275222246405745257275088548364400416034343698204186575808495617";
 
-/// Review E-8: an upstream difficulty is a target below `r`. Unscaled, upstream
+/// An upstream difficulty is a target below `r`. Unscaled, upstream
 /// `BLEND_DIFFICULTY_BASE = r // 2^19` (≈ 2^234.6) is not below `VRF_order` and
 /// is rejected (Q0, fails safe); re-based as `⌊d · VRF_order / r⌋` (spec §8.1)
 /// it is in range, rounded down (never easier), and equal to `VRF_order // 2^19`.

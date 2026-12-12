@@ -7,7 +7,7 @@
 //! gives the table; the table's permutation count is `max(1, ⌈len/R⌉)`;
 //! every hash and compression the checkers apply has the length and the
 //! permutation count of its row; every row is exercised; and, against
-//! `SE − 1` (`SECRET_LEN` 2 / 5 before review D2), exactly one derivation
+//! `SE − 1` (the earlier `SECRET_LEN` 2 / 5), exactly one derivation
 //! costs one more permutation: `NONCE_CONTRIB_V1` on Goldilocks and
 //! `SELECTION_RANDOMNESS_V1` on KoalaBear. It also checks that no checker
 //! hashes with a DST reserved for proof-system hashing (spec §1.5) or with the
@@ -128,6 +128,7 @@ fn permutation_counts<S: Suite>() {
                     Dst::ProofLeafV1
                         | Dst::ProofTranscriptV1
                         | Dst::ProofRngV1
+                        | Dst::ProofRngCtrV1
                         | Dst::RewardRandomnessV1
                 ),
                 "{}: a checker hashes with the reserved {dst:?}",

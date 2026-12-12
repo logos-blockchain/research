@@ -1,14 +1,14 @@
 //! The prepared statement circuits (`PreparedTransfer`, `PreparedPol`,
 //! `PreparedPoq`), in the four suites (release builds: they prove):
 //!
-//! - review Z13 / handover 6: each prepared key's preprocessed commitment is
+//! - The key depends on the statement and suite only: each prepared key's preprocessed commitment is
 //!   the one a fresh `Circuit::setup` of a separately built circuit gives
 //!   (the key depends on the statement and suite only, never on a witness),
 //!   and one prepared PoQ key verifies the proofs of three different
 //!   witnesses (the Core, Leader and Pow vectors);
 //! - a prepared proof verifies with the free `verify_*` (a key derived
 //!   afresh), and a proof of the free `prove_*` with the prepared key;
-//! - Review Focus 5 through `Prepared*::verify`: a changed public output is
+//! - Malformed verifier input through `Prepared*::verify`: a changed public output is
 //!   `Verify(Rejected)`, a public input with no encoding is `Malformed`;
 //! - a `PreparedTransfer` of a non-default shape refuses an instance and
 //!   outputs of the spec's `(4, 8)` slots, prover and verifier side
@@ -186,7 +186,7 @@ macro_rules! suite_tests {
             }
 
             /// One prepared key verifies the proofs of the three roles'
-            /// witnesses (Z13: the key does not depend on the witness).
+            /// witnesses (the key does not depend on the witness).
             #[test]
             #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
             fn prepared_poq() {

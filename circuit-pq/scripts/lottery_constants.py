@@ -36,7 +36,8 @@ LOTTERY_RS = Path(__file__).resolve().parent.parent / "crates/primitives/src/lot
 
 F = mpf(1) / mpf(30)
 
-# VRF_order = p^k: k = 3 (Goldilocks), 5 (KoalaBear); review decision D1.
+# VRF_order = p^k: k = 3 (Goldilocks), 5 (KoalaBear), so that the order-2 term
+# does not floor to 0 at realistic stake.
 GOLDILOCKS_ORDER = GOLDILOCKS_P**3
 KOALABEAR_ORDER = KOALABEAR_P**5
 ORDERS = [

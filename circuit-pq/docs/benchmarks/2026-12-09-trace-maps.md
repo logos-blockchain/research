@@ -11,7 +11,7 @@ Where each statement circuit's trace goes, by component, on every suite: which c
 
 - **Coarse panel (left).** The committed columns, to scale (a group narrower than 28 px is widened to 28 px): the hash part's main columns, the gate and byte part's, the preprocessed columns and the auxiliary LogUp columns (extension columns × the degree of the suite's smaller extension, GL³ or KB⁵). Rows run from row 0 at the top. The rows each component uses in the hash and gate parts are colored by component; padding is grey with its count; preprocessed and LogUp columns are committed at every row. A hairline marks `h/2`: everything below it must go for the height to halve.
 - **Fine panel (right).** The hash and gate parts again, widened: one rectangle per hash call, one per run of gate rows with one label, alternate rectangles lighter, sections named where they are tall enough.
-- **Byte strip (bottom).** Per regime, the expected bytes of the smallest zero-knowledge proof at the regime's winning FRI shape after the AIR optimization ([matrix, AIR optimization](2026-12-09-prover-a-matrix.md#air-optimization)): proven-UDR `ρ = 1/16`, proven-JB and conjectured `ρ = 1/128`, arity 8, final polynomial 128. The suite's two extensions and the caps 0–4 are searched; queries and grinding are the calculator's own (`pq_security::tune`, query proof of work 16, other sites at most 16 bits), the bytes `pq_security::size` on the current circuit: the model, within ±3 % of the measured proofs ([matrix, model accuracy](2026-12-09-prover-a-matrix.md#model-accuracy)). Bars share one scale per image. Parts: Merkle paths (the input trees' and FRI layers' multi-proofs), leaf openings (opened rows, their salts, the random codewords' openings), FRI layers (commitments, sibling values, salts), the final polynomial, the proof-of-work witnesses, other (trace commitments, out-of-domain values, lengths).
+- **Byte strip (bottom).** Per regime, the expected bytes of the smallest zero-knowledge proof at the regime's winning FRI shape after the AIR optimization ([matrix, AIR optimization](2026-12-09-prover-a-matrix.md#air-optimization)): proven-UDR `ρ = 1/16`, proven-JB and conjectured `ρ = 1/128`, arity 8, final polynomial 128. The suite's two extensions and the caps 0–4 are searched; queries and grinding are the calculator's own (`pq_security::tune`, query proof of work 16, other sites at most 16 bits), the bytes `pq_security::size` on the current circuit: the model, within ±3 % of the measured proofs ([matrix, model accuracy](2026-12-09-prover-a-matrix.md#model-accuracy)). The figures are calculator v2's ([calculator v2](2026-12-10-prover-a-fast.md#calculator-v2)), regenerated when it replaced calculator v1: the matrix document's are v1's, so a query count or a grinding site here can differ from the matrix's for the same shape. Bars share one scale per image. Parts: Merkle paths (the input trees' and FRI layers' multi-proofs), leaf openings (opened rows, their salts, the random codewords' openings), FRI layers (commitments, sibling values, salts), the final polynomial, the proof-of-work witnesses, other (trace commitments, out-of-domain values, lengths).
 
 ## Components
 
@@ -104,17 +104,17 @@ The byte strips' figures: the smallest zero-knowledge proof per regime and suite
 
 | suite | regime | extension | ρ | cap | queries | grinding l/o/b/c/q | expected bytes | Merkle paths | leaf openings | FRI layers |
 |---|---|---|---|---:|---:|---|---:|---:|---:|---:|
-| gl-p2 | proven-UDR | GL³ | 1/16 | 0 | 123 | 0/0/0/0/16 | 525 479 | 49.1 % | 39.0 % | 10.3 % |
-| gl-p2 | proven-JB | GL³ | 1/128 | 0 | 33 | 0/0/0/0/16 | 189 219 | 58.4 % | 29.4 % | 7.7 % |
+| gl-p2 | proven-UDR | GL³ | 1/16 | 0 | 124 | 0/0/0/0/16 | 529 307 | 49.1 % | 39.0 % | 10.4 % |
+| gl-p2 | proven-JB | GL³ | 1/128 | 0 | 34 | 0/0/13/7/16 | 194 289 | 58.4 % | 29.5 % | 7.8 % |
 | gl-p2 | conjectured | GL³ | 1/128 | 0 | 17 | 0/0/0/0/16 | 106 281 | 57.6 % | 27.4 % | 7.2 % |
-| gl-rpo | proven-UDR | GL³ | 1/16 | 0 | 123 | 0/0/0/0/16 | 448 739 | 43.3 % | 46.8 % | 8.1 % |
-| gl-rpo | proven-JB | GL³ | 1/128 | 0 | 33 | 0/0/0/0/16 | 163 566 | 54.0 % | 34.9 % | 6.0 % |
+| gl-rpo | proven-UDR | GL³ | 1/16 | 0 | 124 | 0/0/0/0/16 | 451 988 | 43.2 % | 46.8 % | 8.1 % |
+| gl-rpo | proven-JB | GL³ | 1/128 | 0 | 34 | 0/0/9/3/16 | 167 901 | 54.0 % | 35.0 % | 6.0 % |
 | gl-rpo | conjectured | GL³ | 1/128 | 0 | 17 | 0/0/0/0/16 | 92 605 | 53.2 % | 32.2 % | 5.5 % |
 | kb-p2 | proven-UDR | KB⁵ | 1/16 | 0 | 123 | 0/0/1/0/16 | 503 162 | 57.7 % | 31.5 % | 9.0 % |
 | kb-p2 | proven-JB | KB⁸ | 1/128 | 0 | 33 | 0/0/0/0/16 | 214 100 | 58.1 % | 25.9 % | 8.5 % |
 | kb-p2 | conjectured | KB⁵ | 1/128 | 0 | 17 | 0/0/4/0/16 | 107 288 | 64.2 % | 21.5 % | 6.0 % |
 | kb-rpo | proven-UDR | KB⁵ | 1/16 | 0 | 123 | 0/0/0/0/16 | 413 477 | 52.8 % | 37.7 % | 7.3 % |
-| kb-rpo | proven-JB | KB⁵ | 1/128 | 0 | 35 | 1/0/16/10/16 | 167 257 | 62.5 % | 27.1 % | 5.2 % |
+| kb-rpo | proven-JB | KB⁵ | 1/128 | 0 | 35 | 0/0/16/10/16 | 167 257 | 62.5 % | 27.1 % | 5.2 % |
 | kb-rpo | conjectured | KB⁵ | 1/128 | 0 | 17 | 0/0/2/0/16 | 90 948 | 60.9 % | 25.0 % | 4.7 % |
 
 ## PoL
@@ -179,11 +179,11 @@ The byte strips' figures: the smallest zero-knowledge proof per regime and suite
 
 | suite | regime | extension | ρ | cap | queries | grinding l/o/b/c/q | expected bytes | Merkle paths | leaf openings | FRI layers |
 |---|---|---|---|---:|---:|---|---:|---:|---:|---:|
-| gl-p2 | proven-UDR | GL³ | 1/16 | 0 | 123 | 0/0/0/0/16 | 527 495 | 48.9 % | 39.2 % | 10.3 % |
-| gl-p2 | proven-JB | GL³ | 1/128 | 0 | 33 | 0/0/0/0/16 | 189 795 | 58.3 % | 29.6 % | 7.7 % |
+| gl-p2 | proven-UDR | GL³ | 1/16 | 0 | 124 | 0/0/0/0/16 | 531 339 | 48.9 % | 39.3 % | 10.3 % |
+| gl-p2 | proven-JB | GL³ | 1/128 | 0 | 34 | 0/0/13/7/16 | 194 881 | 58.3 % | 29.7 % | 7.7 % |
 | gl-p2 | conjectured | GL³ | 1/128 | 0 | 17 | 0/0/0/0/16 | 106 601 | 57.4 % | 27.6 % | 7.1 % |
-| gl-rpo | proven-UDR | GL³ | 1/16 | 0 | 123 | 0/0/0/0/16 | 450 755 | 43.1 % | 47.0 % | 8.0 % |
-| gl-rpo | proven-JB | GL³ | 1/128 | 0 | 33 | 0/0/0/0/16 | 164 142 | 53.8 % | 35.1 % | 6.0 % |
+| gl-rpo | proven-UDR | GL³ | 1/16 | 0 | 124 | 0/0/0/0/16 | 454 020 | 43.1 % | 47.0 % | 8.0 % |
+| gl-rpo | proven-JB | GL³ | 1/128 | 0 | 34 | 0/0/9/3/16 | 168 493 | 53.8 % | 35.2 % | 6.0 % |
 | gl-rpo | conjectured | GL³ | 1/128 | 0 | 17 | 0/0/0/0/16 | 92 925 | 53.0 % | 32.4 % | 5.5 % |
 | kb-p2 | proven-UDR | KB⁵ | 1/16 | 0 | 123 | 0/0/1/0/16 | 504 698 | 57.5 % | 31.7 % | 9.0 % |
 | kb-p2 | proven-JB | KB⁸ | 1/128 | 0 | 33 | 0/0/0/0/16 | 214 592 | 58.0 % | 26.0 % | 8.5 % |
@@ -254,11 +254,11 @@ The byte strips' figures: the smallest zero-knowledge proof per regime and suite
 
 | suite | regime | extension | ρ | cap | queries | grinding l/o/b/c/q | expected bytes | Merkle paths | leaf openings | FRI layers |
 |---|---|---|---|---:|---:|---|---:|---:|---:|---:|
-| gl-p2 | proven-UDR | GL³ | 1/16 | 0 | 123 | 0/0/0/0/16 | 527 495 | 48.9 % | 39.2 % | 10.3 % |
-| gl-p2 | proven-JB | GL³ | 1/128 | 0 | 33 | 0/0/0/0/16 | 189 795 | 58.3 % | 29.6 % | 7.7 % |
+| gl-p2 | proven-UDR | GL³ | 1/16 | 0 | 124 | 0/0/0/0/16 | 531 339 | 48.9 % | 39.3 % | 10.3 % |
+| gl-p2 | proven-JB | GL³ | 1/128 | 0 | 34 | 0/0/13/7/16 | 194 881 | 58.3 % | 29.7 % | 7.7 % |
 | gl-p2 | conjectured | GL³ | 1/128 | 0 | 17 | 0/0/0/0/16 | 106 601 | 57.4 % | 27.6 % | 7.1 % |
-| gl-rpo | proven-UDR | GL³ | 1/16 | 0 | 123 | 0/0/0/0/16 | 450 755 | 43.1 % | 47.0 % | 8.0 % |
-| gl-rpo | proven-JB | GL³ | 1/128 | 0 | 33 | 0/0/0/0/16 | 164 142 | 53.8 % | 35.1 % | 6.0 % |
+| gl-rpo | proven-UDR | GL³ | 1/16 | 0 | 124 | 0/0/0/0/16 | 454 020 | 43.1 % | 47.0 % | 8.0 % |
+| gl-rpo | proven-JB | GL³ | 1/128 | 0 | 34 | 0/0/9/3/16 | 168 493 | 53.8 % | 35.2 % | 6.0 % |
 | gl-rpo | conjectured | GL³ | 1/128 | 0 | 17 | 0/0/0/0/16 | 92 925 | 53.0 % | 32.4 % | 5.5 % |
 | kb-p2 | proven-UDR | KB⁵ | 1/16 | 0 | 123 | 0/0/1/0/16 | 504 186 | 57.6 % | 31.6 % | 9.0 % |
 | kb-p2 | proven-JB | KB⁸ | 1/128 | 0 | 33 | 0/0/0/0/16 | 214 428 | 58.0 % | 26.0 % | 8.5 % |

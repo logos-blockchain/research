@@ -11,34 +11,33 @@
 //!   `fill_bytes` writes words in little-endian order; `from_seed(s)` is the
 //!   hedge stream of `bytes_to_elems(s)` and `from_rng` seeds with 32 bytes.
 //! - The challenge predicates of the retry loop (every build): `α` in a
-//!   proper subfield (Z1; KB⁸ through its subfield `F_{p^4}`), `ζ` in the
-//!   trace domain `H′` or in the LDE coset (Z4).
+//!   proper subfield (KB⁸ through its subfield `F_{p^4}`), `ζ` in the
+//!   trace domain `H′` or in the LDE coset.
 //! - Proofs (release builds only):
-//!   - `fresh_key_verifies_in_zk` (Review Focus 1): a verifier that rebuilds
+//!   - `fresh_key_verifies_in_zk`: a verifier that rebuilds
 //!     the key from the circuit and the configuration accepts an honest ZK
 //!     proof of the gate circuit, of the hash smoke circuit and of
 //!     ZKTransfer, PoL and PoQ (the three roles), and rejects a changed
 //!     public value;
-//!   - `key_is_public` (R2): the key is the same on every setup and depends
+//!   - `key_is_public` (public salts): the key is the same on every setup and depends
 //!     on the statement ID;
-//!   - `two_proofs_share_no_salt_and_differ` (Z8): two proofs of one
+//!   - `two_proofs_share_no_salt_and_differ` (fresh randomness per proof): two proofs of one
 //!     witness have no salt block in common (the preprocessed commitment's
 //!     public salts aside), no commitment and no random-codeword opening;
 //!   - `same_entropy_same_proof`: identical inputs (statement, witness,
 //!     attempt and entropy) give the same proof bytes, and another attempt
 //!     counter another proof;
-//!   - `retry_on_forced_bad_alpha` / `retry_on_forced_bad_zeta` (Review
-//!     Focus 3): a predicate that rejects the first `n` challenges makes the
+//!   - `retry_on_forced_bad_alpha` / `retry_on_forced_bad_zeta`: a predicate that rejects the first `n` challenges makes the
 //!     prover retry `n` times with fresh randomness; the proof verifies and
 //!     its challenges are none of the rejected ones; `n ≥ 8` gives
 //!     `TooManyRetries` after 8 attempts, without a panic;
-//!   - `prover_panics` (Review Focus 3): Plonky3's LDE-coset panic is a
+//!   - `prover_panics`: Plonky3's LDE-coset panic is a
 //!     rejected attempt, retried; any other panic is returned at once as
 //!     `ZkProveError::Panic`, not retried;
 //!   - `zk_verify_with_non_zk_key_rejected`: a proof of the other mode's
 //!     degree (a ZK proof against a non-ZK verifier, or the reverse) is the
 //!     distinct `VerifyError::ZkMismatch`, never a panic.
-//! - `logup_budget_at_zk_height` (handover 4): every statement's
+//! - `logup_budget_at_zk_height`: every statement's
 //!   `Σ weight × height < p` at the ZK-randomized height `2h`; the margins
 //!   are printed.
 
@@ -71,7 +70,7 @@ use pq_prover::retry::{
     Challenges, LDE_COSET_PANIC, MAX_ATTEMPTS, prove_until_good, prove_until_good_with_hook, replay,
 };
 use pq_prover::{
-    Binding, GlZkConfig, KbZkConfig, ProofRng, StatementId, ZkConfig, ZkParams, ZkProof,
+    Binding, BulkRng, GlZkConfig, KbZkConfig, ProofRng, StatementId, ZkConfig, ZkParams, ZkProof,
     ZkProveError, circuit_digest, os_entropy, salt_elems,
 };
 use pq_statements::transfer::{TransferShape, build_transfer_shaped, check_transfer};
@@ -410,17 +409,18 @@ macro_rules! zk_tests {
                 )
             }
 
-            /// Proves with the configuration's own key and verifies with a
-            /// key rebuilt from the circuit; a changed public value is
-            /// rejected.
+            /// Proves with the configuration's own key and the bulk
+            /// generator `bulk`, and verifies with a key rebuilt from the
+            /// circuit; a changed public value is rejected.
             fn fresh_key(
                 statement: StatementId,
                 circuit: &Circuit<S>,
                 publics: &[F],
                 witness: &[F],
                 bytes: &[Vec<u8>],
+                bulk: BulkRng,
             ) {
-                let zk = config(statement);
+                let zk = config(statement).with_bulk_rng(bulk);
                 let bytes: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
                 let key = zk.setup_key(circuit).expect("setup");
                 let proof = zk
@@ -477,6 +477,7 @@ macro_rules! zk_tests {
                     &publics,
                     &transfer_witness::<S>(&witness),
                     &[public.msg.to_vec()],
+                    BulkRng::default_for::<S>(),
                 );
             }
 
@@ -493,12 +494,14 @@ macro_rules! zk_tests {
             #[test]
             #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
             fn fresh_key_verifies_in_zk() {
-                let (c, p, w) = gate_circuit::<S>();
-                fresh_key(GATE, &c, &p, &w, &[]);
-                let (c, p, w) = hash_circuit::<S>();
-                fresh_key(HASH, &c, &p, &w, &[]);
-                for (id, c, p, w, bytes) in statements::<S>() {
-                    fresh_key(id, &c, &p, &w, &bytes);
+                for bulk in BulkRng::ALL {
+                    let (c, p, w) = gate_circuit::<S>();
+                    fresh_key(GATE, &c, &p, &w, &[], bulk);
+                    let (c, p, w) = hash_circuit::<S>();
+                    fresh_key(HASH, &c, &p, &w, &[], bulk);
+                    for (id, c, p, w, bytes) in statements::<S>() {
+                        fresh_key(id, &c, &p, &w, &bytes, bulk);
+                    }
                 }
             }
 
@@ -523,14 +526,21 @@ macro_rules! zk_tests {
                 );
             }
 
-            /// Two proofs of one witness: no salt in common, but in the
-            /// preprocessed round (public salts); every commitment and the
-            /// random codewords' openings differ.
+            /// Two proofs of one witness, with either bulk generator: no
+            /// salt in common, but in the preprocessed round (public
+            /// salts); every commitment and the random codewords' openings
+            /// differ.
             #[test]
             #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
             fn two_proofs_share_no_salt_and_differ() {
+                for bulk in BulkRng::ALL {
+                    two_proofs_differ(bulk);
+                }
+            }
+
+            fn two_proofs_differ(bulk: BulkRng) {
                 let (circuit, publics, witness) = hash_circuit::<S>();
-                let zk = config(HASH);
+                let zk = config(HASH).with_bulk_rng(bulk);
                 let key = zk.setup_key(&circuit).expect("setup");
                 let prove = || -> Proof {
                     zk.prove_with(&circuit, &key, &publics, &witness, &[])
@@ -585,21 +595,46 @@ macro_rules! zk_tests {
             }
 
             /// With a fixed entropy, the same attempt gives the same proof
-            /// bytes; the attempt counter alone gives another.
+            /// bytes, with either bulk generator; the attempt counter alone
+            /// gives another, and so does the other generator. Both proofs
+            /// verify under a configuration of the default generator, its
+            /// key rebuilt from the circuit.
             #[test]
             #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
             fn same_entropy_same_proof() {
                 let (circuit, publics, witness) = gate_circuit::<S>();
-                let zk = config(GATE);
-                let key = zk.setup_key(&circuit).expect("setup");
+                let mut by_generator = Vec::new();
+                for bulk in BulkRng::ALL {
+                    let zk = config(GATE).with_bulk_rng(bulk);
+                    assert_eq!(zk.bulk_rng(), bulk);
+                    let key = zk.setup_key(&circuit).expect("setup");
+                    let proof = same_entropy(&zk, &key, &circuit, &publics, &witness);
+                    // The verifier knows nothing of the generator.
+                    config(GATE)
+                        .verify(&circuit, &publics, &[], &proof)
+                        .expect("verifier");
+                    by_generator.push(postcard::to_allocvec(&proof).expect("bytes"));
+                }
+                assert_ne!(by_generator[0], by_generator[1]);
+            }
+
+            /// The first proof of a constant entropy, checked deterministic
+            /// and apart from the second attempt's.
+            fn same_entropy(
+                zk: &Config,
+                key: &pq_prover::ZkKey<S, EF, $w, $d, $salt>,
+                circuit: &Circuit<S>,
+                publics: &[F],
+                witness: &[F],
+            ) -> Proof {
                 let prove = |reject: usize| {
                     let mut calls = 0;
                     let (proof, attempts) = prove_until_good(
-                        &zk,
-                        &circuit,
-                        &key,
-                        &publics,
-                        &witness,
+                        zk,
+                        circuit,
+                        key,
+                        publics,
+                        witness,
                         &[],
                         constant_entropy(7),
                         |_: &Challenges<F, EF>| {
@@ -609,10 +644,54 @@ macro_rules! zk_tests {
                     )
                     .expect("ZK prover");
                     assert_eq!(attempts, reject + 1);
-                    postcard::to_allocvec(&proof).expect("bytes")
+                    proof
                 };
-                assert_eq!(prove(0), prove(0));
-                assert_ne!(prove(0), prove(1));
+                let bytes = |p: &Proof| postcard::to_allocvec(p).expect("bytes");
+                let first = prove(0);
+                assert_eq!(bytes(&first), bytes(&prove(0)));
+                assert_ne!(bytes(&first), bytes(&prove(1)));
+                first
+            }
+
+            /// The trace check before proving is an option: with it, an
+            /// unsatisfied witness is `ProveError::Unsatisfied`; without it
+            /// (release builds by default), any proof the prover returns
+            /// for the unsatisfied trace is rejected by the verifier.
+            #[test]
+            #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
+            fn unsatisfied_witness_has_no_valid_proof() {
+                let (circuit, publics, _) = gate_circuit::<S>();
+                let bad = vec![F::from_u64(4)];
+                let zk = config(GATE);
+                assert!(!zk.checks_trace(), "release builds skip the check");
+                let key = zk.setup_key(&circuit).expect("setup");
+                let checked = config(GATE).with_trace_check(true).prove_with(
+                    &circuit,
+                    &key,
+                    &publics,
+                    &bad,
+                    &[],
+                );
+                assert!(
+                    matches!(
+                        checked,
+                        Err(ZkProveError::Prove(pq_circuit::ProveError::Unsatisfied(_)))
+                    ),
+                    "{:?}",
+                    checked.err()
+                );
+                for bulk in BulkRng::ALL {
+                    let zk = config(GATE).with_bulk_rng(bulk);
+                    if let Ok(proof) = zk.prove_with(&circuit, &key, &publics, &bad, &[]) {
+                        assert!(
+                            matches!(
+                                zk.verify(&circuit, &publics, &[], &proof),
+                                Err(VerifyError::Rejected(_))
+                            ),
+                            "{bulk:?}: a proof of an unsatisfied trace verified"
+                        );
+                    }
+                }
             }
 
             /// The retry loop under a predicate rejecting the first `n`

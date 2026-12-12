@@ -172,9 +172,9 @@ Goldilocks: negligible, but a separate term.
 `KEY_NULLIFIER_V1` (the *statement tags*); then the *wallet tag*
 `REWARD_RANDOMNESS_V1` (logos-lips, branch `tl/unique_commitments`,
 `wallet-technical-standard.md` § "Leader Reward Notes"), which only the wallet
-derivation of `reward_randomness` uses (§11.3); then three tags reserved for
-proof-system hashing (§1.5), `PROOF_LEAF_V1`, `PROOF_TRANSCRIPT_V1` and `PROOF_RNG_V1`.
-No statement uses the last four (`crates/statements/tests/permutations.rs` checks every
+derivation of `reward_randomness` uses (§11.3); then four tags reserved for
+proof-system hashing (§1.5), `PROOF_LEAF_V1`, `PROOF_TRANSCRIPT_V1`, `PROOF_RNG_V1` and
+`PROOF_RNG_CTR_V1`. No statement uses the last five (`crates/statements/tests/permutations.rs` checks every
 hash of the three checkers).
 
 `tag(dst) ∈ F_p^{D−1}`:
@@ -187,8 +187,8 @@ hash of the three checkers).
 3. The tag is `state[D..2D−1]`, the first `D − 1` squeezed elements.
 
 The tags are constants of the suite (computed once). The derivation has no length
-encoding; it is only applied to the 17 fixed names, none of which ends in a NUL byte,
-and the resulting 17 tags are checked pairwise distinct and non-zero for every suite. A
+encoding; it is only applied to the 18 fixed names, none of which ends in a NUL byte,
+and the resulting 18 tags are checked pairwise distinct and non-zero for every suite. A
 non-zero tag also separates the main sponge (capacity `[n, tag]`) from the tag
 derivation itself (capacity zero).
 
@@ -238,7 +238,7 @@ collisions on different inputs are generic collisions with the bounds above.
 
 ### 1.5 Domain separation from proof-system hashing
 
-The proof systems that prove these statements (plan 2) hash with the same permutation
+The proof systems that prove these statements (§12 and prover A) hash with the same permutation
 `P`: Merkle commitments (leaves and 2-to-1 nodes) and the Fiat–Shamir sponge. Generic
 collision and preimage bounds would survive a shared input space, but a zero-knowledge
 proof in the random-oracle model programs the Fiat–Shamir oracle, and a simulator
@@ -277,6 +277,13 @@ Proof-system hashing applies `P` only to inputs built as follows:
   `≤ 1/(p^{W−2D} − q)`, as on the zero one). Plonky3's `TruncatedPermutation` as is
   (`P(l ‖ r ‖ 0)[0..D]`, on the inputs of J, no feed-forward) is excluded.
   `W − 2D ≥ 4` in every suite, so lane `2D` and lane `W − 1` are distinct.
+- *Counter-mode blocks* (the prover's bulk randomness, `PROOF_RNG_CTR_V1`, below). The
+  input is `x = [i] ‖ tag(PROOF_RNG_CTR_V1) ‖ k ‖ 0^{W−2D−1} ‖ [1]`: capacity
+  `[i, tag(PROOF_RNG_CTR_V1)]` with `i` a block index, a secret key `k` of `D` elements
+  over lanes `D..2D`, lanes `2D..W−1` zero and lane `W − 1` the reserved `1`. Its
+  permutation is Poseidon2 of the suite's field and width (Plonky3's default constants)
+  in every suite, so on `gl-p2` and `kb-p2` it is `P`, and on `gl-rpo` and `kb-rpo` it is
+  not `P` and these inputs are no inputs of `P`.
 
 **Leaf and RNG-hedge sponges** (fixed length `len`, bound by the capacity). Split the
 input into blocks of `R − 1` elements, the last one zero-filled. For each block,
@@ -343,8 +350,8 @@ in the seed they absorb (§2.6 O6).
 
 **RNG hedge (`PROOF_RNG_V1`).** A proof attempt draws all its randomness (the salts of
 the hiding Merkle trees, the trace randomization, the random codewords, the quotient
-masks, the randomizer polynomial) from, or keyed by, a *hedge stream*: the RNG-hedge
-sponge above, over the input
+masks, the randomizer polynomial) keyed by a *hedge stream*, through the bulk generators
+below: the RNG-hedge sponge above, over the input
 
 `binding ‖ [a] ‖ public values ‖ witness ‖ bytes_to_elems(e)`,
 
@@ -354,11 +361,11 @@ with, in this order:
    ID, suite, configuration, circuit digest, byte inputs), exactly as absorbed, length
    prefixes included;
 2. `a`: the attempt counter, one element: `0` for the first attempt of a proof, then
-   `1, 2, …` for each retry of the replay-and-retry loop (security review Z1, Z4);
+   `1, 2, …` for each retry of the replay-and-retry loop (`α` in a proper subfield,
+   `ζ` in the trace domain or the LDE coset);
 3. the public values: the proof's public-value vector, as Plonky3 absorbs it (§2.6 O6,
    note item 8);
-4. the witness: the circuit's witness vector, in the circuit's fixed order (plan 2c
-   ruling R10). For ZKTransfer and PoL it holds the items of §6.2 and §7.2 in table order
+4. the witness: the circuit's witness vector, in the circuit's fixed order. For ZKTransfer and PoL it holds the items of §6.2 and §7.2 in table order
    (ZKTransfer: every row of input 0, then of inputs 1, 2, 3, then every row of outputs
    0 to 7, then `nonce_randomness`; every slot, active or not): a digest or a secret as
    its elements, a 64-bit integer as its limbs of §2.1, a bit as `0` or `1`, a path as
@@ -402,58 +409,121 @@ is the next stream element (no rejection), an extension element `k` successive o
   stream equals it only if the child's 32-byte seed is one fixed value
   (probability `≈ 2^{-247}`).
 
+*Bulk randomness (`PROOF_RNG_CTR_V1`; normative).* A *bulk generator* of a 32-byte seed
+`s` is keyed once by the hedge stream of `bytes_to_elems(s)` (the hedge generator seeded
+with `s`, above), which serves nothing else, and then serves the stream of one of two
+generators, the prover's choice:
+
+- **Counter-mode Poseidon2.** The key `k` is the first `D` elements of the hedge stream
+  (its digest `σ`). Block `i = 0, 1, 2, …` (`i < p`) is `P2(x)[D..W−1]`, lanes
+  `D, …, W−2` (`W − 1 − D` elements: 7 on Goldilocks, 14 on KoalaBear), with
+  `x = [i] ‖ tag(PROOF_RNG_CTR_V1) ‖ k ‖ 0^{W−2D−1} ‖ [1]` (the counter-mode blocks
+  above). **`P2` is the Poseidon2 permutation of the suite's field and width with
+  Plonky3's default constants (Poseidon2-GL-12, Poseidon2-KB-24) in every suite, the RPO
+  suites included.** The stream is `block_0 ‖ block_1 ‖ …`, read through Plonky3's `rand`
+  interface exactly as a hedge stream is: each sampled field element is the next stream
+  element (no rejection), and `next_u64`, `next_u32` and `fill_bytes` are as above.
+- **ChaCha12.** The key is the first 32 bytes of the hedge generator's `fill_bytes` (8
+  KoalaBear words, min-entropy `8 · log2 p ≈ 247.9` bits, or 4 Goldilocks words, `≈ 256`
+  bits), i.e. `ChaCha12Rng::from_rng` of the hedge generator. The generator is
+  `ChaCha12Rng::from_seed(key)` (crate `chacha20` 0.10, nonce 0; `rand`'s `StdRng`):
+  `next_u32`, `next_u64` and `fill_bytes` return its keystream as that generator does,
+  and Plonky3 samples field elements from it by its own rejection test.
+
+The blocks of either stream are independent, so the prover computes them ahead in
+batches, in parallel and (counter mode) packed; the stream is the one defined here, bit
+for bit, whatever the thread count (the references: `proof_rng_ctr_stream` of
+`pq-primitives`, and `ChaCha12Rng` itself). Neither generator is run, bound (§2.6 O6) or
+seen by a verifier: a proof made with either is verified identically, and the generator
+is a prover setting, not part of the configuration list. Prover A's default is ChaCha12
+in every suite: it proved faster than counter mode on `gl-p2`, `gl-rpo` and `kb-p2`, and
+within the noise on `kb-rpo`, where counter-mode Poseidon2 is also a valid choice (the
+measurements: the 2026-12-10 benchmark document, `docs/benchmarks`); and it adds no
+primitive to any suite's trust base, as ChaCha12 is already the hiding PCS's.
+
+Security assumption of each (a computational term of the zero-knowledge accounting
+below, one per bulk generator of a proof, i.e. three per attempt):
+
+- *Counter-mode Poseidon2*: `F_k(i) = P2([i] ‖ tag ‖ k ‖ 0 ‖ 1)[D..W−1]`, a truncated
+  keyed permutation in counter mode, is a pseudorandom function of `i` under the secret
+  key `k`. The key is a function of the fork's 32-byte seed, whose min-entropy is
+  `≈ 256` bits on Goldilocks (4 words) and `8 · log2 p ≈ 247.9` bits on KoalaBear (8
+  words, the same as a ChaCha12 key's). With `P2` a random permutation, `q` permutation
+  queries find the key with probability about `q / min(p^D, 2^{H})`, `H` the seed's
+  min-entropy (`p^D ≈ 2^256` on Goldilocks, `2^278.9` on KoalaBear): at most `2^-128` on
+  Goldilocks and `2^-119.9` on KoalaBear at `q = 2^128`, the same bound as for the
+  ChaCha12 keys; and two of a proof's `C < 2^24` blocks
+  collide on the `D + 1` lanes the stream never reveals (`0..D` and `W − 1`) with
+  probability about `C²/p^{D+1}`, below `2^-260`. Beyond the sponge assumption of the hedge, this needs `P2`
+  to have no exploitable relation between permutation inputs that differ only in the
+  counter lane (chosen, structured inputs under a secret key: the assumption of keyed
+  counter or Farfalle-style modes on a permutation). On `gl-rpo` and `kb-rpo` it adds
+  Poseidon2 to the suite's trust base, for the prover's randomness only (soundness and
+  the verifier use RPO alone).
+- *ChaCha12*: ChaCha12 is a pseudorandom generator, the assumption already made for the
+  hiding PCS's masks (below).
+
 *Generators of an attempt (normative).* Each attempt builds a fresh proving
 configuration and its generators, in this order:
 
 1. the *root*: the hedge stream of the input above; it is used only for the two forks
    below;
-2. the hiding MMCS's generator: `from_rng(root)`, passed to `MerkleTreeHidingMmcs::new`
+2. the hiding MMCS's generator: the bulk generator seeded with 32 bytes of the root's
+   `fill_bytes`, passed to `MerkleTreeHidingMmcs::new`
    (`merkle-tree/src/hiding_mmcs.rs:72-82`); it draws the salts of every Merkle tree of
    the attempt's main, LogUp permutation-trace (`batch-stark/src/prover.rs:388`),
    quotient and randomizer commitments (`merkle-tree/src/hiding_mmcs.rs:172-179`);
-3. the FRI MMCS: a clone of that hiding MMCS (wrapped as the extension MMCS), whose
-   generator Plonky3 forks from the hiding MMCS's with `from_rng` when cloning
-   (`merkle-tree/src/hiding_mmcs.rs:99-106`), before any commitment; it draws the salts
+3. the FRI MMCS: a hiding MMCS of the same hash, compression and cap height (wrapped as
+   the extension MMCS), whose generator is the bulk generator seeded with the first 32
+   bytes of the hiding MMCS's generator, drawn before that generator serves anything
+   (the fork Plonky3's clone of the hiding MMCS makes with `from_rng`,
+   `merkle-tree/src/hiding_mmcs.rs:99-106`, before any commitment); it draws the salts
    of the FRI layers;
-4. the PCS's generator: `from_rng(root)`, passed to `HidingFriPcs::new`
-   (`fri/src/hiding_pcs.rs:149-164`); it draws the ChaCha12 keys below and the
-   randomizer polynomial's values (`fri/src/hiding_pcs.rs:766-773`).
+4. the PCS's generator: the bulk generator seeded with the next 32 bytes of the root,
+   passed to `HidingFriPcs::new` (`fri/src/hiding_pcs.rs:149-164`); it draws the
+   ChaCha12 keys below and the randomizer polynomial's values
+   (`fri/src/hiding_pcs.rs:766-773`).
 
-No other clone of the MMCS, the FRI MMCS or the PCS is made while proving (each would
-fork a further child at `merkle-tree/src/hiding_mmcs.rs:99-106` or
-`fri/src/hiding_pcs.rs:131-137` and must then be added to this list). Every generator is
-thus its own hedge stream (the root's `len` differs from the children's, and the
-children's 32-byte seeds are distinct except with probability `≈ 2^{-247}`), and every
-stream element is used once, either as a fork seed or a ChaCha12 key or as one random
-value: an opened salt reveals salts only, never a seed, a ChaCha12 key or the root. The
-verifying key's preprocessed commitment is not part of an attempt: it is built with
-public salts (plan 2c handover item 1, R2), which hide nothing (the preprocessed columns
-hold no secret). Its configuration takes its generators as items 2–4 do, from a
-*public root*: the hedge stream of `[|id|] ‖ bytes_to_elems(id) ‖ [|suite|] ‖
+No clone of the MMCS, the FRI MMCS or the PCS is made while proving (each would fork a
+further child, a hedge generator, at `merkle-tree/src/hiding_mmcs.rs:99-106` or
+`fri/src/hiding_pcs.rs:131-137`, and must then be added to this list). Every generator
+is thus its own stream (the root's `len` differs from the children's hedge inputs, and
+the children's 32-byte seeds, hence their keys, are distinct except with probability
+`≈ 2^{-247}`). Every root element is used once, as a fork seed; a fork's hedge stream
+only for its key; and every bulk-stream element once, either as a fork seed (item 3) or
+a ChaCha12 key or as one random value: an opened salt reveals salts only, never a seed,
+a key or the root. The verifying key's preprocessed commitment is not part of an
+attempt: it is built with public salts, so that a verifier rebuilds the key, which hide nothing
+(the preprocessed columns hold no secret). Its configuration takes hedge generators, no
+bulk generator, as items 2–4 do (`from_rng`, the FRI MMCS's forked by Plonky3's clone),
+from a *public root*: the hedge stream of `[|id|] ‖ bytes_to_elems(id) ‖ [|suite|] ‖
 bytes_to_elems(suite)`, the statement ID and the suite name encoded as in items 1–2 of
 the §2.6 O6 binding, with no secret, attempt counter or entropy. The salts are thus
 fixed by the statement, the suite and the configuration, and a verifier rebuilds the key
 from them alone; its generators are never drawn from while verifying.
 
-**ChaCha12 in the hiding PCS (accepted, project ruling R5 of plan 2c; normative).**
+**ChaCha12 in the hiding PCS (accepted, a project decision; normative).**
 Prover A runs Plonky3 unpatched, and at the revision of §1.1 its hiding PCS forks a
 `StdRng` (ChaCha12) from the PCS's generator with `StdRng::from_rng`, i.e. keyed by 32
-bytes of that generator's stream (min-entropy `4 · log2 p ≈ 256` bits on Goldilocks,
-`8 · log2 p ≈ 247.9` on KoalaBear), once per call:
+bytes of that generator's bulk stream (in counter mode 4 Goldilocks or 8 KoalaBear
+stream elements, `4 · log2 p ≈ 256` or `8 · log2 p ≈ 247.9` bits; in ChaCha12 mode 32
+keystream bytes), once per call:
 
 - ChaCha12 output: the trace randomization rows and the random codewords of each
   committed batch, i.e. of the main trace and of the LogUp permutation trace
   (`batch-stark/src/prover.rs:388`), one key per batch (`fri/src/hiding_pcs.rs:263-275`),
   and the quotient chunks' random columns and their masks `t_i`
   (`fri/src/hiding_pcs.rs:538-551`);
-- straight from generator streams: the salts of every Merkle tree (the MMCS and FRI
+- straight from the bulk streams: the salts of every Merkle tree (the MMCS and FRI
   MMCS generators) and the randomizer polynomial's values (the PCS's generator).
 
-Prover A's zero knowledge is therefore statistical up to ChaCha12's advantage as a
-pseudorandom generator: the written zero-knowledge proof owes one PRG term per
-ChaCha12 key of a proof, on top of the statistical terms (D4, Z1, Z4). A prover that
-draws these values from a generator stream directly (prover B, plan 3) has no such
-term.
+Prover A's zero knowledge is therefore statistical up to these generators' advantages:
+the written zero-knowledge proof owes one PRG term per ChaCha12 key of the hiding PCS
+and one term per bulk generator of a proof (counter mode's PRF advantage or ChaCha12's
+PRG advantage, above), on top of the statistical terms (D4, and the retry loop's two
+events). A prover that draws the masks from its bulk streams directly (prover B, §12)
+has no hiding-PCS
+ChaCha12 term.
 
 **Zero-knowledge accounting (D4; informative).** The target is checked per proof and per
 random-oracle query: the distinguishing advantage `Q_P·(ε_HVZK + q·L/2^s)`, over `Q_P`
@@ -464,20 +534,21 @@ degrades by the factor `Q_P·q`, paid from the salt margin `s − log2 L − 128
 calculator (`pq-security`) reports per configuration: 40.95 bits on Goldilocks and 3.95
 bits on KoalaBear at the largest `L` of the benchmark matrix. The events the retry loop
 excludes (`α` in a proper subfield of the extension, `ζ` in the trace domain or the LDE
-coset; security review Z1, Z4) are handled by rejection sampling: a released proof's `α`
+coset) are handled by rejection sampling: a released proof's `α`
 and `ζ` are random-oracle outputs conditioned on the good set, the distribution a
 simulator samples and programs, and the attempt count is not in the proof, so these
 events cost no statistical distance. The one residual is the abort after the retry
 loop's 8 attempts, `Pr[bad]^8` (at most `2^-991.6` on KoalaBear and `2^-1024` on
-Goldilocks), which the statistical total includes. ChaCha12 is the computational term
-above, outside the statistical total.
+Goldilocks), which the statistical total includes. ChaCha12 and the bulk generators are
+the computational terms above, outside the statistical total.
 
 Properties. The binding and the counter make the streams of two attempts, and of two
 proofs of different statements, configurations or byte inputs, distinct even when `e`
 repeats or is constant, so no mask or salt is reused across two transcripts and the
 retry loop gets fresh randomness on each attempt. With `e` uniform the stream is
 uniform (`P` ideal); with `e` predictable it stays unpredictable to anyone without the
-witness. Each proof has one AIR instance, so Plonky3 draws from each generator in a
+witness. The bulk streams inherit both through their keys, under their generator's
+assumption. Each proof has one AIR instance, so Plonky3 draws from each generator in a
 fixed order (with several instances, the quotient forks at
 `fri/src/hiding_pcs.rs:533-538` would follow the thread schedule); hence identical
 inputs (the same statement, witness, attempt and `e`) give the same proof, which
@@ -485,25 +556,30 @@ reveals nothing more than one proof. `e` and the generators' states are never ab
 by the transcript or a Merkle tree; generator outputs enter the proof only as the random
 values they are drawn for (salts, masks). The hedge's permutation inputs are apart from
 the transcript's and the trees' by its tag (first blocks), lane `W − 1` (nodes) and the
-IV-hit term (below). No other hash uses the tag.
+IV-hit term (below), and so are the counter-mode blocks' by theirs (on the RPO suites
+they are not inputs of `P` at all). No other hash uses either tag.
 
 Disjoint by construction, for every block and every node:
 
-- a proof-sponge input and J: lane `W − 1` is `1`, in J it is `0`;
+- a proof-sponge or counter-mode input and J: lane `W − 1` is `1`, in J it is `0`;
 - a proof compression input and J: lane `2D` is `1`, in J it is `0`;
-- a proof sponge's first block and S1, S2: capacity lanes `1..D` hold a proof tag,
-  and the 17 tags are pairwise distinct and non-zero (checked for every suite);
+- a proof sponge's first block or a counter-mode block and S1, S2: capacity lanes
+  `1..D` hold a proof tag, and the 18 tags are pairwise distinct and non-zero (checked
+  for every suite);
 - an RNG hedge's first block and a leaf's or the transcript's first block: capacity
   lanes `1..D` hold `tag(PROOF_RNG_V1)`, resp. another proof tag;
-- a proof-sponge input and a proof compression input: lane `W − 1` is `1`, resp. `0`.
+- a counter-mode block and the first block of a leaf, the transcript or a hedge:
+  capacity lanes `1..D` hold `tag(PROOF_RNG_CTR_V1)`, resp. another proof tag;
+- a proof-sponge or counter-mode input and a proof compression input: lane `W − 1` is
+  `1`, resp. `0`.
 
 Three groups of inputs must stay apart: the statement inputs (S1–S3, J), the proof's
 public hashing (leaves, nodes and the transcript, which the verifier recomputes and a
-simulator programs), and the RNG hedge (secret inputs). Leaves, nodes and the transcript
+simulator programs), and the RNG hedge and the counter-mode blocks (secret inputs). Leaves, nodes and the transcript
 need not be separated from each other: all three are the proof's public random-oracle
 uses, which the verifier recomputes and the zero-knowledge simulator programs as one
-oracle; the secret data in leaves (trace rows) are hidden by their salts (security
-review D4), not by separation. The remaining coincidences need a permutation output (a
+oracle; the secret data in leaves (trace rows) are hidden by their salts (D4), not by
+separation. The remaining coincidences need a permutation output (a
 sponge capacity after a block, or a digest `l`, `r` of a node) to hit a starting
 capacity of another group: a proof sponge's later capacity or a node's `l` hitting an
 S1/S2 capacity, a statement sponge's later capacity hitting a proof starting capacity,
@@ -511,21 +587,24 @@ or a later capacity of the hedge and of a leaf or transcript sponge hitting each
 starting capacities. Of the `p^D` capacities, the starting capacities number `14p + 1`
 for the statements (`[n, tag]` for the 13 statement tags and the wallet tag and any `n`,
 and the zero capacity of S2, which is not a tag), `p + 1` for the public proof hashing
-(`[len, tag(PROOF_LEAF_V1)]` for any `len`, and `[0, tag(PROOF_TRANSCRIPT_V1)]`) and `p`
-for the hedge (`[len, tag(PROOF_RNG_V1)]` for any `len`). A query of one group can hit
-the starting capacities of the other two: `(p + 1) + p = 2p + 1` for a statement query,
-`(14p + 1) + p = 15p + 1` for a public proof query, `(14p + 1) + (p + 1) = 15p + 2` for
-a hedge query (a node's `l` meets only the `14p + 1` statement capacities: a node and a
-hedge block differ in lane `W − 1`). All are `≤ 15p + 2 ≤ 16p`, so the probability is
-`≤ 16/p^{D−1}` per query (the IV-hit term of §1.2): `log2 16 − (D − 1) · log2 p` is
-`4 − 191.999999999 = −188.0` on Goldilocks and `4 − 247.91 = −243.9` on KoalaBear, i.e.
-`2^-188.0` and `2^-243.9` per query, `2^-60.0` and `2^-115.9` at `q = 2^128`. A later
+(`[len, tag(PROOF_LEAF_V1)]` for any `len`, and `[0, tag(PROOF_TRANSCRIPT_V1)]`) and `2p`
+for the secret inputs (`[len, tag(PROOF_RNG_V1)]` for any `len`, and
+`[i, tag(PROOF_RNG_CTR_V1)]` for any block index `i`; on the RPO suites the latter are
+not inputs of `P`, which only lowers the count). A query of one group can hit the
+starting capacities of the other two: `(p + 1) + 2p = 3p + 1` for a statement query,
+`(14p + 1) + 2p = 16p + 1` for a public proof query, `(14p + 1) + (p + 1) = 15p + 2` for
+a secret query (a node's `l` meets only the `14p + 1` statement capacities: a node and a
+hedge or counter-mode block differ in lane `W − 1`). All are `≤ 16p + 1 ≤ 17p`, so the
+probability is `≤ 17/p^{D−1}` per query (the IV-hit term of §1.2):
+`log2 17 − (D − 1) · log2 p` is `4.09 − 191.999999999 = −187.9` on Goldilocks and
+`4.09 − 247.91 = −243.8` on KoalaBear, i.e. `2^-187.9` and `2^-243.8` per query,
+`2^-59.9` and `2^-115.8` at `q = 2^128`. A later
 input of one group equal to one of `E` inputs evaluated by another has probability
-`≤ E/p^D` (a generic collision on the `D` output lanes). The zero-knowledge proof (plan
-2) assumes this separation, with these terms (reserved capacities, a reserved sponge
+`≤ E/p^D` (a generic collision on the `D` output lanes). The zero-knowledge proof
+assumes this separation, with these terms (reserved capacities, a reserved sponge
 lane and a reserved compression lane), rather than an independent permutation instance.
-No statement uses the three proof tags (`crates/statements/tests/permutations.rs` checks
-every hash of the three checkers). The wiring into the prover is plan 2's.
+No statement uses the four proof tags (`crates/statements/tests/permutations.rs` checks
+every hash of the three checkers). The wiring into the prover is the proof system's.
 
 ## 2. Encodings
 
@@ -571,7 +650,7 @@ integer and becomes one element. A chunk is below `2^56` resp. `2^24`, hence bel
 so nothing is reduced. The empty input gives no element. Used for the DST names (§1.3)
 and the byte inputs `msg` and `k_part_*` (§2.5). It has no length encoding and is not
 injective across lengths: `"A"` and `"A\0"` give the same elements. Every use has a
-fixed length (the 17 DST names; `msg` 32 bytes; `k_part_one`, `k_part_two` 16 bytes
+fixed length (the 18 DST names; `msg` 32 bytes; `k_part_one`, `k_part_two` 16 bytes
 each), and a byte input is absorbed only at its fixed length or length-prefixed; the
 Fiat–Shamir transcript does both (its byte length, then the elements, §2.6 O6).
 
@@ -659,10 +738,8 @@ the quota of another role is rejected by Q0 (`PublicOutOfRange`, §8.5).
 The reference implementation checks the statements over integers and typed values, which
 makes several conditions implicit: a value is a `u64`, a sum a `u128`, a hash input has
 the length and the zero lanes of its definition. A circuit computes in `F_p` and must
-enforce each of them. The obligations O1–O6 bind the AIR and the proof system (plan 2).
-Each states the attack it prevents, with the finding IDs of the internal security
-review of the statement layer, and the negative tests plan 2
-implements: witnesses, traces or proofs that a careless AIR or verifier accepts and that
+enforce each of them. The obligations O1–O6 bind the AIR and the proof system. Each
+states the attack it prevents and the negative tests the implementation runs: witnesses, traces or proofs that a careless AIR or verifier accepts and that
 must be rejected. The native checkers cannot express most of them, since their types
 exclude them; they are tests of the AIR and of the verifier.
 
@@ -696,7 +773,7 @@ not a comparison of field elements: on Goldilocks every element is below `2^64`,
 range-checking `[c] − [a] − 1` to 64 bits accepts everything. Elements are compared by a
 borrow chain on their canonical limbs.
 
-**O1. Canonical decomposition (E-2 / L3, E-5, T2, L5).** In a circuit, an element read
+**O1. Canonical decomposition.** In a circuit, an element read
 as an integer is decomposed into limbs *and* the decomposition is proven canonical, i.e.
 the integer it denotes is `< p`, as circom's `Num2Bits_strict` / `AliasCheck` do
 (`misc/comparator.circom:15-16`). Range-checking the limbs alone is unsound: on
@@ -711,17 +788,17 @@ check to `w` bits with `2^w < p` is already canonical. The complete list:
 
 | Where | Integer | Obligation | If omitted |
 |---|---|---|---|
-| digest order (§2.3): P4, P5, Q4 (unspent) | every compared element of `low_nf`, `nf`, `next_nf` | canonical, `< p` | a spent note proves non-membership (below); soundness-critical (E-5) |
-| ticket integer (§2.4): P2, Q4 (lottery); PoW ticket (§8.4): Q5 | the first `k` elements `[d_i]` | canonical, `< p` | a non-canonical read only raises `ticket_int`, by `≥ p^{i+1}`, which never wins more (E-5); required so that the ticket integer is a function of the digest |
-| 64-bit integers (§2.1): `value_i`, `value'_j`, `value`, `slot`, `pol_sl`, the window slots, `reward_value` | 2 / 4 limbs | each `< 2^b` | inflation (O2); many encodings of `pol_sl` (§8.5 Range, L5) |
+| digest order (§2.3): P4, P5, Q4 (unspent) | every compared element of `low_nf`, `nf`, `next_nf` | canonical, `< p` | a spent note proves non-membership (below); soundness-critical |
+| ticket integer (§2.4): P2, Q4 (lottery); PoW ticket (§8.4): Q5 | the first `k` elements `[d_i]` | canonical, `< p` | a non-canonical read only raises `ticket_int`, by `≥ p^{i+1}`, which never wins more; required so that the ticket integer is a function of the digest |
+| 64-bit integers (§2.1): `value_i`, `value'_j`, `value`, `slot`, `pol_sl`, the window slots, `reward_value` | 2 / 4 limbs | each `< 2^b` | inflation (O2); many encodings of `pol_sl` (§8.5 Range) |
 | `excess_value` (§2.5) | 3 / 5 limbs | each `< 2^b` | inflation (O2) |
 | `index`, the selected quota (Q2) | one element | `< 2^20`; `index < quota(role)` as `quota(role) − index − 1 < 2^20`, sound since both are `< 2^20` and `2^21 ≤ p` | unbounded quota |
 | `t0`, `t1`, `pol_t0`, `pol_t1`, `pow_blend_difficulty` (§2.5; P0, Q0) | 6 / 10 limbs | each `< 2^b`, and the value `< VRF_order` by a borrow chain against the constant limbs of `VRF_order` | a statement the native checkers reject |
-| threshold residue `r` (O3) | `m`-bit limbs | `r < VRF_order` by a borrow chain | every note wins every slot (O3, E-2 / L3) |
+| threshold residue `r` (O3) | `m`-bit limbs | `r < VRF_order` by a borrow chain | every note wins every slot (O3) |
 | quotient `q` (O3) | `m`-bit limbs | `q < 2^128` | the columns of `q · V` are unbounded |
 | multiplication limbs (O3) | the `m`-bit limbs of `v`, `t0`, `t1`, `q`, `r`, `[d_i]`, `pow_blend_difficulty`, with `m` dividing `b` (16 on Goldilocks, 8 on KoalaBear) | each `< 2^m`; each encoding limb split on its own, `e = Σ_j x_j · 2^{mj}`; each `[d_i]` split canonically | a wrapped product, or a 64-bit recomposition that aliases (O3) |
 | product and radix-conversion carries (O3) | one per column | range-checked to the column's bound (O3) | any threshold (O3) |
-| C5 carries (O2) | one per column | `c_k ∈ [−8, 7]` | any balance (O2, T2) |
+| C5 carries (O2) | one per column | `c_k ∈ [−8, 7]` | any balance (O2) |
 | comparisons: Q1 (`pol_sl − first`, `last − pol_sl`), `ticket_int < r` (P2, Q4), `ticket_int < pow_blend_difficulty` (Q5), `r < VRF_order`, the public values `< VRF_order` (P0, Q0), the per-element comparisons of the digest order (P4, P5, Q4; gadget below), the KoalaBear `hi ≤ 0x7f00` above; `index < quota(role)` (Q2, one element, above) | borrow chains: one borrow per limb | each borrow a bit; the difference limbs range-checked; the last borrow 0, or an output bit (P5 and Q4 disjunctions; Q4, Q5 role check; above) | a slot outside the window (Q1), a losing ticket that wins, a spent note unspent (P5, Q4) |
 | radix conversion, ticket ↔ threshold (O3) | `ticket_int` in `m`-bit limbs | the exact identity `ticket_int = Σ_{i<k} [d_i] · p^i` | any ticket integer |
 
@@ -763,7 +840,7 @@ element below `2^32 − 1`). (N1b) An element of the lottery ticket decomposed a
 `[a_0] > [b_0]` and `[a_1] < [b_1]`, and the deciding index claimed to be 1: `a < b` is
 rejected (P4, P5, Q4). (N1e) `index = quota(role)`: rejected (Q2).
 
-**O2. ZKTransfer integers (T2).** C1, C4 and C5 of §6.5 are proven limb-wise, with the
+**O2. ZKTransfer integers.** C1, C4 and C5 of §6.5 are proven limb-wise, with the
 `L` limbs (2 / 4) of every value range-checked to `b` bits (§2.1):
 
 - C1, C4: `(1 − a_i) · value_{i,k} = 0` and `(1 − b_j) · value'_{j,k} = 0` for every
@@ -801,7 +878,7 @@ equations and carries that satisfy the single field equation: rejected. (N2c)
 `Σ_j value'_j = Σ_i value_i + 1`, with each carry the field solution of its column:
 rejected.
 
-**O3. Lottery threshold and ticket comparisons (E-2 / L3).** `V = VRF_order = p^k` is
+**O3. Lottery threshold and ticket comparisons.** `V = VRF_order = p^k` is
 not the order of the circuit field. With `t0`, `t1` the public constants (`< V`, P0 /
 Q0) and `v` the note value, the threshold of §4.2 is proven by:
 
@@ -894,7 +971,7 @@ is the field solution of its equation, outside its range: rejected. (N3c)
 multiplication-limb split of a value across two encoding limbs (a 64-bit recomposition)
 that aliases modulo `p`: rejected.
 
-**O4. Constant lanes (H2).** Every lane that the hash definitions of §1.2–§1.4 fix is a
+**O4. Constant lanes.** Every lane that the hash definitions of §1.2–§1.4 fix is a
 constant of the AIR (preprocessed or fixed by the constraints), never a witness value:
 
 - (a) the initial capacity of every sponge: `state[0] = n`, the input length of the
@@ -986,7 +1063,7 @@ and `lottery_ticket_capacity_not_carried_rejected` (h); `tests/poq.rs`
 `leader_padding_rejected` (f), `key_nullifier_tail_lane_rejected` and
 `pow_ticket_tail_lane_rejected`.
 
-**O5. Digest equality and distinctness (T6).**
+**O5. Digest equality and distinctness.**
 
 - Every equality of digests compares all `D` elements: C3
   (`a_i · (root_{i,e} − tx_cm_root_e) = 0` for every `e < D`), P1, P3, Q3 (registered),
@@ -1012,7 +1089,7 @@ rejected. (N5b) `next_nf` zero except in its last element, with `nf > next_nf`: 
 by P5. (N5c) Two active inputs with equal nullifiers: rejected (C2); two active
 nullifiers that differ in one element only: accepted.
 
-**O6. Transcript (T3, E-4).** Before its first challenge, the Fiat–Shamir transcript of
+**O6. Transcript.** Before its first challenge, the Fiat–Shamir transcript of
 a proof absorbs:
 
 - the statement ID (the relation and its version) and the suite (§1.1);
@@ -1094,11 +1171,13 @@ challenger before Plonky3 starts; Plonky3's own absorptions follow, as Plonky3 m
 them (next note). The public values of the proof are the public inputs and outputs of
 §2.5, so items 1–5 and Plonky3's absorptions together cover the list above.
 
-*Scope (project ruling R11 of plan 2c).* The binding is prover A's, the zero-knowledge
-product path. The non-ZK configurations of plan 2b (the suite's own proof hash, and the
+*Scope.* The binding is prover A's, the zero-knowledge
+product path. The non-ZK configurations (the suite's own proof hash, and the
 Keccak test configuration) stay unbound: they are the like-for-like benchmark baseline,
 pinned byte for byte, and are not a product path. A byte input reaches their proofs
-only as its public-value elements, which do not encode its length.
+only as its public-value elements, which do not encode its length. Prover B (§12)
+absorbs the same items with a protocol string between items 2 and 3 and its own
+configuration list as item 3 (§12.2).
 
 *Note (non-normative): what Plonky3 absorbs next* (`p3-batch-stark` at the revision of
 §1.1). The prover (`batch-stark/src/prover.rs:269`) and the verifier
@@ -1133,12 +1212,13 @@ observes its seed into that state rather than resetting it
    which has no proof of work. The FRI layer later observes its own seeds
    (`"p3-fri-pcs"`, `"p3-fri"`) and parameters when it is reached, after `ζ`.
 
-**Keccak-256 in Plonky3's seed (accepted, project ruling R3 of plan 2c; normative).** At
+**Keccak-256 in Plonky3's seed (accepted, a project decision; normative).** At
 the revision of §1.1, Plonky3 computes the 32-byte pattern fingerprint of item 6 with
 Keccak-256 in every prove and every verify, and its seeds (item 6 and the FRI layer's)
-carry such a fingerprint. Apart from the hiding PCS's ChaCha12 (§1.5, plan 2c ruling
-R5), this is the only primitive other than the suite permutation in proving and
-verifying, and it is accepted, not patched, as a constant of the protocol's shape: its
+carry such a fingerprint. Apart from the prover's randomness (§1.5: the hiding PCS's
+ChaCha12, accepted above, and the bulk generator, ChaCha12 or Poseidon2 in counter
+mode, which on the RPO suites is not the suite permutation), this is the only primitive
+other than the suite permutation in proving and verifying, and it is accepted, not patched, as a constant of the protocol's shape: its
 input is the static interaction pattern, a function of the statement, the suite and the
 configuration, never of a witness, a public value or a prover message. No security
 property relies on Keccak. Fiat–Shamir runs only `P`, over the seed's bytes as over
@@ -1150,7 +1230,7 @@ configurations share a transcript. Domain separation from statement hashing (§1
 property of the inputs of `P` and does not involve Keccak.
 
 The Fiat–Shamir-compiled proof system must be simulation-extractable, at least
-simulation-sound with `msg` part of the statement (plan 2 prover, plan 3 prover).
+simulation-sound with `msg` part of the statement (prover A and prover B alike).
 
 *Attack.* An output that is not absorbed before a challenge can be chosen after it (the
 "Frozen Heart" class): a prover fixes any nullifier, commitment or `excess_value`.
@@ -1488,7 +1568,7 @@ panics).
   | selection randomness (§8.4) | `SELECTION_RANDOMNESS_V1` | `SE + 1 + D` | 8 | 1 | 16 | **2** |
   | key nullifier (§8.4) | `KEY_NULLIFIER_V1` | `D` | 4 | 1 | 9 | 1 |
 
-  Against `SE` = 2 / 5 (before review D2), exactly one derivation per field costs one
+  Against `SE` = 2 / 5 (the earlier secret length), exactly one derivation per field costs one
   more permutation (bold): the entropy contribution on Goldilocks (8 → 9 elements,
   `R = 8`; PoL) and the selection randomness on KoalaBear (15 → 16, `R = 15`; PoQ).
   `crates/statements/tests/permutations.rs` measures every row on the checkers. The
@@ -2041,14 +2121,14 @@ quota, role). Of Q3–Q5 only the one of the selected role is checked.
 - **Range.** `pol_sl` and `value` are 64-bit integers by type; the circom range-checks
   `pol_sl` only through Q1 and `value` not at all. In a circuit every limb is
   range-checked to its limb width (as in §7.5); `index` and the selected quota through
-  Q2. For `pol_sl` this is a soundness condition (L5): `pol_sl` is private and is
+  Q2. For `pol_sl` this is a soundness condition: `pol_sl` is private and is
   hashed as its limbs into the lottery ticket and, for the Leader role, into `x`.
   Without the range checks, the limbs of `pol_sl` are bound only by the borrow chains of
   Q1, and many limb vectors pass: e.g. `(v_0 + 2^b, v_1 − 1, …)` for the slot
   `(v_0, v_1, …)`, the same integer, passes both chains when `v_1 ≥ 1`,
   `v_0 < first_0` and `v_0 ≤ last_0` (the limbs of the window). Each such vector has its
   own ticket, which a prover grinds to win, and its own key nullifiers, which give an
-  unbounded Leader quota. Negative test (plan 2): that limb vector, with such a window,
+  unbounded Leader quota. Negative test (of the AIR): that limb vector, with such a window,
   is rejected.
 
 *Note (non-normative).* `build_poq(rng, role)` builds an honest instance of `role`:
@@ -2246,7 +2326,7 @@ takes every public signal, outputs included.
 What each statement makes public, what it keeps hidden, under which conditions, and the
 sampling rules these conditions need. A statement hides its witness only if its proof
 is zero-knowledge; the proof system's conditions (hiding commitments and salts, mask
-randomness, lookups) belong to plan 2 and are not restated here. This section states
+randomness, lookups) belong to the proof system (§12 for prover B) and are not restated here. This section states
 what the statements add: which public values are functions of which secrets, and how
 much entropy these secrets must carry. Bits are classical; as in §1.2, every figure
 above 128 is a generic figure, claimed at 128, the design level of the permutations.
@@ -2288,7 +2368,7 @@ linking some output of `T`, where one guess can be tested against all `T` (§5.2
 | A nullifier is unlinkable to its commitment, and the spent note stays hidden | `nf_key` | `SE · log2 p`, claimed 128 | `SE · log2 p − log2 T` (§5.2) | `nf_key` secret; the cold-staking node links (§11.4) | 26, 27, 46 |
 | PoL: the note, its set, value and keys stay hidden; entropy contributions are unlinkable across slots and to the note | `staking_sk` (the entropy contribution; no other output depends on the note) | `SE · log2 p`, claimed 128 | `SE · log2 p − log2 T` (§5.2) | `staking_sk` secret; the cold-staking node links (§11.4) | 48 |
 | PoQ Core and Leader: the key nullifier is unlinkable to the key; the role and `index` stay hidden | `core_sk` (Core), `staking_sk` (Leader) | `SE · log2 p`, claimed 128 | Core: against the `M` registered keys (the `zk_id` under `core_root` are public), `SE · log2 p − log2 M`, 172 / 165.9 at `M = 2^20`. Leader: against the `stake_pk` pool, the bound of §5.2; a guess tested against `T` observed key nullifiers directly needs their `index` and `pol_sl` too, so it costs no less | R4 | 50 |
-| PoQ Pow: the same | `pow_nonce` | `SE · log2 p`, claimed 128 | against `N` Pow-role nodes: `SE · log2 p − log2 N` | R4, R5; without R5 the entropy of `pow_nonce` (Z6) | 51 |
+| PoQ Pow: the same | `pow_nonce` | `SE · log2 p`, claimed 128 | against `N` Pow-role nodes: `SE · log2 p − log2 N` | R4, R5; without R5 the entropy of `pow_nonce` is unspecified | 51 |
 
 The role is never hashed (§8.4): a key nullifier reveals its role only to a holder of
 its key. The figures are those of a generic search; algebraic (CICO) attacks work one
@@ -2341,7 +2421,7 @@ secure source (the OS entropy, or a CSPRNG seeded from it).
   nullifier per index (§8.4). The one sharing allowed is the wallet default
   `staking_sk = nf_key` (cold staking, `stake_pk = pk`, §5.2), which links the note to
   its staking key by design; it is the reason `pk` and `stake_pk` share `KDF`.
-  (Review Z7 offers a separate DST for `zk_id` instead; this specification keeps the
+  (A separate DST for `zk_id` would also separate them; this specification keeps the
   circom derivation and makes the separation a sampling rule.)
 - **R5. `pow_nonce`** is uniform on `F_p^{SE}` for every attempt of the PoW search:
   either `SE` fresh uniform elements per attempt, or attempt `j` is `s + [j, 0, …, 0]`
@@ -2352,7 +2432,7 @@ secure source (the OS entropy, or a CSPRNG seeded from it).
   `≤ q/p^{SE}` after `q` hashes, `≤ q · N/p^{SE}` against `N` nodes. Without the rule
   an observer enumerates the node's range, keeps the winners, computes their key
   nullifiers for every `index < pow_quota` and matches them: this reveals the Pow role,
-  links the node's messages and lets the observer use up its quota (review Z6).
+  links the node's messages and lets the observer use up its quota.
 - **Keys.** `spending_sk`, `staking_sk` and `core_sk` are uniform on `F_p^{SE}`, or
   derived from a seed by a function indistinguishable from uniform; the bounds of §5.2
   assume it. Each of the `SE` elements is sampled, from a uniform or a seed-derived
@@ -2399,5 +2479,514 @@ secure source (the OS entropy, or a CSPRNG seeded from it).
   the Operation that creates them and their output number, so their commitments hide
   nothing the Operation does not state, by upstream design. The leader reward note is
   not one of them: its nonce derives from the slot and `reward_randomness` (R3).
-- **Proof level.** Every claim assumes the zero-knowledge of the proof, which plan 2
-  establishes (the security review's §3 rows 53–57 and findings Z1–Z4, Z8).
+- **Proof level.** Every claim assumes the zero-knowledge of the proof, which the proof
+  system establishes (§1.5 for prover A's randomness, §12.6 for prover B).
+
+## 12. Prover B
+
+### 12.1 Scope
+
+Prover B proves the AIR of each statement with its own protocol. The AIR is prover A's,
+the `pq-circuit` AIR: its constraints, its periodic and preprocessed columns, and its bus
+interactions. The proof hash (leaf sponge and node compression), the transcript (the
+duplex), the salts, the RNG hedge and the bulk-generator construction are those of §1.5;
+which generators an attempt forks, and from what, is B's own (§12.5), not §1.5's list
+for A. Several
+candidate protocols share §12.2–§12.6 and differ in the low-degree test (the IOPP); each
+candidate has its own subsection (§12.7 FRI). The statement IDs are those of §2.6 O6: an
+A proof and a B proof of one statement prove the same relation under the same ID, and
+their transcripts part at the first element after item 2 (§12.2).
+
+### 12.2 Binding
+
+B's transcript is the duplex of §1.5. Before any prover message it absorbs §2.6 O6
+items 1–5, in the layout of O6 (each item length-prefixed: a byte string `b` as
+`[|b|] ‖ bytes_to_elems(b)`, `|b|` its *byte* length as one element; a list as its
+element count, then its elements), with two changes:
+
+- **Protocol string.** Between items 2 and 3 it absorbs the candidate's protocol
+  string, an ASCII byte string `b = "logos-pq/prover-b/<candidate>/v1"`, as
+  `[|b|] ‖ bytes_to_elems(b)`: `"logos-pq/prover-b/fri/v1"` (24 bytes),
+  `"logos-pq/prover-b/stir/v1"` and `"logos-pq/prover-b/whir/v1"` (25 bytes each; the
+  last two reserved). They are `PROVER_B_PROTOCOLS` of `pq-primitives`.
+- **Configuration.** Item 3 is B's list, an integer below `p` as one element each, in
+  this order, prefixed by its element count `13 + n_iopp`:
+
+  `[protocol, k, log_blowup, num_queries, pow_lookup, pow_ood, pow_batch, pow_commit,
+  pow_query, batching, salt_elems, cap_height, n_iopp, iopp_params…]`
+
+  - `protocol`: the candidate, `1` = FRI, `2` = STIR, `3` = WHIR (`2` and `3`
+    reserved); it names the candidate of the protocol string;
+  - `k`: the extension degree; `log_blowup`: `log2` of the blowup; `num_queries`: the
+    number of queries;
+  - `pow_lookup`, …, `pow_query`: the proof-of-work bits of each grinding site, in
+    transcript order (lookup, out-of-domain, batch, commit, query); `pow_commit`
+    applies to every commit round of the IOPP;
+  - `batching`: `0` if a random linear combination takes the powers `1, α, α², …` of one
+    challenge `α`, `1` if it takes independent challenges, one per term. It applies to
+    both the constraint combination and the DEEP batch (§12.6);
+  - `salt_elems`: `SALT_ELEMS`, the salt elements of each leaf of a private tree
+    (§12.3); `cap_height`: the Merkle cap height `c` (§12.3);
+  - `n_iopp`, then `iopp_params`: the candidate's own parameter list and its length
+    (FRI: `[log_arity, log_final_len, input_coset_leaves]`, `n_iopp = 3`, §12.7;
+    `input_coset_leaves` is `0` or `1`, §12.3).
+
+  The order `salt_elems, cap_height` is the reverse of A's (`cap_height, SALT_ELEMS`,
+  O6 item 3). This is harmless: the two lists are never read as one another, since the
+  protocol string precedes B's list only, and for FRI their lengths differ as well (13
+  in A, `13 + n_iopp = 16` in B).
+
+Items 4 and 5 are O6's: B's circuit digest is A's for the same statement and suite (the
+same AIR), and the verifier rejects a byte input of another length before absorbing
+anything. As in A, the prover and the verifier build the binding from the statement ID,
+the suite, the configuration, the AIR and the byte inputs, never from the proof. B's own
+absorptions follow, in the order of §12.6.
+
+*Separation from prover A.* For one statement and suite, A and B absorb the same items 1
+and 2. The element after item 2 is `13` in A (item 3's element count: A's item 3 is a
+list of 13 elements) and `|b|` in B, and every B protocol string has `|b| ≠ 13` (24 or
+25). Items 1–2 are length-prefixed, so two bindings of different statements or suites
+already differ within them. The binding is absorbed before any sample, so the first
+duplex that absorbs the differing element has different inputs in A and B (the blocks
+before it are equal), and a B transcript never equals an A transcript. The protocol
+strings are also distinct from the statement IDs and the suite names
+(`protocol_strings_are_disjoint_from_statement_ids` of `pq-prover` checks both claims
+in every suite).
+
+### 12.3 Commitments
+
+A *round* commits several matrices of one height `N` (a power of two) in one Merkle
+tree; the matrices of each round and their order are fixed (§12.6). Row `i` of a
+committed matrix holds its values at the `i`-th point of its evaluation domain in
+natural order, `s · ω^i`, with `ω` of order `N` and the shift `s` of §12.6. An extension
+element in a row is its `k` coordinates in Plonky3's basis order (`BasedVectorSpace`).
+
+The *input trees* are the trees whose columns enter the DEEP batch, which the IOPP's
+queries open at its input (§12.6): the preprocessed tree (public, from the verifying key)
+and the attempt's private trees, i.e. round 1 (the main trace and the randomizer
+polynomial's `k` base columns, one tree), the LogUp trace (if the AIR has bus
+interactions) and the quotient chunks. The IOPP's own trees (§12.7) are not input trees.
+
+- **Leaves.** Leaf `i` (`0 ≤ i < N`) is the proof-leaf sponge of §1.5 (capacity
+  `[len, tag(PROOF_LEAF_V1)]`) over the concatenation, in the round's matrix order, of
+  each matrix's row `i`, followed by the leaf's `SALT_ELEMS` salt elements (§12.5). A
+  public tree (the preprocessed columns) has no salt: its leaf is the rows alone.
+- **Coset leaves.** `input_coset_leaves` (a FRI parameter, §12.2, §12.7) is `0` or
+  `1`. At `0` every leaf is one row, as above. At `1`, with `a = 2^{log_arity}` FRI's
+  fold arity, every input tree has `N/a` leaves: leaf `j`
+  (`0 ≤ j < N/a`) holds the `a` rows `j, j + N/a, …, j + (a − 1)·N/a`, whose points are
+  the first FRI fold coset of row `j`'s point (they have the same `a`-th power), in
+  bit-reversed order: position `u` holds row `j + rev(u)·N/a`, `rev` the reversal of
+  `log2 a` bits, so positions `2v` and `2v + 1` are a pair `±x`. The leaf is the sponge
+  over the `a` row concatenations in position order, then one salt of `SALT_ELEMS`
+  elements (none in a public tree).
+- **Nodes.** A tree of `L` leaves (a power of two) has levels `0, …, log2 L`: level `0`
+  is the leaf digests, and node `m` of level `ℓ + 1` is `compress(n_ℓ(2m),
+  n_ℓ(2m + 1))`, the node compression of §1.5 (Jive_2 with lane `2D` set to `1`).
+- **Cap.** The commitment is the cap of height `c' = min(c, log2 L)` (the configured
+  `cap_height` clamped to the tree height): the `2^{c'}` nodes of level `log2 L − c'`,
+  in index order (the root at `c' = 0`). The transcript observes it as its digests in
+  order (§1.5).
+- **Multi-opening.** The opened leaves are a sorted, deduplicated set of leaf indices
+  (query positions that fall in one leaf are opened once). The prover sends:
+  1. the leaves' contents and salts (each leaf its rows, then its salt; no salt in a
+     public tree), in index order;
+  2. then the minimal set of sibling digests, level by level from the leaves (level
+     `0`) up to level `log2 L − c' − 1`, and within a level in index order. The *path
+     set* of a level is its nodes that are opened leaves or ancestors of one; a node of
+     the level is sent iff its parent has exactly one child on the path set and the node
+     is the other child.
+
+  The verifier hashes the leaves, recomputes the path set level by level from them and
+  the siblings, and accepts iff the nodes it reaches at level `log2 L − c'` equal the
+  cap's entries at their indices.
+
+### 12.4 Proof encoding
+
+A proof is a byte string: the prover's messages in the order of §12.6, each encoded as
+follows.
+
+- **Elements.** A base element is its canonical integer `[x]`, little-endian, at a fixed
+  width: 8 bytes on Goldilocks, 4 bytes on KoalaBear. The decoder rejects `[x] ≥ p`. An
+  extension element is its `k` coordinates in `BasedVectorSpace` order, a digest its `D`
+  elements, a cap its digests in order, and a proof-of-work witness one base element.
+  Every grinding site of §12.6's order has its witness in every proof, also at `0` bits,
+  where it must be `0` (the verifier rejects any other value, §1.5).
+- **Lengths.** A variable length is an unsigned LEB128 integer (7 bits per byte, low
+  group first, the high bit set on every byte but the last), in its minimal form: the
+  decoder rejects a non-minimal one (a last byte `0x00` after another byte) and one
+  whose value does not fit 64 bits. A length that the statement and the configuration
+  fix (row widths, from the AIR; `SALT_ELEMS`; the number of grinding witnesses; the
+  IOPP's layer and final-polynomial sizes) is not encoded. The lengths
+  that depend on the query positions (the number of opened leaves and of sibling
+  digests of each multi-opening) are encoded, each just before the list it counts: a
+  multi-opening is `[#leaves] ‖ (contents ‖ salt)* ‖ [#siblings] ‖ siblings`, the
+  leaves in index order, each leaf its contents then its salt (no salt in a public
+  tree), the siblings in the order of §12.3. A cap is not length-prefixed: it is
+  exactly `2^{c'}` digests, `c' = min(c, log2 L)` (§12.3), and the decoder reads exactly
+  that many.
+- **Rejections.** The decoder rejects trailing bytes and any length that disagrees with
+  the configuration (more opened leaves than `num_queries`, more siblings than
+  `num_queries · (log2 L − c')`). A verifier decodes the whole proof before absorbing
+  anything. Once it has sampled the query positions, it rejects unless each encoded
+  count *equals* the count those positions give: the number of distinct opened leaves,
+  and the number of nodes the sibling rule of §12.3 selects.
+
+Every proof thus has one encoding (canonical elements, minimal lengths, no trailing
+bytes), and a malformed proof is rejected before any transcript permutation.
+
+### 12.5 Randomness of an attempt
+
+The attempt root is the hedge stream of §1.5 (*RNG hedge*), over `binding ‖ [a] ‖
+public values ‖ witness ‖ bytes_to_elems(e)` as there. B's hedge `binding` is B's O6
+items 1–5 exactly as its transcript absorbs them (§12.2), the protocol string included;
+the public values are those B absorbs (§12.6). The root is used only for the forks
+below: B forks, in this order, five bulk generators (§1.5, *Bulk randomness*), each
+seeded with the next 32 bytes of the root's `fill_bytes`. This list replaces, for B,
+§1.5's *Generators of an attempt*, which is prover A's: its hiding-MMCS, FRI-MMCS and PCS
+generators and their forks do not exist in B.
+
+1. trace masks: the main trace and the LogUp trace randomizers;
+2. quotient masks;
+3. the randomizer polynomial;
+4. Merkle salts of the private input trees (§12.3; the preprocessed tree has none);
+5. Merkle salts of the IOPP's trees.
+
+Each generator serves its purpose only, in a fixed draw order stated per purpose: the
+masks and the randomizer polynomial in the order of §12.6; the salts tree by tree in
+commitment order, within a tree leaf by leaf in index order, `SALT_ELEMS` successive
+elements per leaf. The choice between counter-mode Poseidon2 and ChaCha12 is a prover
+setting per suite, not bound, as in A. A retry is a new attempt (counter `a + 1`, fresh
+`e`), so all five forks are fresh.
+
+B therefore has five bulk generators per attempt: the per-attempt count of §1.5's
+computational terms (one per bulk generator; A has three) is five for B. B has no
+ChaCha12 inside a PCS, so the hiding-PCS term of §1.5 does not apply to B. The
+preprocessed tree is unsalted, being public, so B has no public root and no verifying-key
+generator.
+
+### 12.6 Protocol and zero knowledge
+
+B's protocol is a DEEP-ALI STARK made zero knowledge after Haböck–Al Kindi, "A note on
+adding zero-knowledge to STARK", ePrint 2024/1037 (revision of February 20, 2025; *HAK*
+below), with HAK's four measures: trace polynomials randomized over the base field,
+the masked quotient decomposition, a randomizer polynomial in the DEEP batch, and
+salted trees. Every candidate shares this subsection; the low-degree test of the DEEP
+polynomial is the candidate's IOPP (§12.7).
+
+**Notation.** `F` is the base field, `EF` the extension of degree `k` (§12.2), and `H =
+⟨g⟩` the trace domain of `|H|` rows (`g` of order `|H|`). The *tested degree* is `T =
+2·|H|` (`log_degree = log2 |H| + 1`), and `H′ = ⟨ω_T⟩ ⊇ H`. Every committed matrix is
+evaluated on the *LDE coset* `K = s·⟨ω_K⟩` of `|K| = T · 2^{log_blowup}` points, `s` the
+multiplicative generator of `F` (`F::GENERATOR`; `K ∩ H′ = ∅`), with the row order and
+leaves of §12.3; `a ≥ 1` is the IOPP's input leaf arity (`2^{log_arity}` with FRI's
+`input_coset_leaves = 1`, else `1`). `D` is the largest constraint degree, the AIR's and
+LogUp's, counted with a trace cell, a periodic column and the selectors `L_0`,
+`L_{|H|−1}` and `X − g^{−1}` each of degree 1 (in units of `|H|`). `Z_H = X^{|H|} − 1`.
+
+#### The construction, step by step against HAK
+
+| B (this subsection) | HAK | Code |
+|---|---|---|
+| Trace columns randomized over `F`: `ŵ = w + Z_H·r`, `r ←$ F[X]_{<h_w}` | §3, Protocol 3 (`ŵ_i = w_i + v_H·r_i`); Lemma 1 | `zk/masks.rs` (`mask_trace`) |
+| Trace mask degree `2·(k + n_D) ≤ h_w ≤ |H|` | §4.1, eq. (10), with `e = k`, `n_F = 1`; Lemma 4 | `zk/mod.rs` (`Masks`) |
+| Quotient split `q = Σ X^{i·k̂} q_i`, masked by `t_i ←$ EF[X]_{<h_q}` | §4.1, eqs. (7)–(8) (canonical decomposition); Theorem 7 | `zk/masks.rs` (`split_quotient`) |
+| Quotient mask degree `h_q ≥ 1 + n_D` | §4.1, eq. (9) | `zk/mod.rs` (`Masks`) |
+| Randomizer `R_EF ←$ EF[X]_{<T}` added to the DEEP batch | §2, Protocol 2, step 1 and eq. (2); Lemma 2, Remark 3 | `zk/randomizer.rs`, `stark.rs` (`deep`) |
+| `ζ ∉ H′ ∪ K`, else a restart | Protocol 1, step 2 (`z ∉ D ∪ H`); Theorem 7's simulator | `zk/retry.rs` (`zeta_ok`) |
+| The query bound `n_D` | Lemma 1 (`Q_D`), Remark 2 (zero knowledge against query bound `n_D`) | `iopp/mod.rs` (`revealed_functionals`) |
+| LogUp's zero fingerprint: a restart, a statistical term | Appendix A (incompleteness of the permutation argument) | `stark.rs` (`attempt`), `arith/logup.rs` |
+| Salted trees | none: HAK is stated for oracles; salts make the compiled commitments hiding (§1.5, D4) | `merkle.rs` |
+
+HAK's §3 decomposes the quotient FFT-style (eq. (5)), which cannot be masked; B uses
+the canonical decomposition of §4.1 instead, which HAK masks and proves (Lemma 4,
+Theorem 7). HAK's Protocol 2 tests the degree `|H| + h − 1`; B tests the power of two
+`T ≥ |H| + h_w`, which changes nothing in Lemma 2 (`R_EF` is uniform over a space that
+contains the DEEP polynomial, and `|K| > T`). HAK treats one round of witness columns;
+B's LogUp columns (round 2) are witness columns committed after the LogUp challenges,
+masked by the same rule with masks drawn independently of the challenges, so
+HAK's lemmas apply to them unchanged.
+
+#### Masks and the leakage budget (normative)
+
+Let `n_D` be the IOPP's `revealed_functionals` (§12.7): an upper bound on the number of
+distinct points of `K` at which its queries open the input trees (FRI:
+`num_queries · a`). B's masks cover exactly these functionals:
+
+- **Trace masks** (every column of the main trace, and every base coordinate of every
+  LogUp column), degree `h_w = 2·(k + n_D)`. They cover the Galois closure of `ζ` and
+  of `ζ·g` (`2k` base functionals) and the points `x` and `x·g` of every opened input
+  point `x` (`2·n_D`). The factor 2 on `n_D` is load-bearing: the quotient chunks opened
+  at `x` give the quotient's value there, which reads the trace at `x·g`.
+- **Quotient masks**, degree `h_q = 1 + n_D` over `EF`: one `EF` value of each chunk at
+  `ζ`, and its value at each of the `n_D` input points.
+- **The randomizer** `R_EF` covers the DEEP polynomial and everything the IOPP reveals
+  about it (HAK Lemma 2): the IOPP's own layers, queries and final polynomial need no
+  mask, and `revealed_functionals` does not count them.
+
+`Prepared::new` refuses the configuration (`LeakageBudget`) unless `2·(k + n_D) ≤ |H|`
+(HAK's `h ≤ |H|`; then `h_q < h_w ≤ |H|` as well). It also refuses, at configuration
+time:
+
+- **Salts (D4).** `⌊SALT_ELEMS · log2 p⌋ ≥ 128 + log2 L`, `L` every leaf of every
+  private tree of one proof: round 1, the LogUp trace and the quotient chunks (`|K|/a`
+  leaves each) and every leaf of the IOPP's own trees (FRI's layers included).
+- **Proof of work.** Every site's bits `g` satisfy `⌊(p − 1)/2^g⌋ + 1
+  ≥ 89`, so that a grind has a witness except with probability below `2^{−128}`: at most
+  24 bits on KoalaBear and 57 on Goldilocks.
+- **Blowup.** `log_blowup ≥ 1`, so that `|K| > T` (Lemma 2 above relies on it, and at
+  `|K| = T` a low-degree test is vacuous).
+- **Domains.** `|K|` and the prover's quotient domain within the two-adicity of `F`; on
+  KoalaBear, `log2(|K|/a) ≤ 24` (query indices, §1.5).
+- **LogUp multiplicities.** `|H| · Σ_i w_i < p`, `w_i` the AIR's declared per-row bound
+  of interaction `i`'s multiplicity (`count_weight`): the multiplicity of any tuple
+  summed over the trace is then below `p` in absolute value, so the LogUp sum being zero
+  implies the multiset relation over the integers.
+
+The mask degrees, `T`, the quotient chunking below and the domains are functions of
+the configuration list (§12.2, item 3) and of the AIR (item 4), so item 3 carries no
+mask field: the binding already fixes them.
+
+#### LogUp (normative)
+
+The LogUp challenges are `α_L` then `β_L`, each one `EF` sample, in that order.
+Interaction `i` (bus index `b_i`, its order of first use in the AIR; tuple `f_{i,1..w}`;
+multiplicity `m_i`) has the fingerprint `d_i = α_L − (b_i + Σ_j β_L^j·f_{i,j})`. The
+interactions are grouped, in AIR order, into fraction columns `G_j` (a group grows while
+its constraint degree stays within `max(AIR degree, 2)`), each with the constraint
+`g_j·Π_{i∈G_j} d_i − Σ_{i∈G_j} m_i·Π_{k∈G_j,k≠i} d_k = 0`. The accumulator `φ` is
+*exclusive*: `φ(row 0) = 0`, `φ(row r + 1) = φ(row r) + Σ_j g_j(row r)`. Its constraints,
+on every row of `H` (the next row of the last being row 0):
+
+- the transition `φ(g·x) − φ(x) − Σ_j g_j(x) = 0`. Out of the last row it compares the
+  whole running sum with `φ(row 0)`, so summed over `H` it holds iff `Σ_rows Σ_j g_j =
+  0`: **soundness rests on this transition**;
+- the boundary `L_0(x)·φ(x) = 0`, which only normalizes `φ` (the transition alone fixes
+  `φ` up to an additive constant); it is not the closing check.
+
+`φ(row |H| − 1) = −Σ_j g_j(row |H| − 1)`, in general not 0, and no partial sum is
+published (a published terminal would fingerprint the private range-checked limbs). The LogUp columns are `EF` columns, opened at `ζ`; the accumulator also
+at `ζ·g`. The constraints are appended after the AIR's: the fraction columns', the
+transition, the boundary. If a fingerprint is zero on some row, the prover restarts
+(below). An AIR without bus interactions draws no LogUp challenge and commits no
+LogUp trace, but keeps the lookup grinding site: its witness is in the proof, ground at
+`pow_lookup` bits (a configuration sets 0 there).
+
+#### The quotient (normative)
+
+Let `K_q = D·(|H| + h_w − 1) − |H| + 1`, a bound on the number of coefficients of the
+quotient `q = (Σ_c a_c·C_c)/Z_H` (`C_c` the constraints, AIR then LogUp, on the masked
+polynomials). With `k̂ = T − h_q` and `d = ⌈K_q / k̂⌉` (fixed by the configuration, not by
+the actual degree), `q = Σ_{i<d} X^{i·k̂}·q_i`, `q_i ∈ EF[X]_{<k̂}` the coefficient ranges.
+With masks `t_0, …, t_{d−2} ←$ EF[X]_{<h_q}` the committed chunks are
+
+`q̂_0 = q_0 + X^{k̂}·t_0`, `q̂_i = q_i + X^{k̂}·t_i − t_{i−1}` (`0 < i < d − 1`),
+`q̂_{d−1} = q_{d−1} − t_{d−2}`
+
+(`q̂_0 = q_0` if `d = 1`), each in `EF[X]_{<T}`, with `Σ_i X^{i·k̂}·q̂_i = q`. The verifier
+accepts the constraints iff `Σ_c a_c·C_c(ζ) = Z_H(ζ)·Σ_i ζ^{i·k̂}·q̂_i(ζ)`, the left side
+from the openings, the public values, the periodic columns and the selectors at `ζ`.
+
+#### Protocol order (normative)
+
+1. The binding (§12.2).
+2. **Round 1**: the masked main trace and the randomizer's `k` base columns
+   `R_0, …, R_{k−1} ←$ F[X]_{<T}` (`R_EF = Σ_i e_i·R_i`, `e_i` the basis of
+   `BasedVectorSpace`), in this matrix order, one tree, salted.
+3. Absorb the public values (in the AIR's order, one element each), then the
+   preprocessed cap (from the key; omitted if the AIR has no preprocessed column), then
+   the round-1 cap.
+4. Lookup grinding (`pow_lookup`), then `α_L`, `β_L` (with bus interactions).
+5. The LogUp trace (fraction columns, then `φ`), masked, as `EF` columns, salted; absorb
+   its cap.
+6. The constraint challenges: with `batching = 0` one `α` (coefficient `α^c` for
+   constraint `c`), with `batching = 1` one challenge per constraint, in constraint
+   order.
+7. The quotient chunks `q̂_0, …, q̂_{d−1}`, as `EF` columns, salted; absorb the cap.
+8. Out-of-domain grinding (`pow_ood`), then `ζ`.
+9. If `ζ^T = 1` (`ζ ∈ H′`) or `(ζ/s)^{|K|} = 1` (`ζ ∈ K`), the prover restarts; a
+   verifier rejects.
+10. The openings, each one `EF` value, absorbed in this order: at `ζ`, every
+    preprocessed column, every main column, every LogUp column, every quotient chunk;
+    then at `ζ·g`, the preprocessed columns the AIR reads on the next row, the main
+    columns it reads on the next row (ascending), and `φ`. An `EF` column's value is that
+    of its `EF` polynomial (`Σ_i e_i` times its coordinates' values).
+11. Batch grinding (`pow_batch`), then the DEEP coefficients `γ_j`, one per opening of
+    step 10 in its order: `γ^j` of one `γ` with `batching = 0`, independent with
+    `batching = 1`.
+12. The DEEP polynomial `f = Σ_j γ_j·(c_j − v_j)/(X − z_j) + R_EF`, `c_j` the opened
+    polynomial, `v_j` its value at `z_j ∈ {ζ, ζ·g}`; `f ∈ EF[X]_{<T}`.
+13. The IOPP on `f` over `K` with degree bound `T` (§12.7); it returns the query
+    positions, leaf indices of the input trees (leaves of `a` rows, §12.3).
+14. The multi-openings of every input tree at those positions (sorted, deduplicated):
+    the preprocessed tree (unsalted), round 1, the LogUp trace, the quotient chunks.
+    The verifier computes `f` at each opened point from them and hands the values to the
+    IOPP's verifier.
+
+The proof (§12.4) is: the round-1 cap, the lookup witness, the LogUp cap (with bus
+interactions), the quotient cap, the out-of-domain witness, the values of step 10, the
+batch witness, the IOPP's proof, then the multi-openings of step 14 in that order.
+
+#### Restarts
+
+An attempt restarts (counter `a + 1`, fresh entropy, so all five forks of §12.5 are
+fresh) exactly when a LogUp fingerprint is zero on a row of `H` (step 4), or when `ζ ∈
+H′ ∪ K` (step 9). After `MAX_ATTEMPTS = 8` rejected attempts the prover returns an error
+(`TooManyRetries`); it never releases a proof of a rejected attempt.
+
+- `ζ ∈ H` would open the unmasked trace (`Z_H(ζ) = 0`) and `ζ ∈ K` makes the DEEP
+  quotient undefined at an evaluation point; HAK takes `z ∉ D ∪ H` (Protocol 1). B rejects
+  all of `H′ ∪ K` (as prover A), with probability `(T + |K|)/|EF|` per attempt.
+  The simulator samples `ζ` from the same good set, so the restart costs only the abort
+  term `Pr[bad]^8`.
+- A zero LogUp fingerprint makes the trace unprovable (HAK, Appendix A): the restart
+  reveals that `α_L` avoids the witness fingerprints, a witness-dependent event of
+  probability at most `|H|·max(Σ_i w_i, I) / |EF|`, `I` the interactions per row,
+  counted in the statistical zero-knowledge total. A zero fingerprint restarts whatever
+  its multiplicity, and an interaction may declare `w_i = 0` (the byte table's side), so
+  `Σ_i w_i` alone is not a bound.
+- **No restart on a challenge** `α` **or** `γ`. HAK's Lemma 4 and
+  Theorem 7 hold for every fixed constraint challenge, and Lemma 2 for every fixed
+  batching randomness: `R_EF` is a uniform element of `EF[X]_{<T}`, added with
+  coefficient 1, not base columns combined by a challenge. Prover A's retry on a
+  batching challenge in a proper subfield (Plonky3's randomizer is base columns combined
+  by the FRI challenge, so a challenge in a proper subfield masks a subspace only) has
+  no counterpart in B.
+
+#### Randomness (refines §12.5)
+
+The generators of §12.5 draw, each element the next of its stream:
+
+1. trace masks: the main trace's, coefficient by coefficient (`j = 0, …, h_w − 1`),
+   each over the main columns in order; then the LogUp trace's likewise, over its base
+   coordinates (`EF` column `j`'s coordinate `i` at position `j·k + i`);
+2. quotient masks: `t_0, …, t_{d−2}`, each coefficient by coefficient, each coefficient
+   its `k` coordinates;
+3. the randomizer: the values of `R_0, …, R_{k−1}` on `H′` in natural order, point by
+   point, each point the `k` columns in order (uniform values on `H′` are a uniform
+   polynomial of degree `< T`);
+4. the input salts: round 1, the LogUp trace, the quotient chunks (§12.5);
+5. the IOPP's salts, as §12.7 draws them.
+
+#### The IOPP contract
+
+A candidate (§12.7) defines its protocol string and parameter list (§12.2), its input
+leaf arity `a`, `revealed_functionals` (`n_D` above, an upper bound on the distinct input
+points its queries open), the leaf counts of its own salted trees (for D4), its own
+configuration checks, its prover (given `f` on `K`, it returns its proof and the query
+positions) and its verifier (given a callback that returns `f` at the points of the
+positions it asks for, `a` values per position in leaf order, from the input
+openings), and its proof's encoding, inside the proof after the batch witness.
+
+### 12.7 Candidate 1: FRI
+
+The first candidate's IOPP is FRI (Ben-Sasson, Bentov, Horesh, Riabzev, "Fast
+Reed–Solomon Interactive Oracle Proofs of Proximity", ICALP 2018) on the DEEP polynomial
+`f` of §12.6, with protocol string `"logos-pq/prover-b/fri/v1"` and protocol element `1`
+(§12.2). The STARK layer hands it `f` on `K` (`N_0 = |K|` points, stored order) and the
+degree bound `T = 2^{log_degree}`.
+
+**Parameters** (`iopp_params`, §12.2, in this order):
+
+- `log_arity ≥ 1`: the fold arity is `2^{log_arity}`;
+- `log_final_len`: the final polynomial has `2^{log_final_len}` coefficients;
+- `input_coset_leaves ∈ {0, 1}`: whether the input trees' leaves are the first fold's
+  cosets (§12.3).
+
+**Fold schedule.** With `ℓ = log_degree`: while `ℓ > log_final_len`, the next fold has
+log-arity `r = min(log_arity, ℓ − log_final_len)` and `ℓ ← ℓ − r`. The folds `r_0, …,
+r_{R−1}` are full (`r_i = log_arity`) except possibly the last; their sum is `log_degree
+− log_final_len`. Examples:
+
+| `log_degree` | `log_arity` | `log_final_len` | `r_0, …, r_{R−1}` |
+|---|---|---|---|
+| 10 | 1 | 0 | 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 |
+| 10 | 2 | 0 | 2, 2, 2, 2, 2 |
+| 10 | 3 | 0 | 3, 3, 3, 1 |
+| 10 | 4 | 0 | 4, 4, 2 |
+| 10 | 3 | 3 | 3, 3, 1 |
+| 10 | 4 | 5 | 4, 1 |
+| 13 | 3 | 5 | 3, 3, 2 |
+| 14 | 4 | 0 | 4, 4, 4, 2 |
+| 14 | 4 | 3 | 4, 4, 3 |
+| 16 | 3 | 5 | 3, 3, 3, 2 |
+| 6 | 4 | 5 | 1 |
+| 5 | 1 | 5 | none (refused below) |
+
+`pq_prover_b::iopp::fri::fold_schedule` computes it; the calculator uses that function,
+not a copy.
+
+**Layers and folds.** `f_0 = f` on `K_0 = K = s_0·⟨ω_{N_0}⟩`, `s_0 = s`. Fold `i` has
+arity `a_i = 2^{r_i}` and maps `f_i` on `K_i = s_i·⟨ω_{N_i}⟩` to `f_{i+1}` on `K_{i+1}
+= s_{i+1}·⟨ω_{N_{i+1}}⟩`, with `N_{i+1} = N_i/a_i`, `s_{i+1} = s_i^{a_i}` and
+`ω_{N_{i+1}} = ω_{N_i}^{a_i}`. Writing `f_i(X) = Σ_{e<a_i}
+X^e·f_{i,e}(X^{a_i})`, `f_{i+1} = Σ_{e<a_i} β_i^e·f_{i,e}`, `β_i ∈ EF` the fold
+challenge. At a point `y` of `K_{i+1}`, `f_{i+1}(y)` is the value at `β_i` of the
+polynomial of degree `< a_i` that interpolates `f_i` on the fold coset `{x ∈ K_i :
+x^{a_i} = y}`; equivalently, `r_i` binary folds `g'(x²) = (g(x) + g(−x))/2 + β·(g(x) −
+g(−x))/(2x)` with `β = β_i, β_i², β_i⁴, …` in turn. The point of natural index `j` of
+`K_{i+1}` is the `a_i`-th power of the points of natural indices `j + t·N_{i+1}` (`t <
+a_i`) of `K_i`: the fold coset of `K_{i+1}`'s point `j` is the coset leaf `j` of §12.3 in
+a tree of height `N_i` with leaves of `a_i` rows. If `f` has degree `< T`, `f_R` has
+degree `< 2^{log_final_len}`.
+
+**Commitments.** Layer `i` (`0 ≤ i < R`) is committed, except layer `0` with
+`input_coset_leaves = 1`: `f_i` on `K_i` as one `EF` column (its `k` coordinates,
+§12.3), in a tree of `N_i/a_i` coset leaves of `a_i` rows (leaf `j` the fold coset of
+`K_{i+1}`'s point `j`), salted (`SALT_ELEMS` elements per leaf), with cap height
+`min(c, log2(N_i/a_i))`. The salts come from the IOPP's generator (§12.5, item 5), tree
+by tree in layer order, leaf by leaf in index order. With `input_coset_leaves = 1`, the
+input trees' leaves are the first fold's cosets, `a = 2^{r_0} = 2^{log_arity}` (§12.3),
+and the verifier computes `f_0` on a whole fold coset from the input openings; layer `0`
+needs no tree of its own.
+
+**Transcript** (§12.6, step 13). For each fold `i = 0, …, R − 1`: absorb layer `i`'s cap
+(if committed), commit grinding (`pow_commit`), then `β_i` (one `EF` sample). Then absorb
+the final polynomial: the `2^{log_final_len}` coefficients of `f_R`, ascending, each one
+`EF` element. Then query grinding (`pow_query`) and `num_queries` query indices, each
+`sample_index(log2(|K|/a))` (§1.5): leaf indices of the input trees, in draw order (a
+repeated index is a repeated query). They are the positions FRI returns to the STARK
+layer.
+
+**Openings.** Query `j` opens, for each fold `i`, the leaf `j_{i+1} = j_i mod
+(N_i/a_i)` of layer `i`, starting from `j_0 = j` (with `input_coset_leaves = 1`, `j` is
+already a leaf index of layer `0`, `j_1 = j`). Each committed layer is opened once, at
+the sorted, deduplicated leaves of all queries (§12.3).
+
+**Proof** (§12.4, inside B's proof after the batch witness). For each fold `i`: layer
+`i`'s cap (if committed), then its commit witness; the final polynomial's coefficients;
+the query witness; then the multi-opening of each committed layer, in layer order. The
+counts of caps, witnesses and coefficients follow from the configuration and are not
+encoded; each multi-opening has at most `num_queries` leaves and `num_queries ·
+(log2(N_i/a_i) − c'_i)` siblings.
+
+**Verifier.** It replays the transcript, checks each grinding witness and receives `f`
+at the queried input points from the STARK layer (§12.6, step 14). It checks each
+committed layer's multi-opening against its cap, then, for each query `j`:
+
+1. the values of `f_0` on fold coset `j_1`: with `input_coset_leaves = 1` the `a`
+   input values of leaf `j`; without, the opened leaf `j_1` of layer `0`, whose position
+   `rev_{r_0}(⌊j / N_1⌋)` must equal the input value `f(x_j)` (positions as in §12.3);
+2. for each fold `i`: the value of `f_{i+1}` at `K_{i+1}`'s point `j_{i+1}` is the fold
+   by `β_i` of `f_i` on the coset; if layer `i + 1` is committed (`i + 1 < R`), it must
+   equal position `rev_{r_{i+1}}(⌊j_{i+1} / N_{i+2}⌋)` of the opened leaf `j_{i+2}`,
+   which is the next coset;
+3. the value of `f_R` at point `j_R` of `K_R` must equal the final polynomial there,
+   at `s_R·ω_{N_R}^{j_R}`.
+
+Any failed witness, rejected multi-opening or unequal value rejects.
+
+**The IOPP contract** (§12.6). The input leaf arity is `a = 2^{log_arity}` with
+`input_coset_leaves = 1`, else `1`. `revealed_functionals = num_queries · a`: each query
+opens the input trees at the `a` points of one leaf. The layers' openings and the final
+polynomial concern `f` alone, which `R_EF` masks (HAK Lemma 2), and are not counted.
+The leaf counts of FRI's own trees (D4) are `N_i/a_i` for each committed layer.
+
+**Configuration checks** (FRI's own, at configuration time): `log_arity ≥ 1`;
+`log_arity ≤ log_degree` (the schedule would clamp a larger arity anyway; refusing it
+keeps every parameter far below `p`, so that no two configurations share a binding
+through the reduction of `iopp_params` modulo `p`, §12.2); `log_final_len < log_degree`
+(at least one fold); with `input_coset_leaves = 1`, a full first fold, `log_degree −
+log_final_len ≥ log_arity`. The proof-of-work cap, the salt rule, the blowup and the
+domains are §12.6's. `pq_prover_b::iopp::fri::check` makes these checks; the
+calculator calls it, so it refuses exactly the configurations FRI refuses.

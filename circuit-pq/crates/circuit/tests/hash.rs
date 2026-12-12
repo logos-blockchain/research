@@ -6,39 +6,39 @@
 //!   spec §5.2's table, and `merkle_root` the native `path_root` at depths 40
 //!   and 20, with input lanes bound through ports or laid out as the lane
 //!   of a wire used nowhere else.
-//! - A linked accumulator lane changed (bit 0 and bit 1), a non-boolean bit
-//!   with both Link constraints satisfied by construction, and a port-bound
-//!   input lane changed (a witness, a public, a constant) are rejected.
-//! - Review Focus 2: a kb-p2 schedule whose permutations fill the power-of-
+//! - A linked accumulator lane changed (bit 0 and bit 1) and the bit-hold
+//!   attack (the mutation inventory's `link` and `hold`,
+//!   `pq_circuit::mutations`), a non-boolean bit with both Link constraints
+//!   satisfied by construction, and a port-bound input lane changed (a
+//!   witness, a public, a constant) are rejected.
+//! - A kb-p2 schedule whose permutations fill the power-of-
 //!   two height exactly proves, and no next-row selector is set on the last
 //!   row.
-//! - Every data lane of every call kind has a binding (handover 3).
+//! - Every data lane of every call kind has a binding.
 //! - Release builds: the next-row openings are declared (a tamper only a
 //!   next-row read sees is rejected by `verify`, not only by `check`).
 
 use std::ops::Range;
 
 use p3_air::BaseAir;
-use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
+use p3_field::{Field, PrimeCharacteristicRing};
 use p3_matrix::Matrix;
 use pq_air::{AirSuite, HashAir, HashCallShape, ModeSelector, PermutationAir};
+use pq_circuit::mutations::{
+    assert_mutation, digest_row, expose, first_perm, level_call, link_tampered, path_circuit,
+    path_io, path_witness, random_elems,
+};
 use pq_circuit::statements::pol::pol_circuit;
 use pq_circuit::statements::poq::poq_circuit;
 use pq_circuit::statements::transfer::transfer_circuit;
 use pq_circuit::{
-    CheckError, Circuit, CircuitBuilder, HashOut, LaneBinding, Wire, suite_config, test_config,
+    CheckError, Circuit, CircuitBuilder, LaneBinding, Wire, suite_config, test_config,
 };
 use pq_primitives::{
     Digest, Dst, GlP2, GlRpo, KbP2, KbRpo, MerklePath, Suite, limb_layout, path_root,
 };
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
-
-fn random_elems<S: AirSuite>(rng: &mut SmallRng, n: usize) -> Vec<S::F> {
-    (0..n)
-        .map(|_| S::F::from_u64(rng.random::<u64>() % S::F::ORDER_U64))
-        .collect()
-}
 
 /// Spec §5.2's derivations: the DST (`None`: the compression) and the input
 /// length of each, for `S`.
@@ -75,14 +75,6 @@ fn inputs<S: AirSuite>(b: &mut CircuitBuilder<S>, n: usize) -> Vec<Wire> {
             w
         })
         .collect()
-}
-
-/// `D` public wires bound to `out`'s digest.
-fn expose<S: AirSuite>(b: &mut CircuitBuilder<S>, out: &HashOut) {
-    let publics = b.public(S::DIGEST_LEN);
-    for (&p, &h) in publics.iter().zip(&out.digest) {
-        b.assert_eq(p, h);
-    }
 }
 
 /// The rows of every derivation's call and its digest, exposed as publics.
@@ -137,68 +129,6 @@ fn hash_matches_native<S: AirSuite>() {
     assert_eq!(t.circuit.hash_schedule().len(), spec_table::<S>().len());
 }
 
-/// A Merkle path circuit: `leaf = hash(KDF, sk)`, then `merkle_root` over
-/// `depth` levels, its root exposed. The bits of even levels also enter a
-/// gate (`assert_bool`), so they are port-bound; the odd ones are laid out
-/// as their lane.
-struct PathCircuit<S: AirSuite> {
-    circuit: Circuit<S>,
-    root: HashOut,
-    depth: usize,
-}
-
-fn path_circuit<S: AirSuite>(depth: usize) -> PathCircuit<S> {
-    let d = S::DIGEST_LEN;
-    let mut b = CircuitBuilder::<S>::new();
-    let sk: Vec<Wire> = (0..S::SECRET_LEN).map(|_| b.witness()).collect();
-    let siblings: Vec<Vec<Wire>> = (0..depth)
-        .map(|_| (0..d).map(|_| b.witness()).collect())
-        .collect();
-    let bits: Vec<Wire> = (0..depth).map(|_| b.witness()).collect();
-    for &bit in bits.iter().step_by(2) {
-        b.assert_bool(bit);
-    }
-    let leaf = b.hash(Dst::Kdf, &sk);
-    let root = b.merkle_root(&leaf, &siblings, &bits);
-    expose(&mut b, &root);
-    PathCircuit {
-        circuit: b.build(),
-        root,
-        depth,
-    }
-}
-
-/// A secret, a Merkle path and the leaf `hash(KDF, secret)`.
-type PathIo<F> = (Vec<F>, MerklePath<F>, Digest<F>);
-
-/// A random secret, path and leaf for [`path_circuit`], with
-/// `selectors[level] = bit` where given.
-fn path_io<S: AirSuite>(depth: usize, seed: u64, fix: &[(usize, bool)]) -> PathIo<S::F> {
-    let mut rng = SmallRng::seed_from_u64(seed);
-    let d = S::DIGEST_LEN;
-    let sk = random_elems::<S>(&mut rng, S::SECRET_LEN);
-    let mut path = MerklePath {
-        nodes: (0..depth)
-            .map(|_| Digest(random_elems::<S>(&mut rng, d)))
-            .collect(),
-        selectors: (0..depth).map(|_| rng.random::<bool>()).collect(),
-    };
-    for &(level, bit) in fix {
-        path.selectors[level] = bit;
-    }
-    let leaf = S::hash(Dst::Kdf, &sk);
-    (sk, path, leaf)
-}
-
-fn path_witness<S: AirSuite>(sk: &[S::F], path: &MerklePath<S::F>) -> Vec<S::F> {
-    let mut witness = sk.to_vec();
-    for node in &path.nodes {
-        witness.extend_from_slice(&node.0);
-    }
-    witness.extend(path.selectors.iter().map(|&b| S::F::from_bool(b)));
-    witness
-}
-
 fn merkle_root_matches_native<S: AirSuite>(depth: usize) {
     let p = path_circuit::<S>(depth);
     assert_eq!(p.circuit.hash_schedule().len(), depth + 1);
@@ -211,104 +141,6 @@ fn merkle_root_matches_native<S: AirSuite>(depth: usize) {
         let mut wrong = root.0.clone();
         wrong[1] += S::F::ONE;
         assert_eq!(p.circuit.check(&trace, &wrong), Err(CheckError::Bus));
-    }
-}
-
-/// The permutation index of `call`'s first permutation.
-fn first_perm<S: AirSuite>(circuit: &Circuit<S>, call: usize) -> usize {
-    circuit.hash_call_rows(call).start / PermutationAir::<S>::rows_per_permutation()
-}
-
-/// The digest row of `call`: the last row of its rows.
-fn digest_row<S: AirSuite>(circuit: &Circuit<S>, call: usize) -> usize {
-    circuit.hash_call_rows(call).end - 1
-}
-
-/// The call of Merkle level `level` of `p`.
-fn level_call<S: AirSuite>(p: &PathCircuit<S>, level: usize) -> usize {
-    p.root.call() + 1 + level - p.depth
-}
-
-/// A path trace whose level-`level` accumulator lane (lane 0 for bit 0,
-/// lane `D` for bit 1) is increased by one in the permutation input and the
-/// absorbed cells together, that level recomputed (its permutation rows and
-/// digest window), nothing else changed.
-fn link_tampered<S: AirSuite>(
-    p: &PathCircuit<S>,
-    level: usize,
-    bit: bool,
-) -> (pq_circuit::Trace<S::F>, Vec<S::F>) {
-    link_tampered_with(p, level, bit, None)
-}
-
-/// [`link_tampered`] with the publics `publics` in place of the honest root.
-fn link_tampered_with<S: AirSuite>(
-    p: &PathCircuit<S>,
-    level: usize,
-    bit: bool,
-    publics: Option<&[S::F]>,
-) -> (pq_circuit::Trace<S::F>, Vec<S::F>) {
-    let (sk, path, leaf) = path_io::<S>(p.depth, 7, &[(level, bit)]);
-    let root = path_root::<S>(&leaf, &path);
-    let publics = publics.map_or(root.0, <[S::F]>::to_vec);
-    let witness = path_witness::<S>(&sk, &path);
-    let k = first_perm(&p.circuit, level_call(p, level));
-    let lane = if bit { S::DIGEST_LEN } else { 0 };
-    let trace = p
-        .circuit
-        .trace_with_hash_witness(&publics, &witness, |perms| {
-            perms[k].input[lane] += S::F::ONE;
-            perms[k].absorbed[lane] += S::F::ONE;
-        })
-        .expect("trace");
-    (trace, publics)
-}
-
-fn link_tamper_rejected<S: AirSuite>() {
-    let p = path_circuit::<S>(4);
-    for bit in [false, true] {
-        for level in 1..p.depth - 1 {
-            let (trace, publics) = link_tampered(&p, level, bit);
-            // The Link of the level below fails on its digest row: the
-            // first failing row (the root, a public, is unchanged).
-            let row = digest_row(&p.circuit, level_call(&p, level) - 1);
-            assert_eq!(
-                p.circuit.check(&trace, &publics),
-                Err(CheckError::Constraint { row }),
-                "level {level}, bit {bit}"
-            );
-        }
-        // Level 0's accumulator is linked to the leaf call.
-        let (trace, publics) = link_tampered(&p, 0, bit);
-        let row = digest_row(&p.circuit, level_call(&p, 0) - 1);
-        assert_eq!(
-            p.circuit.check(&trace, &publics),
-            Err(CheckError::Constraint { row }),
-            "level 0, bit {bit}"
-        );
-        // The last level changes the root: with the tampered root published
-        // (and the gate cells of the root's wires holding it, as a prover
-        // would write them) the bus balances, and the Link into the last
-        // level rejects alone.
-        let last = p.depth - 1;
-        let (trace, honest_root) = link_tampered(&p, last, bit);
-        assert_eq!(p.circuit.check(&trace, &honest_root), Err(CheckError::Bus));
-        let digest = p.circuit.hash_columns().expect("hash part").digest;
-        let root_row = digest_row(&p.circuit, p.root.call());
-        let root: Vec<S::F> = digest.map(|c| trace.get(root_row, c)).collect();
-        assert_ne!(root, honest_root, "bit {bit}: the root changed");
-        let (mut trace, root) = link_tampered_with(&p, last, bit, Some(&root));
-        for (&w, &v) in p.root.digest.iter().zip(&root) {
-            for cell in p.circuit.wire_cells(w) {
-                trace.set(cell.row, cell.column, v);
-            }
-        }
-        let row = digest_row(&p.circuit, level_call(&p, last) - 1);
-        assert_eq!(
-            p.circuit.check(&trace, &root),
-            Err(CheckError::Constraint { row }),
-            "last level, bit {bit}"
-        );
     }
 }
 
@@ -370,88 +202,6 @@ fn bit_held<S: AirSuite>() {
             p.circuit.check(&trace, &root.0),
             Err(CheckError::Constraint { row: middle - 1 }),
             "level {level}"
-        );
-    }
-}
-
-/// The attack the bit hold blocks: the last level's bit wire is `b`
-/// (port-bound: `assert_bool` on even levels), and rows `1..` of the level,
-/// its port row included, hold `b`; row 0, which Link reads, holds `¬b`,
-/// with the level's halves swapped to match `¬b` (the accumulator where Link
-/// expects it). The tampered root is published and the root wires' gate
-/// cells hold it, so the bus balances and Link holds: only the hold rejects,
-/// on the level's first row. Without the row-0 flip, Link rejects the swap
-/// on the previous level's digest row.
-fn bit_hold_attack_rejected<S: AirSuite>() {
-    let p = path_circuit::<S>(3);
-    let d = S::DIGEST_LEN;
-    let last = p.depth - 1;
-    assert_eq!(last % 2, 0, "a port-bound bit");
-    let call = level_call(&p, last);
-    let (start, k) = (
-        p.circuit.hash_call_rows(call).start,
-        first_perm(&p.circuit, call),
-    );
-    let bit = p.circuit.hash_columns().expect("hash part").bit;
-    for b in [false, true] {
-        let (sk, path, leaf) = path_io::<S>(p.depth, 11, &[(last, b)]);
-        let honest_root = path_root::<S>(&leaf, &path).0;
-        let witness = path_witness::<S>(&sk, &path);
-        let swap = |perms: &mut Vec<pq_air::PermutationWitness<S::F>>| {
-            for lane in 0..d {
-                perms[k].input.swap(lane, d + lane);
-                perms[k].absorbed.swap(lane, d + lane);
-            }
-        };
-        let trace = p
-            .circuit
-            .trace_with_hash_witness(&honest_root, &witness, swap)
-            .expect("trace");
-        let digest = p.circuit.hash_columns().expect("hash part").digest;
-        let root_row = digest_row(&p.circuit, p.root.call());
-        let root: Vec<S::F> = digest.map(|c| trace.get(root_row, c)).collect();
-        assert_ne!(root, honest_root, "b = {b}: the root changed");
-        let mut trace = p
-            .circuit
-            .trace_with_hash_witness(&root, &witness, swap)
-            .expect("trace");
-        for (&w, &v) in p.root.digest.iter().zip(&root) {
-            for cell in p.circuit.wire_cells(w) {
-                trace.set(cell.row, cell.column, v);
-            }
-        }
-        // The swap alone: Link (reading bit b) rejects on the previous
-        // level's digest row.
-        let link_row = digest_row(&p.circuit, call - 1);
-        assert_eq!(
-            p.circuit.check(&trace, &root),
-            Err(CheckError::Constraint { row: link_row }),
-            "b = {b}: the swap without the flip"
-        );
-        // Row 0 holds ¬b: Link and the port both hold, the hold does not.
-        // Where the bit's port is on row 0 itself (kb-rpo: slot W = 24 on
-        // row 0 of port 3), Link and the port read one cell and the flip
-        // unbalances the bus.
-        trace.set(start, bit, S::F::from_bool(!b));
-        // As a cheating prover: the ports' value columns (kb-rpo) follow.
-        p.circuit.recompute_port_values(&mut trace);
-        let port_on_row_0 = S::WIDTH.is_multiple_of(PermutationAir::<S>::rows_per_permutation());
-        let expected = if port_on_row_0 {
-            Err(CheckError::Bus)
-        } else {
-            Err(CheckError::Constraint { row: start })
-        };
-        assert_eq!(
-            p.circuit.check(&trace, &root),
-            expected,
-            "b = {b}: the bit read by Link differs from the port's"
-        );
-        // The hold, on its own: whatever the bus says first (kb-rpo: the
-        // bus), the bit is not held across the permutation's rows.
-        assert_eq!(
-            p.circuit.constraints_hold(&trace, &root),
-            Err(CheckError::Constraint { row: start }),
-            "b = {b}: the hold"
         );
     }
 }
@@ -962,7 +712,7 @@ macro_rules! suite_tests {
 
             #[test]
             fn link_tamper_rejected() {
-                super::link_tamper_rejected::<S>();
+                assert_mutation::<S>("link");
             }
 
             #[test]
@@ -977,7 +727,7 @@ macro_rules! suite_tests {
 
             #[test]
             fn bit_hold_attack_rejected() {
-                super::bit_hold_attack_rejected::<S>();
+                assert_mutation::<S>("hold");
             }
 
             #[test]

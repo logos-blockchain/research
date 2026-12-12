@@ -23,7 +23,8 @@ use pq_security::{
     FriShape, Grinding, Instance, Regime, Report, TuneTarget, Tuned, ZkShape, assess, tune,
 };
 
-use crate::spec::{CircuitKind, Section, Spec, Statement, SuiteExt};
+use crate::spec::{CircuitKind, Prover, Section, Spec, Statement, SuiteExt};
+use pq_prover_b::Batching;
 
 /// The blowups of the main matrix, as `log2`: 2, 4, 8, 16, 32.
 pub const LOG_BLOWUPS: [usize; 5] = [1, 2, 3, 4, 5];
@@ -124,7 +125,9 @@ impl Instances {
                 lookups,
                 interactions,
                 width,
-            ] = [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]];
+                row0,
+                weight,
+            ] = [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]];
             let instance = Instance {
                 log_trace,
                 n_constraints,
@@ -136,12 +139,14 @@ impl Instances {
                     columns: lookups,
                     interactions,
                     max_message_width: width,
+                    row0_interactions: row0,
+                    count_weight: weight,
                 }),
                 columns: pq_security::Columns::Committed {
-                    main: v[8],
-                    main_next: v[9] == 1,
-                    prep: v[10],
-                    prep_next: v[11] == 1,
+                    main: v[10],
+                    main_next: v[11] == 1,
+                    prep: v[12],
+                    prep_next: v[13] == 1,
                 },
             };
             map.insert((suite, circuit), instance);
@@ -152,23 +157,33 @@ impl Instances {
 
 /// AIR version 1's zero-knowledge instances ([`Instances::air_v1`]): per
 /// suite and circuit, `[log_trace, constraints, degree, quotient chunks,
-/// opening points, LogUp columns, LogUp interactions, widest tuple, main,
-/// main read on the next row, preprocessed, preprocessed read on the next
-/// row]`.
+/// opening points, LogUp columns, LogUp interactions, widest tuple, row-0
+/// tuples, LogUp count weight, main, main read on the next row,
+/// preprocessed, preprocessed read on the next row]`.
+///
+/// The row-0 tuples (the count opening their section of the circuit
+/// digest's AIR serialization, item 3) and the count weights
+/// (`Circuit::logup_count_weight`) were read from the AIR-v1 circuits, built
+/// at the commit before the AIR optimization: 75 / 36 / 41 tuples on
+/// Goldilocks and 142 / 73 / 77 on KoalaBear for ZKTransfer / PoL / PoQ.
+/// An independent recount of the KoalaBear ZKTransfer and PoL tuples gives
+/// 142 and 73, which these match; the Goldilocks
+/// and PoQ counts come from those circuits alone. The weights equal
+/// `docs/benchmarks/2026-12-08-statement-air-costs.csv`'s.
 #[rustfmt::skip]
-const AIR_V1: &[(&str, CircuitKind, [usize; 12])] = &[
-    ("gl-p2", CircuitKind::Transfer, [14, 134, 4, 8, 2, 4, 83, 2, 58, 1, 45, 0]),
-    ("gl-p2", CircuitKind::Pol, [14, 134, 4, 8, 2, 4, 44, 2, 58, 1, 45, 0]),
-    ("gl-p2", CircuitKind::Poq, [14, 134, 4, 8, 2, 4, 49, 2, 58, 1, 45, 0]),
-    ("gl-rpo", CircuitKind::Transfer, [13, 218, 4, 8, 2, 4, 83, 2, 70, 1, 45, 0]),
-    ("gl-rpo", CircuitKind::Pol, [13, 218, 4, 8, 2, 4, 44, 2, 70, 1, 45, 0]),
-    ("gl-rpo", CircuitKind::Poq, [13, 218, 4, 8, 2, 4, 49, 2, 70, 1, 45, 0]),
-    ("kb-p2", CircuitKind::Transfer, [14, 214, 4, 8, 2, 4, 150, 2, 87, 1, 62, 0]),
-    ("kb-p2", CircuitKind::Pol, [14, 214, 4, 8, 2, 4, 81, 2, 87, 1, 62, 0]),
-    ("kb-p2", CircuitKind::Poq, [14, 214, 4, 8, 2, 4, 85, 2, 87, 1, 62, 0]),
-    ("kb-rpo", CircuitKind::Transfer, [13, 287, 4, 8, 2, 5, 151, 2, 87, 1, 64, 0]),
-    ("kb-rpo", CircuitKind::Pol, [13, 287, 4, 8, 2, 5, 82, 2, 87, 1, 64, 0]),
-    ("kb-rpo", CircuitKind::Poq, [13, 287, 4, 8, 2, 5, 86, 2, 87, 1, 64, 0]),
+const AIR_V1: &[(&str, CircuitKind, [usize; 14])] = &[
+    ("gl-p2", CircuitKind::Transfer, [14, 134, 4, 8, 2, 4, 83, 2, 75, 308, 58, 1, 45, 0]),
+    ("gl-p2", CircuitKind::Pol, [14, 134, 4, 8, 2, 4, 44, 2, 36, 96, 58, 1, 45, 0]),
+    ("gl-p2", CircuitKind::Poq, [14, 134, 4, 8, 2, 4, 49, 2, 41, 112, 58, 1, 45, 0]),
+    ("gl-rpo", CircuitKind::Transfer, [13, 218, 4, 8, 2, 4, 83, 2, 75, 308, 70, 1, 45, 0]),
+    ("gl-rpo", CircuitKind::Pol, [13, 218, 4, 8, 2, 4, 44, 2, 36, 96, 70, 1, 45, 0]),
+    ("gl-rpo", CircuitKind::Poq, [13, 218, 4, 8, 2, 4, 49, 2, 41, 112, 70, 1, 45, 0]),
+    ("kb-p2", CircuitKind::Transfer, [14, 214, 4, 8, 2, 4, 150, 2, 142, 616, 87, 1, 62, 0]),
+    ("kb-p2", CircuitKind::Pol, [14, 214, 4, 8, 2, 4, 81, 2, 73, 173, 87, 1, 62, 0]),
+    ("kb-p2", CircuitKind::Poq, [14, 214, 4, 8, 2, 4, 85, 2, 77, 194, 87, 1, 62, 0]),
+    ("kb-rpo", CircuitKind::Transfer, [13, 287, 4, 8, 2, 5, 151, 2, 142, 617, 87, 1, 64, 0]),
+    ("kb-rpo", CircuitKind::Pol, [13, 287, 4, 8, 2, 5, 82, 2, 73, 174, 87, 1, 64, 0]),
+    ("kb-rpo", CircuitKind::Poq, [13, 287, 4, 8, 2, 5, 86, 2, 77, 194, 87, 1, 64, 0]),
 ];
 
 /// Whether a row is proven.
@@ -176,7 +191,7 @@ const AIR_V1: &[(&str, CircuitKind, [usize; 12])] = &[
 pub enum Status {
     /// 128 bits in its regime and D4: proven and measured.
     Feasible,
-    /// A baseline row: plan 2b's parameters, no level claimed; proven and
+    /// A baseline row: the non-ZK baseline's parameters, no level claimed; proven and
     /// measured.
     Baseline,
     /// Not proven: the calculator's reason.
@@ -341,7 +356,8 @@ pub struct Figures {
     /// The honest prover's expected proof-of-work permutations
     /// (`Grinding::work`: `2^g` per site, the commit site once per round).
     pub expected_hashes: f64,
-    /// Bits per regime, in `Regime::ALL` order.
+    /// The composed level per regime (`Report::composed_bits`), in
+    /// `Regime::ALL` order.
     pub bits: [f64; 3],
     /// The binding term per regime.
     pub binding: [&'static str; 3],
@@ -372,7 +388,7 @@ impl Figures {
             grinding: fri.grinding,
             fold_rounds,
             expected_hashes: fri.grinding.work(fold_rounds, has_lookups),
-            bits: pick(|r| r.bits),
+            bits: pick(|r| r.composed_bits),
             binding: core::array::from_fn(|i| reports[i].binding_term),
             jb_m: reports[1].m,
             quantum: pick(|r| r.quantum_bits),
@@ -426,6 +442,9 @@ pub fn main_specs(query_pow: usize, max_grinding: usize) -> Vec<Spec> {
                         cap: 0,
                         query_pow,
                         max_grinding,
+                        prover: Prover::A,
+                        batching: Batching::Powers,
+                        coset_leaves: false,
                     });
                 }
             }
@@ -491,7 +510,7 @@ pub fn poq_rows(instances: &Instances) -> Vec<Row> {
 }
 
 /// The baseline rows: every statement, suite and extension at
-/// `ZkParams::baseline` (plan 2b's FRI parameters, in zero knowledge).
+/// `ZkParams::baseline` (the non-ZK baseline's FRI parameters, in zero knowledge).
 pub fn baseline_rows(instances: &Instances) -> Vec<Row> {
     let mut specs = Vec::new();
     for statement in Statement::ALL {
@@ -508,6 +527,9 @@ pub fn baseline_rows(instances: &Instances) -> Vec<Row> {
                 cap: p.cap_height,
                 query_pow: p.query_pow_bits,
                 max_grinding: 0,
+                prover: Prover::A,
+                batching: Batching::Powers,
+                coset_leaves: false,
             });
         }
     }
@@ -516,9 +538,8 @@ pub fn baseline_rows(instances: &Instances) -> Vec<Row> {
 
 /// The grinding trade-off: for the smallest ZKTransfer and PoL row of `main`
 /// per regime, both budgets over [`GRINDING_BUDGETS`]; then the same for the
-/// smallest KB⁵ proven-JB PoL row, the one extension whose other sites need
-/// grinding (none of the smallest rows grinds anywhere but the queries, so
-/// the cap on the other sites changes nothing there).
+/// smallest KB⁵ proven-JB PoL row, an extension whose other sites need
+/// grinding, unless it is already the smallest proven-JB PoL row.
 pub fn grinding_rows(instances: &Instances, main: &[Row]) -> Vec<Row> {
     let mut bases = Vec::new();
     for regime in Regime::ALL {
@@ -526,11 +547,15 @@ pub fn grinding_rows(instances: &Instances, main: &[Row]) -> Vec<Row> {
             bases.extend(smallest(main, statement, regime));
         }
     }
-    bases.extend(smallest_by(main, |s| {
+    // Once, if it is not already the smallest proven-JB PoL.
+    if let Some(kb5) = smallest_by(main, |s| {
         s.statement == Statement::Pol
             && s.suite_ext.ext() == pq_security::Extension::KB5
             && s.regime == Some(Regime::ProvenJb)
-    }));
+    }) && !bases.iter().any(|b| b.spec == kb5.spec)
+    {
+        bases.push(kb5);
+    }
     let mut specs = Vec::new();
     for best in bases {
         for query_pow in GRINDING_BUDGETS {
@@ -572,6 +597,9 @@ pub fn model_check_rows(instances: &Instances) -> Vec<Row> {
                 cap,
                 query_pow: QUERY_POW,
                 max_grinding: MAX_GRINDING,
+                prover: Prover::A,
+                batching: Batching::Powers,
+                coset_leaves: false,
             });
         }
     }
@@ -688,6 +716,9 @@ pub fn fri_extended_cells(instances: &Instances, main: &[Row], cells: &[FriCell]
                     cap: 0,
                     query_pow: QUERY_POW,
                     max_grinding: MAX_GRINDING,
+                    prover: Prover::A,
+                    batching: Batching::Powers,
+                    coset_leaves: false,
                 };
                 let instance = instances.get(suite_ext, statement);
                 let mut evaluated = 0;
@@ -782,6 +813,9 @@ pub fn air_opt_rows(instances: &Instances, v1: &[crate::table::Record]) -> Vec<R
             cap: 0,
             query_pow: QUERY_POW,
             max_grinding: MAX_GRINDING,
+            prover: Prover::A,
+            batching: Batching::Powers,
+            coset_leaves: false,
         });
     }
     specs.sort();

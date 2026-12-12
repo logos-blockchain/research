@@ -6,6 +6,7 @@ members = [
     "crates/circuit",
     "crates/primitives",
     "crates/prover",
+    "crates/prover-b",
     "crates/security",
     "crates/statements",
 ]
@@ -39,6 +40,8 @@ p3-symmetric = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681
 p3-uni-stark = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
 
 # Same major versions as Plonky3 at the pinned revision.
+# ChaCha12 bulk randomness of prover A (spec §1.5), as `rand`'s `StdRng`.
+chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
 # `getrusage` for the benchmark matrix's peak memory.
 libc = "0.2.191"
 num-bigint = "0.5.1"
@@ -53,5 +56,6 @@ pq-air = { path = "crates/air" }
 pq-circuit = { path = "crates/circuit" }
 pq-primitives = { path = "crates/primitives" }
 pq-prover = { path = "crates/prover" }
+pq-prover-b = { path = "crates/prover-b" }
 pq-security = { path = "crates/security" }
 pq-statements = { path = "crates/statements" }

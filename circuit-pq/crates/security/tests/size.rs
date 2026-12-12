@@ -111,7 +111,7 @@ pol_size!(kb_p2_kb8, KbP2, Kb8, 24, 9, 5);
 pol_size!(kb_rpo_kb5, KbRpo, Kb5, 24, 9, 5);
 pol_size!(kb_rpo_kb8, KbRpo, Kb8, 24, 9, 5);
 
-/// Another FRI shape (Task 7's sweep axes): arity 8, final polynomial 4, cap 2.
+/// Another FRI shape (the FRI shape sweep's axes): arity 8, final polynomial 4, cap 2.
 fn shape(p: &mut ZkParams) {
     p.max_log_arity = 3;
     p.log_final_poly_len = 2;
