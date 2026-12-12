@@ -600,8 +600,8 @@ probability is `≤ 17/p^{D−1}` per query (the IV-hit term of §1.2):
 `4.09 − 247.91 = −243.8` on KoalaBear, i.e. `2^-187.9` and `2^-243.8` per query,
 `2^-59.9` and `2^-115.8` at `q = 2^128`. A later
 input of one group equal to one of `E` inputs evaluated by another has probability
-`≤ E/p^D` (a generic collision on the `D` output lanes). The zero-knowledge proof (plan
-2) assumes this separation, with these terms (reserved capacities, a reserved sponge
+`≤ E/p^D` (a generic collision on the `D` output lanes). The zero-knowledge proof
+assumes this separation, with these terms (reserved capacities, a reserved sponge
 lane and a reserved compression lane), rather than an independent permutation instance.
 No statement uses the four proof tags (`crates/statements/tests/permutations.rs` checks
 every hash of the three checkers). The wiring into the prover is the proof system's.

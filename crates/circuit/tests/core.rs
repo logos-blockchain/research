@@ -671,7 +671,7 @@ macro_rules! suite_tests {
 
             /// Proves `circuit` in zero knowledge; checks that the proof
             /// verifies with the prover's key, with a key derived afresh
-            /// from the circuit (R2: the preprocessed commitment's salts are
+            /// from the circuit (the preprocessed commitment's salts are
             /// public), and that a changed public value `tamper` is
             /// rejected.
             fn zk_smoke(circuit: &Circuit<S>, publics: &[F], witness: &[F], tamper: usize) {
