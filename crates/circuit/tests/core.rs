@@ -13,8 +13,9 @@
 //!   the preprocessed commitment's salts are public (R2).
 //! - A tampered use cell, a tampered public value and an out-of-range value
 //!   (the byte cases `256`, `p − 1`: the mutation inventory's `byte-range`,
-//!   `pq_circuit::mutations`) are rejected by `check`; a proof does not verify against another public
-//!   vector, a public vector of another length, or another circuit.
+//!   `pq_circuit::mutations`) are rejected by `check`; a proof does not
+//!   verify against another public vector, a public vector of another
+//!   length, or another circuit.
 //! - The layout compiler refuses a bus whose ids have two sources or whose
 //!   counts do not sum to zero (Review Focus 1).
 //! - A wire of another builder (or of another builder's circuit) is

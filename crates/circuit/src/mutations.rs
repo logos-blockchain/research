@@ -334,10 +334,11 @@ pub fn assert_mutation<S: AirSuite>(name: &str) {
 /// `witness`: for every wire with a main cell, its first cell increased by
 /// one. A cell on the wire bus (a source or a use) is rejected: the bus no
 /// longer balances, or, where a port reads the cell through a value column
-/// (kb-rpo), the port's selection constraint fails. A cell off the bus (`CellRole::Local`, the wire's only cell)
-/// is rejected only if a constraint reads it with a non-zero coefficient:
-/// its verdict is not pinned (`active · b` with `active = 0` leaves `b`
-/// free, an honest alternative witness).
+/// (kb-rpo), the port's selection constraint fails. A cell off the bus
+/// (`CellRole::Local`, the wire's only cell) is rejected only if a
+/// constraint reads it with a non-zero coefficient: its verdict is not
+/// pinned (`active · b` with `active = 0` leaves `b` free, an honest
+/// alternative witness).
 pub fn sweep<S: AirSuite>(
     circuit: &CircuitRef<S>,
     publics: &[S::F],

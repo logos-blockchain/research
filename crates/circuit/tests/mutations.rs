@@ -3,10 +3,10 @@
 //! single-wire sweeps, the statement negatives); every sweep case on a bus
 //! cell is rejected (a cell off the bus is not pinned: an honest
 //! alternative witness may hold it). The statement negatives' verdicts are
-//! asserted
-//! by their own tests (`tests/transfer.rs`, `tests/pol.rs`, `tests/poq.rs`),
-//! Link and Hold by `tests/hash.rs`, byte-range by `tests/core.rs`. The
-//! statements' sweeps (a full check per wire) run in release builds only.
+//! asserted by their own tests (`tests/transfer.rs`, `tests/pol.rs`,
+//! `tests/poq.rs`), Link and Hold by `tests/hash.rs`, byte-range by
+//! `tests/core.rs`. The statements' sweeps (a full check per wire) run in
+//! release builds only.
 
 use std::collections::HashSet;
 
