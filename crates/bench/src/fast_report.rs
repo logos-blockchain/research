@@ -202,39 +202,51 @@ const CONFIGURATION: [&str; 6] = [
     "queries", "g_lookup", "g_ood", "g_batch", "g_commit", "g_query",
 ];
 
-/// The proof-system review findings a re-tuned row moved by, from its
-/// field, regime and the columns that moved (`before` → `after`, the same
-/// key):
+/// The hash term added to the algebraic level ([`findings`]).
+pub const HASH_TERM: &str = "hash term added";
+/// BCIKS20's Johnson curve bound on Goldilocks ([`findings`]).
+pub const BCIKS20_GL: &str = "BCIKS20 on GL";
+/// DEEP charged `L²` ([`findings`]).
+pub const DEEP_L2: &str = "DEEP L²";
+/// The tight LogUp count ([`findings`]).
+pub const TIGHT_LOGUP: &str = "tight LogUp";
+/// The exact grinding credit ([`findings`]).
+pub const GRINDING_CREDIT: &str = "exact grinding credit";
+/// The changes in their table order.
+const CHANGES: [&str; 5] = [HASH_TERM, BCIKS20_GL, DEEP_L2, TIGHT_LOGUP, GRINDING_CREDIT];
+
+/// The calculator-v2 changes a re-tuned row moved by, from its field,
+/// regime and the columns that moved (`before` → `after`, the same key):
 ///
-/// - S-3, the hash term added to the algebraic level: on Goldilocks the
-///   composed target is 129 algebraic bits, so proven-UDR, conjectured and
-///   GL⁵ proven-JB take more queries;
-/// - S-1, BCIKS20's Johnson curve bound on Goldilocks: GL³ proven-JB takes
-///   more queries or batch and commit grinding;
-/// - S-2, DEEP charged `L²`: KoalaBear proven-JB takes out-of-domain
-///   grinding;
-/// - A2, the tight LogUp count: KoalaBear proven-JB drops its lookup
-///   grinding;
-/// - F3, the exact grinding credit: any other move.
+/// - [`HASH_TERM`], the hash term added to the algebraic level: on
+///   Goldilocks the composed target is 129 algebraic bits, so proven-UDR,
+///   conjectured and GL⁵ proven-JB take more queries;
+/// - [`BCIKS20_GL`], BCIKS20's Johnson curve bound on Goldilocks: GL³
+///   proven-JB takes more queries or batch and commit grinding;
+/// - [`DEEP_L2`], DEEP charged `L²`: KoalaBear proven-JB takes
+///   out-of-domain grinding;
+/// - [`TIGHT_LOGUP`], the tight LogUp count: KoalaBear proven-JB drops its
+///   lookup grinding;
+/// - [`GRINDING_CREDIT`], the exact grinding credit: any other move.
 pub fn findings(before: &Record, after: &Record) -> Vec<&'static str> {
     let moved = |c: &str| before.get(c) != after.get(c);
     let gl = after.get("ext").starts_with("GL");
     let jb = after.get("regime") == "proven-JB";
     let mut out = Vec::new();
     if gl && (!jb || after.get("ext") == "GL5") && moved("queries") {
-        out.push("S-3");
+        out.push(HASH_TERM);
     }
     if gl && jb && after.get("ext") == "GL3" {
-        out.push("S-1");
+        out.push(BCIKS20_GL);
     }
     if !gl && jb && moved("g_ood") {
-        out.push("S-2");
+        out.push(DEEP_L2);
     }
     if !gl && jb && moved("g_lookup") {
-        out.push("A2");
+        out.push(TIGHT_LOGUP);
     }
     if out.is_empty() {
-        out.push("F3");
+        out.push(GRINDING_CREDIT);
     }
     out
 }
@@ -242,8 +254,8 @@ pub fn findings(before: &Record, after: &Record) -> Vec<&'static str> {
 /// The re-pin per section: rows before and after, unchanged (the same
 /// configuration, measurement kept), re-tuned (measured again) by finding
 /// ([`findings`]), dropped (no longer built: the FRI shape sweep's top
-/// ranks moved) and new; and the rows whose zero-knowledge total moved (Z1,
-/// the LogUp zero denominator, a calculator column only).
+/// ranks moved) and new; and the rows whose zero-knowledge total moved (the
+/// LogUp zero-denominator term, a calculator column only).
 pub fn repin_counts(before: &[Record], after: &[Record]) -> String {
     #[derive(Default)]
     struct Count {
@@ -287,7 +299,7 @@ pub fn repin_counts(before: &[Record], after: &[Record]) -> String {
             }
         }
     }
-    let names = ["S-3", "S-1", "S-2", "A2", "F3"];
+    let names = CHANGES;
     let mut rows = Vec::new();
     let mut total = vec![0usize; 7 + names.len()];
     for (section, c) in &counts {
@@ -311,14 +323,14 @@ pub fn repin_counts(before: &[Record], after: &[Record]) -> String {
             "rows after",
             "unchanged",
             "re-tuned",
-            "S-3",
-            "S-1",
-            "S-2",
-            "A2",
-            "F3",
+            HASH_TERM,
+            BCIKS20_GL,
+            DEEP_L2,
+            TIGHT_LOGUP,
+            GRINDING_CREDIT,
             "dropped",
             "new",
-            "zk total moved (Z1)",
+            "zk total moved",
         ],
         &(1..13).collect::<Vec<_>>(),
         &rows,

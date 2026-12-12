@@ -1419,41 +1419,42 @@ fn repin_findings_by_field_and_regime() {
         }
         r
     };
-    let f = pq_bench::fast_report::findings;
+    use pq_bench::fast_report;
+    let f = fast_report::findings;
     assert_eq!(
         f(
             &rec("GL3", "proven-UDR", "123", "0", "0"),
             &rec("GL3", "proven-UDR", "124", "0", "0")
         ),
-        ["S-3"]
+        [fast_report::HASH_TERM]
     );
     assert_eq!(
         f(
             &rec("GL3", "proven-JB", "33", "0", "0"),
             &rec("GL3", "proven-JB", "34", "0", "0")
         ),
-        ["S-1"]
+        [fast_report::BCIKS20_GL]
     );
     assert_eq!(
         f(
             &rec("GL5", "proven-JB", "75", "0", "0"),
             &rec("GL5", "proven-JB", "76", "0", "0")
         ),
-        ["S-3"]
+        [fast_report::HASH_TERM]
     );
     assert_eq!(
         f(
             &rec("KB5", "proven-JB", "39", "1", "0"),
             &rec("KB5", "proven-JB", "39", "0", "1")
         ),
-        ["S-2", "A2"]
+        [fast_report::DEEP_L2, fast_report::TIGHT_LOGUP]
     );
     assert_eq!(
         f(
             &rec("KB5", "conjectured", "17", "0", "0"),
             &rec("KB5", "conjectured", "18", "0", "0")
         ),
-        ["F3"]
+        [fast_report::GRINDING_CREDIT]
     );
 }
 

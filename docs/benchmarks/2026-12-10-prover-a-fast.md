@@ -28,7 +28,7 @@ A proof is acceptable for a wallet if it proves in under **3 s (PoL)** or **15 s
 
 ## Calculator v2
 
-The CSV is sized by calculator v2 (`pq-security` after the proof-system review of 2026-12-10), which replaced calculator v1 (rev `02faf7e`, the figures of the 2026-12-09 documents). `matrix -- --repin` sized every row again: a row whose re-tuned configuration (queries and every grinding site) is the recorded one kept its measurement and got the new calculator columns; the others were cleared and measured again by the resumable run, then by the four-thread pass. The proofs are those of the prover A of the sections above; only the configurations moved.
+The CSV is sized by calculator v2 (`pq-security` after an internal review of the proof system on 2026-12-10, not published), which replaced calculator v1 (rev `02faf7e`, the figures of the 2026-12-09 documents). `matrix -- --repin` sized every row again: a row whose re-tuned configuration (queries and every grinding site) is the recorded one kept its measurement and got the new calculator columns; the others were cleared and measured again by the resumable run, then by the four-thread pass. The proofs are those of the prover A of the sections above; only the configurations moved.
 
 **Columns.** Every row has `calculator` = `v2`. `udr_bits`, `jb_bits` and `conj_bits` are now composed levels: the algebraic terms plus the hash term, added (BCS / Chiesa–Yogev), capped at the permutations' 128-bit design level; a row passes at a composed level of at least 128.00, never rounded up. `algebraic_bits` and `composed_bits` are the row's target regime's (empty on the baseline rows, which claim no level). `jb_bound` names the proven-JB bound of the row's field (`BCIKS20` on Goldilocks, `DKT26` on KoalaBear), `bciks20_bits` is the BCIKS20 composed level of the row's configuration in proven-JB (filled on every KoalaBear row, whatever its regime: on a proven-UDR or conjectured row it is not that row's level, only the proven-JB figure of the same configuration under BCIKS20), and `zk_logup_bits` is the LogUp zero-denominator term of the zero-knowledge total.
 
@@ -38,18 +38,18 @@ The CSV is sized by calculator v2 (`pq-security` after the proof-system review o
 - **proven-JB on KoalaBear**: DKT26's line count (ePrint 2026/2056, preprint), extended to the powers-batching curves by an unreviewed derivation; DEEP charged `L²`. BCIKS20 is out of reach there within the 24-bit grinding cap: its level is reported next to every such figure.
 - **conjectured**: the random-words heuristic (DG25 §1.5); no known attack, not a proof.
 
-**What moved, by finding of the review** (a row can move for two):
-- **S-3, the hash term added.** On Goldilocks the composed target needs 129 algebraic bits: proven-UDR, conjectured and GL⁵ proven-JB take 1–3 more queries. On KoalaBear the hash term costs nothing measurable.
-- **S-1, BCIKS20 on Goldilocks.** GL³ proven-JB takes 1–8 more queries, or batch and commit grinding (the smallest: 34 queries, batch 9, commit 3). Calculator v1's GL³ proven-JB headline, 33 queries without grinding, reaches 123.45 bits under it.
-- **S-2, DEEP charged `L²`.** KoalaBear proven-JB rows take 1–5 bits of out-of-domain grinding.
-- **A2, the tight LogUp count.** KoalaBear proven-JB rows drop their lookup grinding (1–3 bits before, 0 now).
-- **F3, the exact grinding credit.** It moves no row alone.
-- **Z1, the LogUp zero denominator.** It is now a term of the zero-knowledge total: the total moved on 515 rows, and no row fails D4.
+**What moved, by change** (a row can move for two):
+- **The hash term added.** On Goldilocks the composed target needs 129 algebraic bits: proven-UDR, conjectured and GL⁵ proven-JB take 1–3 more queries. On KoalaBear the hash term costs nothing measurable.
+- **BCIKS20 on Goldilocks.** GL³ proven-JB takes 1–8 more queries, or batch and commit grinding (the smallest: 34 queries, batch 9, commit 3). Calculator v1's GL³ proven-JB headline, 33 queries without grinding, reaches 123.45 bits under it.
+- **DEEP charged `L²`.** KoalaBear proven-JB rows take 1–5 bits of out-of-domain grinding.
+- **The tight LogUp count.** KoalaBear proven-JB rows drop their lookup grinding (1–3 bits before, 0 now).
+- **The exact grinding credit.** It moves no row alone.
+- **The LogUp zero denominator.** It is now a term of the zero-knowledge total: the total moved on 515 rows, and no row fails D4.
 - No row changed status: the 12 infeasible rows stay infeasible, every other row stays proven.
 
-Rows per section: unchanged (measurement kept), re-tuned (measured again) by finding, dropped and new (the FRI shape sweep's top three shapes per cell moved in 4 of its cells), and the rows whose zero-knowledge total moved:
+Rows per section: unchanged (measurement kept), re-tuned (measured again) by change, dropped and new (the FRI shape sweep's top three shapes per cell moved in 4 of its cells), and the rows whose zero-knowledge total moved:
 
-| section | rows before | rows after | unchanged | re-tuned | S-3 | S-1 | S-2 | A2 | F3 | dropped | new | zk total moved (Z1) |
+| section | rows before | rows after | unchanged | re-tuned | hash term added | BCIKS20 on GL | DEEP L² | tight LogUp | exact grinding credit | dropped | new | zk total moved |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | air-opt | 14 | 14 | 7 | 7 | 2 | 2 | 2 | 3 | 0 | 0 | 0 | 14 |
 | baseline | 40 | 40 | 40 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 20 |
