@@ -180,7 +180,8 @@ pub struct Dims {
 
 /// `⌈log2 x⌉`, `x ≥ 1`.
 fn ceil_log2(x: usize) -> usize {
-    x.next_power_of_two().trailing_zeros() as usize
+    x.checked_next_power_of_two()
+        .map_or(usize::BITS as usize, |p| p.trailing_zeros() as usize)
 }
 
 impl Instance {
@@ -304,12 +305,12 @@ impl Instance {
         // The quotient: K_q coefficients at most, d chunks of span k̂.
         let quotient_coeffs = self
             .degree
-            .saturating_mul((n + trace_mask).saturating_sub(1))
+            .saturating_mul(n.saturating_add(trace_mask).saturating_sub(1))
             .saturating_sub(n - 1)
             .max(1);
         // The prover's quotient domain: `≥ K_q + |H|` points (its
         // satisfiability check is complete there), `≥ T`.
-        let log_q = ceil_log2(quotient_coeffs + n).max(log_t);
+        let log_q = ceil_log2(quotient_coeffs.saturating_add(n)).max(log_t);
         if budget_ok && log_q > two_adicity {
             return fail(format!(
                 "the quotient domain 2^{log_q} exceeds the two-adicity 2^{two_adicity}"
@@ -387,7 +388,12 @@ impl Instance {
             log_trace: dims.log_degree,
             n_constraints: self.n_constraints,
             degree: self.degree,
-            quotient_chunks: dims.chunks.next_power_of_two(),
+            // Saturated at the largest power of two: an over-budget
+            // configuration's chunk count can overflow.
+            quotient_chunks: dims
+                .chunks
+                .checked_next_power_of_two()
+                .unwrap_or(1 << (usize::BITS - 1)),
             opening_points: if self.next_openings > 0 { 2 } else { 1 },
             heights: vec![dims.log_degree],
             lookups: self.logup.map(|l| crate::LogUp {
