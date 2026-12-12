@@ -107,8 +107,8 @@
 //!   computes there (the landscapes, the extended scan) are the current
 //!   calculator's, while that document's were calculator v1's.
 //! - `--prover b-fri` runs prover B's sections (`pq_bench::rows_b`: main,
-//!   PoQ, baseline, grinding, FRI shape, extended; no model check or AIR
-//!   optimization) into its own CSV, each phase tagged `b-fri <section>` in
+//!   PoQ, baseline, grinding, FRI shape, extended and the extended sweep's
+//!   frontier, `rows_b::frontier`; no model check or AIR optimization) into its own CSV, each phase tagged `b-fri <section>` in
 //!   the progress log; its children prove with `pq_bench::measure_b`. With
 //!   `--keys` or `--wallet` its pass CSV is `target/pq-bench/b-fri-<phase>.csv`,
 //!   and `--markdown` prints its document's tables (`pq_bench::report_b`),
@@ -497,6 +497,10 @@ fn row_sets_b(a: &Args, instances: &BInstances) -> Vec<(String, Set<BRow>)> {
     if has(Section::FriExtended) {
         let extended = rows_b::fri_extended_cells(instances, &main, &cells);
         sets.push((tag(Section::FriExtended), Set::Top(ranked(&extended))));
+        // The frontier within A's search range (rows of the extended
+        // section; a shape already among a cell's top ones is resumed).
+        let frontier: Vec<BRow> = extended.iter().flat_map(|c| c.frontier.clone()).collect();
+        sets.push((phase_name(Prover::BFri, "frontier"), Set::All(frontier)));
     }
     sets
 }

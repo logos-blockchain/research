@@ -112,23 +112,29 @@ fn in_a_range(r: &Record) -> bool {
     r.num("log_blowup").is_some_and(|x| x <= 7.0) && r.num("log_final").is_some_and(|x| x <= 7.0)
 }
 
-/// A titled filter of records.
-type Keep = (&'static str, fn(&Record) -> bool);
+/// A titled filter of records, with the header of its ratio column.
+type Keep = (&'static str, fn(&Record) -> bool, &'static str);
 
-/// The headline: per statement and regime, B's smallest proof overall,
-/// within A's search range and within the wallet budget, next to A's same
-/// cells (A's search never left that range).
+/// The headline: per statement and regime, B's smallest proof within A's
+/// search range (like for like: A's search never left it), within the
+/// wallet budget, and overall (B's extended sweep widened to 1024), next to
+/// A's same cells.
 pub fn headline(b: &[Record], a: &[Record]) -> String {
     let mut out = String::new();
     let keeps: [Keep; 3] = [
-        ("Smallest overall", any),
         (
-            "Smallest within prover A's search range (blowup and final length at most 128)",
+            "Smallest within prover A's search range (blowup and final length at most 128): like for like",
             in_a_range,
+            "B / A bytes",
         ),
-        ("Smallest within the wallet budget", within),
+        ("Smallest within the wallet budget", within, "B / A bytes"),
+        (
+            "Smallest overall: B searched up to blowup and final length 1024, A up to 128",
+            any,
+            "B / A bytes, not like for like",
+        ),
     ];
-    for (title, keep) in keeps {
+    for (title, keep, ratio_head) in keeps {
         let _ = writeln!(out, "**{title}.**\n");
         let mut rows = Vec::new();
         for statement in STATEMENTS {
@@ -169,7 +175,7 @@ pub fn headline(b: &[Record], a: &[Record]) -> String {
                 "prover A",
                 "bytes",
                 "ms, 4 / 16 / 1 thr",
-                "B / A bytes",
+                ratio_head,
             ],
             &[3, 4, 6, 7, 8],
             &rows,
@@ -189,6 +195,7 @@ pub fn per_cell(b: &[Record], a: &[Record]) -> String {
                 let of = |r: &Record| r.get("suite") == suite && r.get("ext") == ext;
                 let rb = smallest(b, statement, regime, of);
                 let ra = smallest(a, statement, regime, of);
+                let rbr = smallest(b, statement, regime, |r| of(r) && in_a_range(r));
                 let rbw = smallest(b, statement, regime, |r| of(r) && within(r));
                 let raw = smallest(a, statement, regime, |r| of(r) && within(r));
                 let v = |r: Option<&Record>| r.map_or(f64::NAN, bytes);
@@ -198,8 +205,9 @@ pub fn per_cell(b: &[Record], a: &[Record]) -> String {
                     regime.to_string(),
                     rb.map_or("—".into(), short),
                     group(v(rb)),
+                    group(v(rbr)),
                     group(v(ra)),
-                    ratio(v(rb), v(ra)),
+                    ratio(v(rbr), v(ra)),
                     group(v(rbw)),
                     group(v(raw)),
                     ratio(v(rbw), v(raw)),
@@ -214,13 +222,14 @@ pub fn per_cell(b: &[Record], a: &[Record]) -> String {
             "regime",
             "B's smallest",
             "B bytes",
+            "B bytes, blowup and final ≤ 128",
             "A bytes",
-            "B / A",
+            "B / A, ≤ 128",
             "B within budget",
             "A within budget",
             "B / A",
         ],
-        &[4, 5, 6, 7, 8, 9],
+        &[4, 5, 6, 7, 8, 9, 10],
         &rows,
     )
 }

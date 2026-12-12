@@ -25,7 +25,10 @@
 //!   expected bytes, the top [`FRI_TOP`] measured;
 //! - **extended**: blowups up to 128 × final lengths up to 128 × every arity
 //!   × cap × coset leaves, widened beyond while the smallest shape sits at
-//!   the edge ([`EXTENDED_LOG_BLOWUP_LIMIT`], [`EXTENDED_LOG_FINAL_LIMIT`]).
+//!   the edge ([`EXTENDED_LOG_BLOWUP_LIMIT`], [`EXTENDED_LOG_FINAL_LIMIT`]);
+//!   the top [`FRI_TOP`] of each cell are measured, and its [`frontier`]
+//!   within prover A's search range (the model's smallest shape at each
+//!   blowup up to 128, final length at most 128).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -557,6 +560,30 @@ pub struct BFriCell {
     pub max_log_blowup: usize,
     /// The largest final length evaluated (as `log2`).
     pub max_log_final: usize,
+    /// The extended sweep's frontier within prover A's search range
+    /// ([`frontier`]); empty in the FRI shape sweep.
+    pub frontier: Vec<BRow>,
+}
+
+/// The largest blowup and final length (as `log2`) of the frontier: prover
+/// A's search range, 128 each.
+pub const FRONTIER_LOG_MAX: usize = 7;
+
+/// The frontier of an extended cell's `ranked` shapes (by expected bytes):
+/// at each blowup up to 128, the shape with the fewest expected bytes whose
+/// final length is at most 128 ([`FRONTIER_LOG_MAX`]), the first of equals
+/// in the ranking. Chosen by the size model alone, it places the proof size
+/// along the blowups of prover A's search range, where the prove time sets
+/// the wallet budget's edge.
+pub fn frontier(ranked: &[BRow]) -> Vec<BRow> {
+    (1..=FRONTIER_LOG_MAX)
+        .filter_map(|lb| {
+            ranked
+                .iter()
+                .find(|r| r.spec.log_blowup == lb && r.spec.log_final <= FRONTIER_LOG_MAX)
+                .cloned()
+        })
+        .collect()
 }
 
 /// Evaluates `spec` at every cap of [`CAPS`] with one tuning (the cap
@@ -614,6 +641,7 @@ pub fn fri_cells(instances: &BInstances, main: &[BRow]) -> Vec<BFriCell> {
                     ranked,
                     max_log_blowup: best.spec.log_blowup,
                     max_log_final: LOG_FINALS[LOG_FINALS.len() - 1],
+                    frontier: Vec::new(),
                 });
             }
         }
@@ -652,7 +680,8 @@ pub fn extended_suites(rows: &[&BRow], statement: Statement, regime: Regime) -> 
 /// batching, re-tuned and ranked by expected bytes; then, while the
 /// smallest shape sits at the largest blowup (or final length) evaluated,
 /// one more blowup (final length), up to [`EXTENDED_LOG_BLOWUP_LIMIT`]
-/// ([`EXTENDED_LOG_FINAL_LIMIT`]).
+/// ([`EXTENDED_LOG_FINAL_LIMIT`]). Each cell also carries its
+/// [`frontier`] within prover A's search range.
 pub fn fri_extended_cells(
     instances: &BInstances,
     main: &[BRow],
@@ -714,6 +743,7 @@ pub fn fri_extended_cells(
                 out.push(BFriCell {
                     base,
                     evaluated,
+                    frontier: frontier(&ranked),
                     ranked,
                     max_log_blowup: max_lb,
                     max_log_final: max_lf,

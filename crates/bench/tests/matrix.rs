@@ -1672,6 +1672,28 @@ fn b_sections_counts() {
             best.spec
         );
         cell.ranked.iter().for_each(check_b_row);
+        // The frontier: at each blowup up to 128 with a feasible shape of
+        // final length at most 128, the model's smallest such shape.
+        for lb in 1..=rows_b::FRONTIER_LOG_MAX {
+            let at: Vec<&BRow> = cell
+                .ranked
+                .iter()
+                .filter(|r| r.spec.log_blowup == lb && r.spec.log_final <= rows_b::FRONTIER_LOG_MAX)
+                .collect();
+            let f: Vec<&BRow> = cell
+                .frontier
+                .iter()
+                .filter(|r| r.spec.log_blowup == lb)
+                .collect();
+            match at.first() {
+                None => assert!(f.is_empty()),
+                Some(best) => {
+                    assert_eq!(f.len(), 1, "{:?} lb{lb}", cell.base);
+                    assert_eq!(f[0].spec, best.spec);
+                    assert!(at.iter().all(|r| r.model_bytes() >= f[0].model_bytes()));
+                }
+            }
+        }
     }
 }
 
@@ -1864,14 +1886,16 @@ fn sampled_b_rows_verify_with_a_fresh_key() {
 /// Prover B's CSV (`docs/benchmarks/<rows_b::CSV_STEM>.csv`), which must
 /// exist. Calculator only, nothing proven.
 ///
-/// - Every row is a row the binary builds, sized again by
-///   `rows_b::evaluate` to the same status and calculator columns, with no
-///   duplicate key; the section counts are the matrix's.
+/// - Every row is sized again by `rows_b::evaluate` from its key to the same
+///   status and calculator columns, with no duplicate key; the main, PoQ,
+///   baseline and grinding sections hold exactly the binary's rows (by
+///   count; `b_csv_sweeps_are_the_binarys` checks the FRI shape and extended
+///   sections' key sets, release only).
 /// - Every measured row verified with a rebuilt key, names the faster
 ///   generator, carries both generators' times, reports the faster's.
-/// - Every measured PoL and ZKTransfer row has four-thread times or is
-///   `skipped: over budget estimate`; a row with four-thread times is
-///   within budget exactly when its time is under it.
+/// - Every measured row has four-thread times or is `skipped: over budget
+///   estimate`; a row with four-thread times is within budget exactly when
+///   its time is under it.
 #[test]
 fn b_csv_matches_the_calculator() {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1976,4 +2000,49 @@ fn b_csv_matches_the_calculator() {
     }
     assert!(per_section["fri-shape"] >= 48 * rows_b::FRI_TOP);
     assert!(per_section["fri-extended"] >= 6 * rows_b::FRI_TOP);
+}
+
+/// The FRI shape and extended sections of prover B's CSV hold exactly the
+/// rows the binary builds: the top `FRI_TOP` shapes of every FRI shape
+/// cell; the top `FRI_TOP` of every extended cell and its frontier
+/// (`rows_b::frontier`). No row was unbuildable, so the top ones are the
+/// first ranked.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: thousands of calls of tune_fri"
+)]
+fn b_csv_sweeps_are_the_binarys() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../docs/benchmarks/{}.csv", rows_b::CSV_STEM));
+    assert!(path.exists(), "{}: missing", path.display());
+    let records = table::read(&path).expect("prover B's CSV");
+    assert!(records.iter().all(|r| r.get("status") != "unbuildable"));
+    let keys = |section: &str| -> BTreeSet<String> {
+        records
+            .iter()
+            .filter(|r| r.get("section") == section)
+            .map(|r| r.get("key"))
+            .collect()
+    };
+    let instances = BInstances::build();
+    let main = rows_b::main_rows(&instances);
+    let cells = rows_b::fri_cells(&instances, &main);
+    let top = |cells: &[rows_b::BFriCell]| -> BTreeSet<String> {
+        cells
+            .iter()
+            .flat_map(|c| c.ranked.iter().take(rows_b::FRI_TOP))
+            .map(|r| r.spec.key())
+            .collect()
+    };
+    assert_eq!(keys("fri-shape"), top(&cells));
+    let extended = rows_b::fri_extended_cells(&instances, &main, &cells);
+    let mut built = top(&extended);
+    built.extend(
+        extended
+            .iter()
+            .flat_map(|c| &c.frontier)
+            .map(|r| r.spec.key()),
+    );
+    assert_eq!(keys("fri-extended"), built);
 }
