@@ -26,7 +26,8 @@ pub enum ConfigError {
         max: usize,
     },
     /// The leakage budget (spec §12.6): the mask of `polynomial` must cover
-    /// `needed` functionals, and at most `available` fit.
+    /// `needed` functionals, and at most `available` fit. `needed` is
+    /// `usize::MAX` when the count overflows `usize`.
     LeakageBudget {
         polynomial: &'static str,
         needed: usize,

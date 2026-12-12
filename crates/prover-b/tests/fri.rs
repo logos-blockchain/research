@@ -650,7 +650,19 @@ fn fri_configuration_refused() {
             ..
         })
     ));
-    assert!(new(b, fri(3, 0, false)).is_ok());
+    assert!(new(b.clone(), fri(3, 0, false)).is_ok());
+    // A query count whose budget overflows `usize` (2^61 < p, coset leaves of
+    // 16 points: `2·(3 + 2^65)`) is refused, not wrapped into a small mask.
+    let mut huge = b;
+    huge.num_queries = 1 << 61;
+    assert!(matches!(
+        new(huge, fri(4, 0, true)),
+        Err(ConfigError::LeakageBudget {
+            needed: usize::MAX,
+            available: 256,
+            ..
+        })
+    ));
 }
 
 // ---------------------------------------------------------------------------

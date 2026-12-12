@@ -94,12 +94,13 @@ pub struct Masks {
 
 impl Masks {
     /// The masks for an extension of degree `k` and an IOPP revealing
-    /// `revealed` input points (`n_D`).
-    pub fn new(k: usize, revealed: usize) -> Self {
-        Self {
-            trace: 2 * (k + revealed),
-            quotient: 1 + revealed,
-        }
+    /// `revealed` input points (`n_D`); `None` when a degree overflows
+    /// `usize` (no trace has that many rows, so the budget fails).
+    pub fn new(k: usize, revealed: usize) -> Option<Self> {
+        Some(Self {
+            trace: k.checked_add(revealed)?.checked_mul(2)?,
+            quotient: revealed.checked_add(1)?,
+        })
     }
 
     /// The budget (spec §12.6): both masks fit a trace of `height` rows.
@@ -149,7 +150,7 @@ mod tests {
 
     #[test]
     fn budget() {
-        let m = Masks::new(5, 40);
+        let m = Masks::new(5, 40).expect("no overflow");
         assert_eq!((m.trace, m.quotient), (90, 41));
         assert!(m.check(90).is_ok());
         assert_eq!(
@@ -159,6 +160,17 @@ mod tests {
                 needed: 90,
                 available: 89
             })
+        );
+    }
+
+    #[test]
+    fn budget_overflow() {
+        // `2·(k + n_D)` past `usize::MAX`, as from a saturated `num_queries·a`.
+        assert_eq!(Masks::new(5, usize::MAX), None);
+        assert_eq!(Masks::new(5, usize::MAX / 2), None);
+        assert_eq!(
+            Masks::new(0, usize::MAX / 2).map(|m| m.trace),
+            Some(usize::MAX - 1)
         );
     }
 }

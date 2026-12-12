@@ -237,7 +237,11 @@ where
     // The leakage budget (HAK §4.1 eqs. (9), (10)).
     let revealed = I::revealed_functionals(params, iopp, log_t);
     let k = EF::DIMENSION;
-    let m = Masks::new(k, revealed);
+    let m = Masks::new(k, revealed).ok_or(ConfigError::LeakageBudget {
+        polynomial: "trace",
+        needed: usize::MAX,
+        available: n,
+    })?;
     m.check(n)?;
 
     // The quotient: K_q coefficients at most, d chunks of span k̂.

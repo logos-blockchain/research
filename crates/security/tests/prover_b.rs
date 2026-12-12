@@ -661,6 +661,12 @@ where
             with(&|b| b.cap_height = 40),
             fri(1, 0, false),
         ),
+        (
+            // `num_queries·a` = 2^65 saturates; `2·(k + n_D)` must not wrap.
+            "queries overflowing the budget",
+            with(&|b| b.num_queries = 1 << 61),
+            fri(4, 0, true),
+        ),
     ];
     for (what, b, f) in cases {
         let (want, _) = prover_verdict::<S, EF>(HASH, hash_circuit::<S>(), &b, f);
