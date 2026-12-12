@@ -14,10 +14,9 @@
 //! The list:
 //!
 //! - **Link** (`link`) and **Hold** (`hold`): a Merkle level's linked
-//!   accumulator lane changed, and the bit-hold attack (the review's E1 and
-//!   E2), on [`path_circuit`];
+//!   accumulator lane changed, and the bit-hold attack, on [`path_circuit`];
 //! - **byte-range** (`byte-range`): a byte range check on `256` and `p − 1`
-//!   (E3, the byte query);
+//!   (the byte query);
 //! - **the single-wire sweep** (`sweep/…`): for every wire, its first main
 //!   cell increased by one, on [`path_circuit`] and on each statement
 //!   ([`sweep`]);
@@ -626,7 +625,7 @@ pub fn link_tampered_with<S: AirSuite>(
     (trace, publics)
 }
 
-/// Link (E1): a linked accumulator lane changed (bit 0 and bit 1), on
+/// Link: a linked accumulator lane changed (bit 0 and bit 1), on
 /// every level of a 4-level path. The Link of the level below fails on its
 /// digest row; level 0's accumulator is linked to the leaf call. The last
 /// level changes the root: with the honest root the bus rejects; with the
@@ -681,7 +680,7 @@ pub fn link<S: AirSuite>() -> Vec<Case<S>> {
     cases
 }
 
-/// Hold (E2), the attack the bit hold blocks: the last level's bit wire is
+/// Hold, the attack the bit hold blocks: the last level's bit wire is
 /// `b` (port-bound: `assert_bool` on even levels), and rows `1..` of the
 /// level, its port row included, hold `b`; row 0, which Link reads, holds
 /// `¬b`, with the level's halves swapped to match `¬b` (the accumulator
@@ -793,7 +792,7 @@ pub fn range_circuit<S: AirSuite>(k: Option<usize>) -> Circuit<S> {
     b.build()
 }
 
-/// The byte range check (E3) on `256` and on `p − 1`: rejected by the byte
+/// The byte range check on `256` and on `p − 1`: rejected by the byte
 /// bus.
 pub fn byte_range<S: AirSuite>() -> Vec<Case<S>> {
     let c: CircuitRef<S> = Arc::new(range_circuit::<S>(None));

@@ -1,7 +1,8 @@
 //! Prover A's zero-knowledge configuration ([`ZkConfig`]): Plonky3's hiding
 //! FRI PCS over hiding Merkle trees of the spec §1.5 proof hash, a
 //! transcript with the O6 binding pre-absorbed, public salts for the
-//! verifier key's preprocessed commitment (R2) and hedged randomness for
+//! verifier key's preprocessed commitment (a verifier rebuilds the key) and
+//! hedged randomness for
 //! every proof (spec §1.5 *RNG hedge*).
 //!
 //! - A configuration holds one [`StatementId`]: the binding of every proof
@@ -58,7 +59,7 @@ use crate::retry::{self, Challenges, ReplayConfig};
 use crate::rng::{BulkRng, ProofRng, os_entropy};
 use crate::{ProofChallenger, ProofCompression, ProofLeafHasher};
 
-/// Salt elements per leaf of a hiding Merkle tree (D4, review Z3): 3 on
+/// Salt elements per leaf of a hiding Merkle tree (D4, spec §1.5): 3 on
 /// Goldilocks (192 bits), 5 on KoalaBear (154.9 bits).
 pub const fn salt_elems<S: Suite>() -> usize {
     if S::F::ORDER_U64 > u32::MAX as u64 {
@@ -428,7 +429,8 @@ impl<S: Suite, EF, const W: usize, const D: usize, const SALT: usize> ZkConfig<S
         }
     }
 
-    /// The public root of the verifier key's generators (R2): the hedge
+    /// The public root of the verifier key's generators (public salts, so
+    /// that a verifier rebuilds the key): the hedge
     /// stream of `[|id|] ‖ bytes_to_elems(id) ‖ [|suite|] ‖
     /// bytes_to_elems(suite)`, the statement ID and the suite name as the
     /// binding encodes them (spec §2.6 O6, items 1–2).
@@ -574,7 +576,8 @@ where
         }
     }
 
-    /// The circuit's prover data with the public preprocessed salts (R2);
+    /// The circuit's prover data with the public preprocessed salts (a
+    /// verifier rebuilds the key);
     /// its `common` part is the verifier key, the same on every call.
     pub fn setup_key(&self, circuit: &Circuit<S>) -> Result<ZkKey<S, EF, W, D, SALT>, ProveError> {
         // Plonky3's setup commits the preprocessed columns with the PCS

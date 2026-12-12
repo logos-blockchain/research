@@ -27,7 +27,8 @@ use crate::zk::ZkParams;
 /// A statement as the transcript names it: its ID (spec §2.6 O6 item 1,
 /// the relation and its version, ASCII) and the fixed byte length of each of
 /// its byte inputs, in order (item 5). The verifier key's salts derive from
-/// the ID (R2) and the binding starts with it: a configuration holds one
+/// the ID (public salts: a verifier rebuilds the key) and the binding
+/// starts with it: a configuration holds one
 /// `StatementId`, so the two cannot disagree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StatementId {
@@ -182,7 +183,7 @@ impl<F: PrimeField64> Binding<F> {
 
     /// Items 1–2 of the binding: `[|id|] ‖ bytes_to_elems(id) ‖ [|suite|] ‖
     /// bytes_to_elems(suite)`, the input of the verifier key's public root
-    /// (R2).
+    /// (its salts are public: a verifier rebuilds the key).
     pub fn statement_prefix<S: Suite<F = F>>(statement: &StatementId) -> Vec<F> {
         let mut elems = Vec::new();
         push_bytes(&mut elems, statement.name().as_bytes());

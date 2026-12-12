@@ -50,7 +50,7 @@ fn assert_invalid_data<T: std::fmt::Debug>(result: io::Result<T>, what: &str) {
 // ---------------------------------------------------------------- per suite
 
 /// Every committed vector is honest under its suite and its outputs are the
-/// statement's; the shapes are the ones of the plan.
+/// statement's; the shapes are the committed ones.
 fn committed_vectors_check<S: Suite>() {
     let v: Vectors<S::F> = read_vectors::<S>(&committed::<S>()).expect("committed vectors");
     assert_eq!(v.seed, SEED);

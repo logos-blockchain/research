@@ -6,12 +6,13 @@
 //! witness, prove and verify times, with the suite proof hash
 //! ([`suite_config`]). The binary `statement_costs` writes the table
 //! (`docs/benchmarks/`); [`markdown`] states what it measures and what it
-//! does not claim. The Keccak test configuration never appears here
-//! (handover 8).
+//! does not claim. The Keccak test configuration never appears here (it is
+//! not a permitted proof hash).
 //!
 //! **Preliminary:** non-ZK proofs, the spec §1.5 proof-hash separation not
 //! applied, the statement ID / suite / configuration not yet in the
-//! transcript, no security claim (plan 2c sizes the parameters).
+//! transcript, no security claim (the calculator, `pq-security`, sizes the
+//! parameters).
 
 use std::time::Instant;
 
@@ -681,16 +682,16 @@ pub fn markdown(shapes: &[StatementShape], rows: &[Measurement], machine: &str) 
          \n\
          > **Preliminary — non-ZK — no security claim.** The proofs are not \
          zero-knowledge (FRI without hiding, no trace randomization). The FRI \
-         parameters below are plan 2a's untuned baseline, not a sized \
-         configuration: no security level is claimed; plan 2c's calculator \
+         parameters below are the untuned baseline, not a sized \
+         configuration: no security level is claimed; the calculator (`pq-security`) \
          sizes the parameters. The proof hash is the suite's own permutation, \
          but the spec §1.5 separation wiring is **not applied** yet, and the \
          statement ID, suite and configuration are not yet absorbed into the \
-         transcript (plan 2c). Numbers will move when ZK and §1.5 land.\n\
+         transcript. Numbers will move when ZK and §1.5 land.\n\
          \n\
          > **Prove ms measures the proof hash more than the AIR.** The proof \
          hash (Merkle trees, transcript, grinding) runs the suite's permutation \
-         {packing} in this table's build (plan 2a, on scalars: ≈76–98 % of the prove time; RPO's \
+         {packing} in this table's build (on scalars, as profiled on the hash AIR: ≈76–98 % of the prove time; RPO's \
          inverse S-box makes the RPO suites' proof hash much slower). The \
          prove times compare proof-hash implementations more than AIRs; proof \
          bytes do not depend on the permutation's speed.\n\
@@ -1002,7 +1003,7 @@ pub fn markdown(shapes: &[StatementShape], rows: &[Measurement], machine: &str) 
          threshold `v·(t0 + t1·v)` in **one Goldilocks element** (stake \
          counted in coarse units so that it fits) and reads the ticket as \
          **one element** — an order-1 lottery in effect at realistic stake \
-         (review E-1 / L2: in LEPTA the order-2 term floors to 0). This \
+         (in LEPTA the order-2 term floors to 0). This \
          table's PoL is spec §7: a 64-bit value in limbs, `VRF_order = p^k` \
          with a multi-limb threshold and residue (O3), the ticket on \
          canonical digits (O1), four Merkle paths of depth 40 (the note in \
@@ -1012,8 +1013,8 @@ pub fn markdown(shapes: &[StatementShape], rows: &[Measurement], machine: &str) 
          - **Parameters.** This table's FRI parameters (log blowup \
          {LOG_BLOWUP}, {NUM_QUERIES} queries, {QUERY_POW_BITS}-bit query \
          grinding, GL³ challenges, arity 2, final polynomial of length 1) are \
-         plan 2a's untuned baseline, sized for no security level; plan 2c's \
-         calculator sizes them (queries against blowup and grinding, folding \
+         the untuned baseline, sized for no security level; the \
+         calculator (`pq-security`) sizes them (queries against blowup and grinding, folding \
          arity, final polynomial, cap). The baseline's estimate counts 36 \
          queries; its blowup, extension and grinding are not recorded here. \
          The proof systems differ too (Winterfell's single-trace AIR against \

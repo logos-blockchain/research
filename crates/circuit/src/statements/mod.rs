@@ -9,7 +9,7 @@
 //!
 //! The `prove_*` / `verify_*` functions and the `Prepared*` types here take
 //! any configuration of [`crate::CircuitConfig`]: with [`crate::suite_config`]
-//! they are the unbound plan 2b baseline (no §2.6 O6 binding; a byte input
+//! they are the unbound non-ZK baseline (no §2.6 O6 binding; a byte input
 //! enters only as its `bytes_to_elems` public values, which do not encode
 //! its length). Prover A's zero-knowledge proofs of the three statements,
 //! with the O6 binding (statement ID, suite, configuration, circuit digest,

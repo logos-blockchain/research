@@ -10,7 +10,7 @@
 //!   knowledge, a small hash circuit (a sponge and a 2-level Merkle path:
 //!   periodic columns, next-row reads, input and output ports, `Link`). In
 //!   zero knowledge too, a key derived afresh from the circuit verifies:
-//!   the preprocessed commitment's salts are public (R2).
+//!   the preprocessed commitment's salts are public.
 //! - A tampered use cell, a tampered public value and an out-of-range value
 //!   (the byte cases `256`, `p − 1`: the mutation inventory's `byte-range`,
 //!   `pq_circuit::mutations`) are rejected by `check`; a proof does not
@@ -692,7 +692,7 @@ macro_rules! suite_tests {
                 ));
             }
 
-            /// The ZK smoke test (handover 7): preprocessed columns, the
+            /// The ZK smoke test: preprocessed columns, the
             /// bus and the hiding PCS together, on the gate part
             /// (`mul_chain`) and on the hash part ([`hash_path`]: periodic
             /// columns, next-row reads, input and output ports, `Link`; on

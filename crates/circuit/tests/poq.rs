@@ -11,7 +11,7 @@
 //!   unconstrained (`< p` only, Q0); N1e `index = quota`, a selected quota
 //!   of `2^20`: rejected. A PoW ticket integer equal to the difficulty loses,
 //!   one below it wins (N3c, Q5).
-//! - L5: the limbs `(v_0 + 2^b, v_1 − 1, …)` of `pol_sl`, with a window they
+//! - Non-canonical slot limbs: the limbs `(v_0 + 2^b, v_1 − 1, …)` of `pol_sl`, with a window they
 //!   pass by the borrow chains alone (shown on the chains): rejected by the
 //!   limb range checks. A window slot with a limb `≥ 2^b` (the same
 //!   integer): rejected (O1).
@@ -41,7 +41,7 @@
 //!   malformed public inputs are an `Err` of the encoder, `prove_poq` and
 //!   `verify_poq`.
 //!
-//! The boundary, L5, role-flag, N1, N3, N4 and N5 cases are the mutation
+//! The boundary, slot-limb, role-flag, N1, N3, N4 and N5 cases are the mutation
 //! inventory's (`pq_circuit::mutations::poq`, one list with prover B's
 //! tests): they build the adversarial witness by changing witness values or
 //! public inputs, overriding hinted or witness wires

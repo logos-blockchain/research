@@ -337,7 +337,8 @@ fn p_big<S: Suite>() -> BigUint {
 fn vrf_order_is_p_to_the_ticket_limbs() {
     let gl = p_big::<GlP2>();
     let kb = p_big::<KbP2>();
-    // Review D1: k = 3 (Goldilocks, ≈ 2^192.0), 5 (KoalaBear, ≈ 2^154.9).
+    // k = 3 (Goldilocks, ≈ 2^192.0), 5 (KoalaBear, ≈ 2^154.9): the order-2
+    // term does not floor to 0 at realistic stake.
     assert_eq!(vrf_order::<GlP2>(), gl.pow(3));
     assert_eq!(vrf_order::<GlRpo>(), gl.pow(3));
     assert_eq!(vrf_order::<KbP2>(), kb.pow(5));

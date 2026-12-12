@@ -1,5 +1,5 @@
-//! Calculator v2: the resolutions of the proof-system review of 2026-12-10
-//! (V1 for soundness, Z for zero knowledge), on the current circuits (the
+//! Calculator v2's changes against an independent computation of the same
+//! figures (soundness and zero knowledge), on the current circuits (the
 //! air-opt instances) and the air-opt CSV's configurations.
 
 use pq_air::AirSuite;
@@ -92,14 +92,14 @@ fn kb_rpo_hash() -> pq_security::HashTerm {
 }
 
 // ---------------------------------------------------------------------------
-// S-3: the hash term composes additively (V1 § S-3).
+// The hash term composes additively.
 
 #[test]
 fn composed_level_goldilocks() {
     let gl = gl_rpo_hash();
     let c = composed_bits(129.0, &gl);
     assert!((127.99..=128.01).contains(&c), "{c}");
-    // The GL³ proven-JB headline: 131.41 algebraic composes to 128.40 (V1),
+    // The GL³ proven-JB headline: 131.41 algebraic composes to 128.40,
     // above the permutations' design level, which caps it.
     assert_eq!(composed_bits(131.411, &gl), 128.0);
     assert!(composed_bits(128.9, &gl) < 128.0);
@@ -122,8 +122,8 @@ fn composed_level_koalabear_is_capped() {
 }
 
 // ---------------------------------------------------------------------------
-// S-1: proven-JB on Goldilocks under the BCIKS20 Johnson curve bound
-// (V1 § Headline rows, § What restores 128 bits).
+// Proven-JB on Goldilocks under the BCIKS20 Johnson curve bound: the
+// headline rows, and what restores 128 bits.
 
 #[test]
 fn gl3_jb_headline_bciks20() {
@@ -145,7 +145,8 @@ fn gl3_jb_headline_bciks20() {
     assert!(near(r.algebraic_bits, 123.45, 0.01), "{}", r.algebraic_bits);
     assert_eq!(r.binding_term, BATCH_LABEL);
     assert!(!r.passes_128);
-    // R-1's zero-byte retune holds algebraically, not composed.
+    // The retune that adds grinding but no byte holds algebraically, not
+    // composed.
     let retuned =
         assess(&inst, &air_opt(7, 33, [0, 0, 13, 8, 16]), ext, &hash, &zk).expect("assess");
     let r = jb(&retuned);
@@ -173,12 +174,12 @@ fn gl3_jb_retuned_holds_composed() {
         "{report:?}"
     );
     assert!(report.passes_128);
-    // V1: q = 34 at 0/0/9/3/16 (128.03 composed).
+    // q = 34 at 0/0/9/3/16 (128.03 composed).
     assert_eq!(fri.num_queries, 34, "{fri:?}");
 }
 
 // ---------------------------------------------------------------------------
-// S-1 / R-2 and S-2 on KoalaBear (V1 § Headline rows, § S-2).
+// KoalaBear proven-JB: BCIKS20 reported next to DKT26, and DEEP charged `L²`.
 
 #[test]
 fn kb5_jb_reports_bciks20_next_to_dkt26() {
@@ -231,7 +232,7 @@ fn deep_is_charged_l_squared() {
 }
 
 // ---------------------------------------------------------------------------
-// F3: the exact proof-of-work credit; F1: the cap (V1 § Grinding credit).
+// The exact proof-of-work credit, and the cap.
 
 #[test]
 fn exact_pow_credit() {
@@ -304,7 +305,7 @@ fn pow_cap() {
 }
 
 // ---------------------------------------------------------------------------
-// Zero knowledge: the LogUp zero denominator (Z1), the factor 2 (Z2).
+// Zero knowledge: the LogUp zero denominator, the masking budget's factor 2.
 
 #[test]
 fn zk_logup_zero_denominator() {
@@ -365,7 +366,7 @@ fn zk_logup_zero_denominator() {
 
 /// A pin, expected to pass before v2 too: Plonky3's masking budget
 /// `h ≥ 2(q + D·points)` keeps its factor 2 (the unmasked quotient chunks
-/// read the trace at `x·g`, Z2).
+/// read the trace at `x·g`).
 #[test]
 fn masking_budget_factor_two() {
     let inst = pol::<KbP2>();
@@ -385,7 +386,8 @@ fn masking_budget_factor_two() {
 }
 
 // ---------------------------------------------------------------------------
-// S-4, S-1, S-5, S-9: what each figure rests on.
+// What each figure rests on: peer-reviewed or not, the bound, the
+// permutations' design level, the quantum estimate's limits.
 
 #[test]
 fn labels_name_their_basis() {
@@ -437,10 +439,10 @@ fn labels_name_their_basis() {
         assert_eq!(reports[1].label, jb_label);
         assert_eq!(reports[2].label, Regime::Conjectured.label());
     }
-    // S-3: the birthday events counted as one term.
+    // The birthday events counted as one term.
     assert!(COMPOSITION_LABEL.contains("additive"));
     assert!(COMPOSITION_LABEL.contains("counted once at the smallest"));
-    // S-5: the kb-rpo design level.
+    // The kb-rpo design level.
     const KB_RPO_NOTE: &str = "kb-rpo: 128 by the generic Rescue-Prime round formula, no \
                                third-party analysis (spec §1.1)";
     let kb_rpo = HashConfig::of_suite::<KbRpo>();
@@ -457,7 +459,7 @@ fn labels_name_their_basis() {
             "{note}"
         );
     }
-    // S-9: the quantum estimate's two limitations.
+    // The quantum estimate's two limitations.
     assert!(QUANTUM_LABEL.contains("not sponges over a public permutation"));
     assert!(QUANTUM_LABEL.contains("design level"));
 }

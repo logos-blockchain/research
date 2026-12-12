@@ -1,7 +1,7 @@
 //! The prepared statement circuits (`PreparedTransfer`, `PreparedPol`,
 //! `PreparedPoq`), in the four suites (release builds: they prove):
 //!
-//! - review Z13 / handover 6: each prepared key's preprocessed commitment is
+//! - The key depends on the statement and suite only: each prepared key's preprocessed commitment is
 //!   the one a fresh `Circuit::setup` of a separately built circuit gives
 //!   (the key depends on the statement and suite only, never on a witness),
 //!   and one prepared PoQ key verifies the proofs of three different
@@ -186,7 +186,7 @@ macro_rules! suite_tests {
             }
 
             /// One prepared key verifies the proofs of the three roles'
-            /// witnesses (Z13: the key does not depend on the witness).
+            /// witnesses (the key does not depend on the witness).
             #[test]
             #[cfg_attr(debug_assertions, ignore = "proving: release builds only")]
             fn prepared_poq() {

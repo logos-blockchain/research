@@ -238,7 +238,7 @@ collisions on different inputs are generic collisions with the bounds above.
 
 ### 1.5 Domain separation from proof-system hashing
 
-The proof systems that prove these statements (plan 2) hash with the same permutation
+The proof systems that prove these statements (§12 and prover A) hash with the same permutation
 `P`: Merkle commitments (leaves and 2-to-1 nodes) and the Fiat–Shamir sponge. Generic
 collision and preimage bounds would survive a shared input space, but a zero-knowledge
 proof in the random-oracle model programs the Fiat–Shamir oracle, and a simulator
@@ -361,7 +361,8 @@ with, in this order:
    ID, suite, configuration, circuit digest, byte inputs), exactly as absorbed, length
    prefixes included;
 2. `a`: the attempt counter, one element: `0` for the first attempt of a proof, then
-   `1, 2, …` for each retry of the replay-and-retry loop (security review Z1, Z4);
+   `1, 2, …` for each retry of the replay-and-retry loop (`α` in a proper subfield,
+   `ζ` in the trace domain or the LDE coset);
 3. the public values: the proof's public-value vector, as Plonky3 absorbs it (§2.6 O6,
    note item 8);
 4. the witness: the circuit's witness vector, in the circuit's fixed order. For ZKTransfer and PoL it holds the items of §6.2 and §7.2 in table order
@@ -492,7 +493,7 @@ the children's 32-byte seeds, hence their keys, are distinct except with probabi
 only for its key; and every bulk-stream element once, either as a fork seed (item 3) or
 a ChaCha12 key or as one random value: an opened salt reveals salts only, never a seed,
 a key or the root. The verifying key's preprocessed commitment is not part of an
-attempt: it is built with public salts (plan 2c handover item 1, R2), which hide nothing
+attempt: it is built with public salts, so that a verifier rebuilds the key, which hide nothing
 (the preprocessed columns hold no secret). Its configuration takes hedge generators, no
 bulk generator, as items 2–4 do (`from_rng`, the FRI MMCS's forked by Plonky3's clone),
 from a *public root*: the hedge stream of `[|id|] ‖ bytes_to_elems(id) ‖ [|suite|] ‖
@@ -519,8 +520,9 @@ keystream bytes), once per call:
 Prover A's zero knowledge is therefore statistical up to these generators' advantages:
 the written zero-knowledge proof owes one PRG term per ChaCha12 key of the hiding PCS
 and one term per bulk generator of a proof (counter mode's PRF advantage or ChaCha12's
-PRG advantage, above), on top of the statistical terms (D4, Z1, Z4). A prover that
-draws the masks from its bulk streams directly (prover B, plan 3) has no hiding-PCS
+PRG advantage, above), on top of the statistical terms (D4, and the retry loop's two
+events). A prover that draws the masks from its bulk streams directly (prover B, §12)
+has no hiding-PCS
 ChaCha12 term.
 
 **Zero-knowledge accounting (D4; informative).** The target is checked per proof and per
@@ -532,7 +534,7 @@ degrades by the factor `Q_P·q`, paid from the salt margin `s − log2 L − 128
 calculator (`pq-security`) reports per configuration: 40.95 bits on Goldilocks and 3.95
 bits on KoalaBear at the largest `L` of the benchmark matrix. The events the retry loop
 excludes (`α` in a proper subfield of the extension, `ζ` in the trace domain or the LDE
-coset; security review Z1, Z4) are handled by rejection sampling: a released proof's `α`
+coset) are handled by rejection sampling: a released proof's `α`
 and `ζ` are random-oracle outputs conditioned on the good set, the distribution a
 simulator samples and programs, and the attempt count is not in the proof, so these
 events cost no statistical distance. The one residual is the abort after the retry
@@ -576,8 +578,8 @@ public hashing (leaves, nodes and the transcript, which the verifier recomputes 
 simulator programs), and the RNG hedge and the counter-mode blocks (secret inputs). Leaves, nodes and the transcript
 need not be separated from each other: all three are the proof's public random-oracle
 uses, which the verifier recomputes and the zero-knowledge simulator programs as one
-oracle; the secret data in leaves (trace rows) are hidden by their salts (security
-review D4), not by separation. The remaining coincidences need a permutation output (a
+oracle; the secret data in leaves (trace rows) are hidden by their salts (D4), not by
+separation. The remaining coincidences need a permutation output (a
 sponge capacity after a block, or a digest `l`, `r` of a node) to hit a starting
 capacity of another group: a proof sponge's later capacity or a node's `l` hitting an
 S1/S2 capacity, a statement sponge's later capacity hitting a proof starting capacity,
@@ -602,7 +604,7 @@ input of one group equal to one of `E` inputs evaluated by another has probabili
 2) assumes this separation, with these terms (reserved capacities, a reserved sponge
 lane and a reserved compression lane), rather than an independent permutation instance.
 No statement uses the four proof tags (`crates/statements/tests/permutations.rs` checks
-every hash of the three checkers). The wiring into the prover is plan 2's.
+every hash of the three checkers). The wiring into the prover is the proof system's.
 
 ## 2. Encodings
 
@@ -736,10 +738,8 @@ the quota of another role is rejected by Q0 (`PublicOutOfRange`, §8.5).
 The reference implementation checks the statements over integers and typed values, which
 makes several conditions implicit: a value is a `u64`, a sum a `u128`, a hash input has
 the length and the zero lanes of its definition. A circuit computes in `F_p` and must
-enforce each of them. The obligations O1–O6 bind the AIR and the proof system (plan 2).
-Each states the attack it prevents, with the finding IDs of the internal security
-review of the statement layer, and the negative tests plan 2
-implements: witnesses, traces or proofs that a careless AIR or verifier accepts and that
+enforce each of them. The obligations O1–O6 bind the AIR and the proof system. Each
+states the attack it prevents and the negative tests the implementation runs: witnesses, traces or proofs that a careless AIR or verifier accepts and that
 must be rejected. The native checkers cannot express most of them, since their types
 exclude them; they are tests of the AIR and of the verifier.
 
@@ -773,7 +773,7 @@ not a comparison of field elements: on Goldilocks every element is below `2^64`,
 range-checking `[c] − [a] − 1` to 64 bits accepts everything. Elements are compared by a
 borrow chain on their canonical limbs.
 
-**O1. Canonical decomposition (E-2 / L3, E-5, T2, L5).** In a circuit, an element read
+**O1. Canonical decomposition.** In a circuit, an element read
 as an integer is decomposed into limbs *and* the decomposition is proven canonical, i.e.
 the integer it denotes is `< p`, as circom's `Num2Bits_strict` / `AliasCheck` do
 (`misc/comparator.circom:15-16`). Range-checking the limbs alone is unsound: on
@@ -788,17 +788,17 @@ check to `w` bits with `2^w < p` is already canonical. The complete list:
 
 | Where | Integer | Obligation | If omitted |
 |---|---|---|---|
-| digest order (§2.3): P4, P5, Q4 (unspent) | every compared element of `low_nf`, `nf`, `next_nf` | canonical, `< p` | a spent note proves non-membership (below); soundness-critical (E-5) |
-| ticket integer (§2.4): P2, Q4 (lottery); PoW ticket (§8.4): Q5 | the first `k` elements `[d_i]` | canonical, `< p` | a non-canonical read only raises `ticket_int`, by `≥ p^{i+1}`, which never wins more (E-5); required so that the ticket integer is a function of the digest |
-| 64-bit integers (§2.1): `value_i`, `value'_j`, `value`, `slot`, `pol_sl`, the window slots, `reward_value` | 2 / 4 limbs | each `< 2^b` | inflation (O2); many encodings of `pol_sl` (§8.5 Range, L5) |
+| digest order (§2.3): P4, P5, Q4 (unspent) | every compared element of `low_nf`, `nf`, `next_nf` | canonical, `< p` | a spent note proves non-membership (below); soundness-critical |
+| ticket integer (§2.4): P2, Q4 (lottery); PoW ticket (§8.4): Q5 | the first `k` elements `[d_i]` | canonical, `< p` | a non-canonical read only raises `ticket_int`, by `≥ p^{i+1}`, which never wins more; required so that the ticket integer is a function of the digest |
+| 64-bit integers (§2.1): `value_i`, `value'_j`, `value`, `slot`, `pol_sl`, the window slots, `reward_value` | 2 / 4 limbs | each `< 2^b` | inflation (O2); many encodings of `pol_sl` (§8.5 Range) |
 | `excess_value` (§2.5) | 3 / 5 limbs | each `< 2^b` | inflation (O2) |
 | `index`, the selected quota (Q2) | one element | `< 2^20`; `index < quota(role)` as `quota(role) − index − 1 < 2^20`, sound since both are `< 2^20` and `2^21 ≤ p` | unbounded quota |
 | `t0`, `t1`, `pol_t0`, `pol_t1`, `pow_blend_difficulty` (§2.5; P0, Q0) | 6 / 10 limbs | each `< 2^b`, and the value `< VRF_order` by a borrow chain against the constant limbs of `VRF_order` | a statement the native checkers reject |
-| threshold residue `r` (O3) | `m`-bit limbs | `r < VRF_order` by a borrow chain | every note wins every slot (O3, E-2 / L3) |
+| threshold residue `r` (O3) | `m`-bit limbs | `r < VRF_order` by a borrow chain | every note wins every slot (O3) |
 | quotient `q` (O3) | `m`-bit limbs | `q < 2^128` | the columns of `q · V` are unbounded |
 | multiplication limbs (O3) | the `m`-bit limbs of `v`, `t0`, `t1`, `q`, `r`, `[d_i]`, `pow_blend_difficulty`, with `m` dividing `b` (16 on Goldilocks, 8 on KoalaBear) | each `< 2^m`; each encoding limb split on its own, `e = Σ_j x_j · 2^{mj}`; each `[d_i]` split canonically | a wrapped product, or a 64-bit recomposition that aliases (O3) |
 | product and radix-conversion carries (O3) | one per column | range-checked to the column's bound (O3) | any threshold (O3) |
-| C5 carries (O2) | one per column | `c_k ∈ [−8, 7]` | any balance (O2, T2) |
+| C5 carries (O2) | one per column | `c_k ∈ [−8, 7]` | any balance (O2) |
 | comparisons: Q1 (`pol_sl − first`, `last − pol_sl`), `ticket_int < r` (P2, Q4), `ticket_int < pow_blend_difficulty` (Q5), `r < VRF_order`, the public values `< VRF_order` (P0, Q0), the per-element comparisons of the digest order (P4, P5, Q4; gadget below), the KoalaBear `hi ≤ 0x7f00` above; `index < quota(role)` (Q2, one element, above) | borrow chains: one borrow per limb | each borrow a bit; the difference limbs range-checked; the last borrow 0, or an output bit (P5 and Q4 disjunctions; Q4, Q5 role check; above) | a slot outside the window (Q1), a losing ticket that wins, a spent note unspent (P5, Q4) |
 | radix conversion, ticket ↔ threshold (O3) | `ticket_int` in `m`-bit limbs | the exact identity `ticket_int = Σ_{i<k} [d_i] · p^i` | any ticket integer |
 
@@ -840,7 +840,7 @@ element below `2^32 − 1`). (N1b) An element of the lottery ticket decomposed a
 `[a_0] > [b_0]` and `[a_1] < [b_1]`, and the deciding index claimed to be 1: `a < b` is
 rejected (P4, P5, Q4). (N1e) `index = quota(role)`: rejected (Q2).
 
-**O2. ZKTransfer integers (T2).** C1, C4 and C5 of §6.5 are proven limb-wise, with the
+**O2. ZKTransfer integers.** C1, C4 and C5 of §6.5 are proven limb-wise, with the
 `L` limbs (2 / 4) of every value range-checked to `b` bits (§2.1):
 
 - C1, C4: `(1 − a_i) · value_{i,k} = 0` and `(1 − b_j) · value'_{j,k} = 0` for every
@@ -878,7 +878,7 @@ equations and carries that satisfy the single field equation: rejected. (N2c)
 `Σ_j value'_j = Σ_i value_i + 1`, with each carry the field solution of its column:
 rejected.
 
-**O3. Lottery threshold and ticket comparisons (E-2 / L3).** `V = VRF_order = p^k` is
+**O3. Lottery threshold and ticket comparisons.** `V = VRF_order = p^k` is
 not the order of the circuit field. With `t0`, `t1` the public constants (`< V`, P0 /
 Q0) and `v` the note value, the threshold of §4.2 is proven by:
 
@@ -971,7 +971,7 @@ is the field solution of its equation, outside its range: rejected. (N3c)
 multiplication-limb split of a value across two encoding limbs (a 64-bit recomposition)
 that aliases modulo `p`: rejected.
 
-**O4. Constant lanes (H2).** Every lane that the hash definitions of §1.2–§1.4 fix is a
+**O4. Constant lanes.** Every lane that the hash definitions of §1.2–§1.4 fix is a
 constant of the AIR (preprocessed or fixed by the constraints), never a witness value:
 
 - (a) the initial capacity of every sponge: `state[0] = n`, the input length of the
@@ -1063,7 +1063,7 @@ and `lottery_ticket_capacity_not_carried_rejected` (h); `tests/poq.rs`
 `leader_padding_rejected` (f), `key_nullifier_tail_lane_rejected` and
 `pow_ticket_tail_lane_rejected`.
 
-**O5. Digest equality and distinctness (T6).**
+**O5. Digest equality and distinctness.**
 
 - Every equality of digests compares all `D` elements: C3
   (`a_i · (root_{i,e} − tx_cm_root_e) = 0` for every `e < D`), P1, P3, Q3 (registered),
@@ -1089,7 +1089,7 @@ rejected. (N5b) `next_nf` zero except in its last element, with `nf > next_nf`: 
 by P5. (N5c) Two active inputs with equal nullifiers: rejected (C2); two active
 nullifiers that differ in one element only: accepted.
 
-**O6. Transcript (T3, E-4).** Before its first challenge, the Fiat–Shamir transcript of
+**O6. Transcript.** Before its first challenge, the Fiat–Shamir transcript of
 a proof absorbs:
 
 - the statement ID (the relation and its version) and the suite (§1.1);
@@ -1172,7 +1172,7 @@ them (next note). The public values of the proof are the public inputs and outpu
 §2.5, so items 1–5 and Plonky3's absorptions together cover the list above.
 
 *Scope.* The binding is prover A's, the zero-knowledge
-product path. The non-ZK configurations of plan 2b (the suite's own proof hash, and the
+product path. The non-ZK configurations (the suite's own proof hash, and the
 Keccak test configuration) stay unbound: they are the like-for-like benchmark baseline,
 pinned byte for byte, and are not a product path. A byte input reaches their proofs
 only as its public-value elements, which do not encode its length. Prover B (§12)
@@ -1230,7 +1230,7 @@ configurations share a transcript. Domain separation from statement hashing (§1
 property of the inputs of `P` and does not involve Keccak.
 
 The Fiat–Shamir-compiled proof system must be simulation-extractable, at least
-simulation-sound with `msg` part of the statement (plan 2 prover, plan 3 prover).
+simulation-sound with `msg` part of the statement (prover A and prover B alike).
 
 *Attack.* An output that is not absorbed before a challenge can be chosen after it (the
 "Frozen Heart" class): a prover fixes any nullifier, commitment or `excess_value`.
@@ -1568,7 +1568,7 @@ panics).
   | selection randomness (§8.4) | `SELECTION_RANDOMNESS_V1` | `SE + 1 + D` | 8 | 1 | 16 | **2** |
   | key nullifier (§8.4) | `KEY_NULLIFIER_V1` | `D` | 4 | 1 | 9 | 1 |
 
-  Against `SE` = 2 / 5 (before review D2), exactly one derivation per field costs one
+  Against `SE` = 2 / 5 (the earlier secret length), exactly one derivation per field costs one
   more permutation (bold): the entropy contribution on Goldilocks (8 → 9 elements,
   `R = 8`; PoL) and the selection randomness on KoalaBear (15 → 16, `R = 15`; PoQ).
   `crates/statements/tests/permutations.rs` measures every row on the checkers. The
@@ -2121,14 +2121,14 @@ quota, role). Of Q3–Q5 only the one of the selected role is checked.
 - **Range.** `pol_sl` and `value` are 64-bit integers by type; the circom range-checks
   `pol_sl` only through Q1 and `value` not at all. In a circuit every limb is
   range-checked to its limb width (as in §7.5); `index` and the selected quota through
-  Q2. For `pol_sl` this is a soundness condition (L5): `pol_sl` is private and is
+  Q2. For `pol_sl` this is a soundness condition: `pol_sl` is private and is
   hashed as its limbs into the lottery ticket and, for the Leader role, into `x`.
   Without the range checks, the limbs of `pol_sl` are bound only by the borrow chains of
   Q1, and many limb vectors pass: e.g. `(v_0 + 2^b, v_1 − 1, …)` for the slot
   `(v_0, v_1, …)`, the same integer, passes both chains when `v_1 ≥ 1`,
   `v_0 < first_0` and `v_0 ≤ last_0` (the limbs of the window). Each such vector has its
   own ticket, which a prover grinds to win, and its own key nullifiers, which give an
-  unbounded Leader quota. Negative test (plan 2): that limb vector, with such a window,
+  unbounded Leader quota. Negative test (of the AIR): that limb vector, with such a window,
   is rejected.
 
 *Note (non-normative).* `build_poq(rng, role)` builds an honest instance of `role`:
@@ -2326,7 +2326,7 @@ takes every public signal, outputs included.
 What each statement makes public, what it keeps hidden, under which conditions, and the
 sampling rules these conditions need. A statement hides its witness only if its proof
 is zero-knowledge; the proof system's conditions (hiding commitments and salts, mask
-randomness, lookups) belong to plan 2 and are not restated here. This section states
+randomness, lookups) belong to the proof system (§12 for prover B) and are not restated here. This section states
 what the statements add: which public values are functions of which secrets, and how
 much entropy these secrets must carry. Bits are classical; as in §1.2, every figure
 above 128 is a generic figure, claimed at 128, the design level of the permutations.
@@ -2368,7 +2368,7 @@ linking some output of `T`, where one guess can be tested against all `T` (§5.2
 | A nullifier is unlinkable to its commitment, and the spent note stays hidden | `nf_key` | `SE · log2 p`, claimed 128 | `SE · log2 p − log2 T` (§5.2) | `nf_key` secret; the cold-staking node links (§11.4) | 26, 27, 46 |
 | PoL: the note, its set, value and keys stay hidden; entropy contributions are unlinkable across slots and to the note | `staking_sk` (the entropy contribution; no other output depends on the note) | `SE · log2 p`, claimed 128 | `SE · log2 p − log2 T` (§5.2) | `staking_sk` secret; the cold-staking node links (§11.4) | 48 |
 | PoQ Core and Leader: the key nullifier is unlinkable to the key; the role and `index` stay hidden | `core_sk` (Core), `staking_sk` (Leader) | `SE · log2 p`, claimed 128 | Core: against the `M` registered keys (the `zk_id` under `core_root` are public), `SE · log2 p − log2 M`, 172 / 165.9 at `M = 2^20`. Leader: against the `stake_pk` pool, the bound of §5.2; a guess tested against `T` observed key nullifiers directly needs their `index` and `pol_sl` too, so it costs no less | R4 | 50 |
-| PoQ Pow: the same | `pow_nonce` | `SE · log2 p`, claimed 128 | against `N` Pow-role nodes: `SE · log2 p − log2 N` | R4, R5; without R5 the entropy of `pow_nonce` (Z6) | 51 |
+| PoQ Pow: the same | `pow_nonce` | `SE · log2 p`, claimed 128 | against `N` Pow-role nodes: `SE · log2 p − log2 N` | R4, R5; without R5 the entropy of `pow_nonce` is unspecified | 51 |
 
 The role is never hashed (§8.4): a key nullifier reveals its role only to a holder of
 its key. The figures are those of a generic search; algebraic (CICO) attacks work one
@@ -2421,7 +2421,7 @@ secure source (the OS entropy, or a CSPRNG seeded from it).
   nullifier per index (§8.4). The one sharing allowed is the wallet default
   `staking_sk = nf_key` (cold staking, `stake_pk = pk`, §5.2), which links the note to
   its staking key by design; it is the reason `pk` and `stake_pk` share `KDF`.
-  (Review Z7 offers a separate DST for `zk_id` instead; this specification keeps the
+  (A separate DST for `zk_id` would also separate them; this specification keeps the
   circom derivation and makes the separation a sampling rule.)
 - **R5. `pow_nonce`** is uniform on `F_p^{SE}` for every attempt of the PoW search:
   either `SE` fresh uniform elements per attempt, or attempt `j` is `s + [j, 0, …, 0]`
@@ -2432,7 +2432,7 @@ secure source (the OS entropy, or a CSPRNG seeded from it).
   `≤ q/p^{SE}` after `q` hashes, `≤ q · N/p^{SE}` against `N` nodes. Without the rule
   an observer enumerates the node's range, keeps the winners, computes their key
   nullifiers for every `index < pow_quota` and matches them: this reveals the Pow role,
-  links the node's messages and lets the observer use up its quota (review Z6).
+  links the node's messages and lets the observer use up its quota.
 - **Keys.** `spending_sk`, `staking_sk` and `core_sk` are uniform on `F_p^{SE}`, or
   derived from a seed by a function indistinguishable from uniform; the bounds of §5.2
   assume it. Each of the `SE` elements is sampled, from a uniform or a seed-derived
@@ -2479,8 +2479,8 @@ secure source (the OS entropy, or a CSPRNG seeded from it).
   the Operation that creates them and their output number, so their commitments hide
   nothing the Operation does not state, by upstream design. The leader reward note is
   not one of them: its nonce derives from the slot and `reward_randomness` (R3).
-- **Proof level.** Every claim assumes the zero-knowledge of the proof, which plan 2
-  establishes (the security review's §3 rows 53–57 and findings Z1–Z4, Z8).
+- **Proof level.** Every claim assumes the zero-knowledge of the proof, which the proof
+  system establishes (§1.5 for prover A's randomness, §12.6 for prover B).
 
 ## 12. Prover B
 
@@ -2765,7 +2765,7 @@ on every row of `H` (the next row of the last being row 0):
   `φ` up to an additive constant); it is not the closing check.
 
 `φ(row |H| − 1) = −Σ_j g_j(row |H| − 1)`, in general not 0, and no partial sum is
-published (security review Z2). The LogUp columns are `EF` columns, opened at `ζ`; the accumulator also
+published (a published terminal would fingerprint the private range-checked limbs). The LogUp columns are `EF` columns, opened at `ζ`; the accumulator also
 at `ζ·g`. The constraints are appended after the AIR's: the fraction columns', the
 transition, the boundary. If a fingerprint is zero on some row, the prover restarts
 (below). An AIR without bus interactions draws no LogUp challenge and commits no
@@ -2836,7 +2836,7 @@ H′ ∪ K` (step 9). After `MAX_ATTEMPTS = 8` rejected attempts the prover retu
 
 - `ζ ∈ H` would open the unmasked trace (`Z_H(ζ) = 0`) and `ζ ∈ K` makes the DEEP
   quotient undefined at an evaluation point; HAK takes `z ∉ D ∪ H` (Protocol 1). B rejects
-  all of `H′ ∪ K` (as prover A, security review Z4), with probability `(T + |K|)/|EF|` per attempt.
+  all of `H′ ∪ K` (as prover A), with probability `(T + |K|)/|EF|` per attempt.
   The simulator samples `ζ` from the same good set, so the restart costs only the abort
   term `Pr[bad]^8`.
 - A zero LogUp fingerprint makes the trace unprovable (HAK, Appendix A): the restart
@@ -2850,7 +2850,8 @@ H′ ∪ K` (step 9). After `MAX_ATTEMPTS = 8` rejected attempts the prover retu
   batching randomness: `R_EF` is a uniform element of `EF[X]_{<T}`, added with
   coefficient 1, not base columns combined by a challenge. Prover A's retry on a
   batching challenge in a proper subfield (Plonky3's randomizer is base columns combined
-  by the FRI challenge, security review Z1) has no counterpart in B.
+  by the FRI challenge, so a challenge in a proper subfield masks a subspace only) has
+  no counterpart in B.
 
 #### Randomness (refines §12.5)
 

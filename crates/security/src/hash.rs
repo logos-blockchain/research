@@ -1,5 +1,5 @@
 //! The hash term: the proof-hash configuration's contribution to soundness,
-//! derived from the configuration (security review §4.5, S3), never taken as
+//! derived from the configuration (security review §4.5), never taken as
 //! an input.
 //!
 //! **Convention.** A generic collision bound over a set of size `N` (the
@@ -19,7 +19,7 @@
 //!   probability `≤ 1/p^k`, so `k·log2 p` per query; with `W = 2D` (Plonky3's
 //!   `TruncatedPermutation` examples) nothing is fixed and binding rests on a
 //!   meet-in-the-middle between forward hashes and inverse chains, at the
-//!   digest's birthday bound (security review S3);
+//!   digest's birthday bound (124 bits for Plonky3's KoalaBear examples);
 //! - the IV hit of spec §1.5: a permutation output hitting one of at most
 //!   `16p + 1 ≤ 17p` starting capacities, `≤ 17/p^{D−1}` per query.
 //!
@@ -100,8 +100,8 @@ pub struct HashTerm {
 }
 
 impl HashConfig {
-    /// The proof hash of suite `S` as prover A runs it (spec §1.5, review
-    /// S3): [`Self::of_config`] at the suite's width and digest (prover A's
+    /// The proof hash of suite `S` as prover A runs it (spec §1.5):
+    /// [`Self::of_config`] at the suite's width and digest (prover A's
     /// two shapes, 12 / 4 on Goldilocks and 24 / 9 on KoalaBear).
     ///
     /// # Panics
@@ -146,7 +146,7 @@ impl HashConfig {
     }
 
     /// Plonky3's KoalaBear example and test configuration (security review
-    /// §4.5, S3): width 16, an 8-element digest, capacity 8,
+    /// §4.5): width 16, an 8-element digest, capacity 8,
     /// `TruncatedPermutation` with `W = 2D`. Never benchmarked; it fails 128.
     pub const fn plonky3_koalabear_example() -> Self {
         Self {
@@ -219,7 +219,7 @@ impl HashConfig {
 }
 
 /// What suite `name`'s permutation's 128-bit design level rests on (spec
-/// §1.1; S-5 of the proof-system review of 2026-12-10 for kb-rpo).
+/// §1.1; for kb-rpo a design-level claim, with no third-party analysis).
 fn design_note(name: &str) -> &'static str {
     match name {
         "gl-p2" => "gl-p2: 128 by the Poseidon2 round numbers, with margin (spec §1.1)",

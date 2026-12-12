@@ -42,7 +42,8 @@ fn mod_floor(x: &BigInt, m: &BigUint) -> BigUint {
 // ---------------------------------------------------------------- constants
 
 /// Pinned hex: the output of `python3 scripts/lottery_constants.py`.
-/// Goldilocks `VRF_order = p^3`, KoalaBear `p^5` (review D1).
+/// Goldilocks `VRF_order = p^3`, KoalaBear `p^5` (the least `k` whose `t1`
+/// floor stays negligible at realistic stake, below).
 const GL_T0: &str = "8adc5a7a106312e7c452375836769e7ca39841ddcd70943";
 const GL_T1: &str = "25a9279c0eb3fb051d88cdb7e86982d43c6846b4addde6";
 const KB_T0: &str = "42c2a3165c2a2ce5ba6744771b2ccf66ab16d3";
@@ -101,7 +102,7 @@ fn lottery_constants_formula_all_suites() {
 }
 
 /// `⌊t1_constant / S²⌋ > 0` for every 64-bit `S` (`t1_constant > (2^64 − 1)²`),
-/// so the order-2 term never vanishes (review E-1): at the hard cap 10^19 and at
+/// so the order-2 term never vanishes (stake is counted in LEPTA): at the hard cap 10^19 and at
 /// `u64::MAX`, `t1_pub = VRF_order − ⌊t1_constant / S²⌋` is not reduced to 0.
 fn t1_never_floors_to_zero<S: Suite>() {
     assert!(t1_constant::<S>() > BigUint::from(u64::MAX).pow(2));
@@ -145,7 +146,7 @@ fn threshold_of_zero_is_zero_all_suites() {
 
 /// For `v = S/20`, `threshold / VRF_order` is within a relative `1e-6` of
 /// `φ_f(1/20) = 1 − (1−f)^(1/20)`, at the small `STAKE` and at every realistic
-/// stake in LEPTA (review E-1: with `VRF_order = p^2 / p^4` it was `8.5e-4` from
+/// stake in LEPTA (with `VRF_order = p^2 / p^4` it was `8.5e-4` from
 /// `S = 10^18`). Reference in `f64`, as `−expm1(ln_1p(−f) / 20)` (no
 /// cancellation); the order-2 Taylor error at `α = 1/20` is about `−4.8e-7`
 /// relative, and the integer floors add at most `3.1e-9` (KoalaBear, `S = 10^19`).
@@ -199,7 +200,7 @@ fn threshold_wraps<S: Suite>() {
 
 /// The wrap point, the second zero `t0 / ⌊t1_constant/S²⌋` of
 /// `v·t0 − v²·⌊t1_constant/S²⌋`, is `2/−ln(1−f) · S ≈ 59.0·S` within a relative
-/// `1e-5` for every stake tested, up to the hard cap (review E-3: with
+/// `1e-5` for every stake tested, up to the hard cap (with
 /// `VRF_order = p^2 / p^4` it moved with `S`, to 69.9·S on KoalaBear at 10^17).
 fn wrap_point_is_59_s<S: Suite>() {
     let want = 2.0 / -(-1.0f64 / 30.0).ln_1p();

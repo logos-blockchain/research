@@ -7,32 +7,37 @@
 //!
 //! - **Soundness** ([`assess`]): three regimes ([`Regime`]). The algebraic
 //!   level of a regime is the minimum over labelled round-by-round terms
-//!   `−log2 ε_r + credit(g_r)` (security review §4, S6; 2024/1553 Thm 1–2):
+//!   `−log2 ε_r + credit(g_r)` (each grinding site credits only its own
+//!   round; security review §4; 2024/1553 Thm 1–2):
 //!   constraint combination (ALI, no grinding site), DEEP (`ood`), the
 //!   opening batch (`batch`), each FRI fold round (`commit`), the queries
 //!   (`query`), LogUp (`lookup`). The reported level composes it with the
 //!   hash term additively, as the Fiat–Shamir bound does
-//!   ([`composition`], proof-system review 2026-12-10, S-3). The term
-//!   formulas are Plonky3's own (`p3-security` at the pinned revision) apart
-//!   from what this crate adds or replaces (security review §6C; proof-system
-//!   review 2026-12-10):
+//!   ([`composition`]: the hash term is a sum term of the Fiat–Shamir bound,
+//!   not a minimum). The term formulas are Plonky3's own (`p3-security` at
+//!   the pinned revision) apart from what this crate adds or replaces
+//!   (security review §6C):
 //!   - `log2 |F|` is floored ([`Extension::modulus_bits`]: GL² is 127);
 //!   - the hash term is derived from the proof-hash configuration
 //!     ([`HashConfig`]), never taken as an input, and composed additively;
 //!   - a `g`-bit grind is credited `log2 p − log2(⌊(p − 1)/2^g⌋ + 1)` bits
-//!     ([`pow::credit_bits`], F3), and `g` is capped where an honest witness
-//!     always exists ([`pow::max_pow_bits`], F1);
+//!     ([`pow::credit_bits`]: exact, not `g`), and `g` is capped where an
+//!     honest witness always exists ([`pow::max_pow_bits`]: KoalaBear's
+//!     one-element witness);
 //!   - the multi-height penalty `log2(a/(a−1))` on the fold term when the FRI
-//!     inputs have several heights (security review S9);
+//!     inputs have several heights (Plonky3's FRI bounds assume one committed
+//!     height);
 //!   - batching with the powers of one challenge, as Plonky3 batches both the
-//!     constraints and the openings (S10): the formulas charge `C` and `N − 1`;
+//!     constraints and the openings: the formulas charge `C` and `N − 1`; or,
+//!     for prover B's independent batching, one count ([`regimes`],
+//!     *Batching*);
 //!   - the ZK-randomized shape: the committed height `2h`, the doubled
-//!     quotient chunks and the random codewords in the batch (S11);
-//!   - in the proven Johnson regime, DEEP charged `L²` (2024/1553 Thm 2,
-//!     S-2), LogUp charged `L` like ALI, and on Goldilocks the batch and fold
-//!     terms at the BCIKS20 Johnson curve bound ([`JbBound`], S-1);
+//!     quotient chunks and the random codewords in the batch;
+//!   - in the proven Johnson regime, DEEP charged `L²` (2024/1553 Thm 2),
+//!     LogUp charged `L` like ALI, and on Goldilocks the batch and fold
+//!     terms at the BCIKS20 Johnson curve bound ([`JbBound`]);
 //!   - the LogUp count tight: the row-0 tuples once, the per-row tuples on
-//!     the `h` rows before the ZK doubling (A2);
+//!     the `h` rows before the ZK doubling;
 //!   - the quantum estimate ([`quantum`]) and the zero-knowledge terms ([`zk`]).
 //! - **Tuning** ([`tune`]): the fewest queries, then the least grinding work,
 //!   that compose to 128 bits in a regime, confirmed by [`assess`], or
@@ -316,7 +321,7 @@ impl Grinding {
     /// Checks the difficulties prover A's transcripts demand (`recorded`,
     /// read from the batch STARK's, the FRI PCS's and FRI's interaction
     /// patterns) against the ones this report credits
-    /// (`GrindingBudget::check`, security review S6).
+    /// (`GrindingBudget::check`: each site credits only its own round).
     ///
     /// # Errors
     ///
@@ -439,8 +444,8 @@ impl Regime {
     pub const ALL: [Self; 3] = [Self::ProvenUdr, Self::ProvenJb, Self::Conjectured];
 
     /// The label printed with a figure of this regime on `field`: proven-JB
-    /// names the field's [`JbBound`] (proof-system review 2026-12-10, S-1,
-    /// S-4).
+    /// names the field's [`JbBound`] (which bound, and whether it is
+    /// peer-reviewed).
     pub const fn label_for(self, field: BaseField) -> &'static str {
         match (self, JbBound::for_field(field)) {
             (Self::ProvenUdr, _) => UDR_LABEL,
@@ -463,7 +468,7 @@ impl Regime {
 }
 
 /// The proximity bound the proven-JB regime charges the opening batch and
-/// each fold round with (proof-system review 2026-12-10, S-1, R-1, R-2).
+/// each fold round with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JbBound {
     /// BCIKS20's Johnson-regime correlated agreement for curves

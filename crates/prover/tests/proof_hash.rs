@@ -14,7 +14,7 @@
 //!   `[len, tag(PROOF_LEAF_V1)]` and the transcript's
 //!   `[0, tag(PROOF_TRANSCRIPT_V1)]`; a proof of work of `0` bits touches
 //!   nothing and accepts only the witness `0`.
-//! - `config_matches_design` (review S3): width, digest, capacity, rate
+//! - `config_matches_design`: width, digest, capacity, rate
 //!   `R − 1` and the reserved and zero lanes per suite, at the type level.
 //! - With real proofs (release builds only), under a non-ZK and a hiding
 //!   configuration built from these types:
@@ -423,7 +423,7 @@ fn pow_zero_bits<S: Suite, const W: usize, const D: usize>() {
 }
 
 // ---------------------------------------------------------------------------
-// Type level (review S3)
+// Type level: the design's sizes
 
 struct Design {
     width: usize,

@@ -2,7 +2,8 @@
 //! one pair of challenges `(α, β)` from the extension field `EF`, fraction
 //! columns grouped by degree ([`LogUpLayout`]), and one running-sum
 //! accumulator that starts at 0 on the first row and wraps back to 0 after
-//! the last: no partial sum is published (review Z2).
+//! the last: no partial sum is published (a published terminal would
+//! fingerprint the private range-checked limbs).
 //!
 //! # The argument
 //!

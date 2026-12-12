@@ -1,4 +1,4 @@
-//! The quantum estimate (security review §4.6, S4): reported, not binding.
+//! The quantum estimate (security review §4.6): reported, not binding.
 //!
 //! A Fiat–Shamir attacker searches for a transcript prefix whose proof of
 //! work is valid and whose challenge is bad: the good fraction is `2^−g·ε`,
@@ -16,8 +16,7 @@
 //! grinding" is withdrawn: it would report 120 for 112 algebraic + 16
 //! grinding bits, where this gives 64.
 //!
-//! Two limitations, stated in the label (proof-system review 2026-12-10,
-//! S-9): CMS19 covers random-oracle hashing, not sponges over a public
+//! Two limitations, stated in the label: CMS19 covers random-oracle hashing, not sponges over a public
 //! permutation; and the estimate leaves out the permutations' design level
 //! (no claim is made about quantum algebraic attacks on them).
 

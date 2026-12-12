@@ -899,7 +899,7 @@ impl<F: Field> Placement<F> {
 /// the prover (panic) and the verifier: fail at build time instead. Plonky3
 /// checks it at the base height `h` in both modes (the LogUp constraints
 /// hold on the trace domain, not on the hiding PCS's `2h` rows); the check
-/// here is at `2h`, one bit of deliberate headroom (handover 4).
+/// here is at `2h`, one bit of deliberate headroom.
 ///
 /// # Panics
 ///

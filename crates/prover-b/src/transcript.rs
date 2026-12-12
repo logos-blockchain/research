@@ -6,7 +6,8 @@
 //! - Observations and samples are §1.5's: an extension element as its
 //!   coefficients in `BasedVectorSpace` order, a digest as its `D` elements.
 //! - A query index of `log_n` bits is the low `log_n` bits of one base
-//!   sample; on KoalaBear `log_n ≤ 24` ([`KB_MAX_INDEX_BITS`], review F3).
+//!   sample; on KoalaBear `log_n ≤ 24` ([`KB_MAX_INDEX_BITS`]: above 24
+//!   bits the low bits are not uniform).
 //! - Proof of work of `g ≥ 1` bits: the witness is observed, then `g` bits
 //!   are sampled and must be zero. At `g = 0` nothing is observed or
 //!   sampled and only the witness `0` passes. [`Transcript::grind`] returns
@@ -19,7 +20,7 @@ use pq_primitives::{Digest, ProofTranscript, Suite};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-/// The largest query-index bit count on KoalaBear (review F3): `p = 127 ·
+/// The largest query-index bit count on KoalaBear: `p = 127 ·
 /// 2^24 + 1`, so the low `b ≤ 24` bits of a uniform element are uniform up
 /// to `1/p`.
 pub const KB_MAX_INDEX_BITS: usize = 24;

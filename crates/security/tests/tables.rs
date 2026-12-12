@@ -121,15 +121,15 @@ fn tuned(instance: &Instance, t: TuneTarget, ext: Extension) -> (FriShape, Repor
 /// every admissible `m` is one query lower (Plonky3's composite: 128.45 bits
 /// at 75 queries, m = 1000); 76 passes as well.
 ///
-/// Calculator v2 (proof-system review 2026-12-10, V1) moves four counts:
-/// - Goldilocks composes the hash term additively (S-3) and so tunes to
+/// Calculator v2 moves four counts:
+/// - Goldilocks composes the hash term additively and so tunes to
 ///   about 129 algebraic bits: conjectured GL³ 38 → 39 (GL⁵ keeps 38),
 ///   proven-UDR 135 → 137 on GL³ and GL⁵;
 /// - proven-JB GL⁵ 75 → 76, the same composed target;
-/// - proven-JB GL³ is charged the BCIKS20 Johnson curve bound (S-1): 78
+/// - proven-JB GL³ is charged the BCIKS20 Johnson curve bound: 78
 ///   queries at m = 14, with 15 bits of batch and 6 of commit grinding;
 /// - proven-JB KB⁵ keeps 80 queries but takes 2 bits of out-of-domain
-///   grinding, DEEP charged `L²` (S-2).
+///   grinding, DEEP charged `L²`.
 #[test]
 fn queries_at_rho_one_eighth() {
     let inst = reference(16);
@@ -209,11 +209,11 @@ fn queries_at_rho_one_eighth() {
 
 /// The rest of the §4.3 table, to ±1 query, where calculator v2 leaves it.
 ///
-/// It moves two Goldilocks blocks (proof-system review 2026-12-10, V1),
+/// It moves two Goldilocks blocks,
 /// pinned exactly here:
 /// - proven-UDR on GL³ and GL⁵, 1 to 3 queries more: the hash term composes
-///   additively (S-3), so the queries reach about 129 algebraic bits;
-/// - proven-JB on GL³, the BCIKS20 Johnson curve bound (S-1), with batch
+///   additively, so the queries reach about 129 algebraic bits;
+/// - proven-JB on GL³, the BCIKS20 Johnson curve bound, with batch
 ///   and commit grinding within the 16-bit cap.
 #[test]
 fn queries_table_within_one() {
@@ -303,7 +303,7 @@ fn hash_terms() {
     );
     assert!(close(gl.bits, 128.0), "{}", gl.bits);
     // The suites of a field share the proof hash; only the permutations'
-    // design notes differ (S-5 of the proof-system review 2026-12-10).
+    // design notes differ (kb-rpo's is a design-level claim).
     let same_hash = |a: HashConfig, b: HashConfig| {
         HashConfig {
             design_note: b.design_note,
@@ -340,8 +340,8 @@ fn hash_terms() {
         &zk_shape(Extension::KB8),
     )
     .expect("assess");
-    // The hash term binds, and composes below its own 124.455 (S-3 of the
-    // proof-system review 2026-12-10): the algebraic terms add to it.
+    // The hash term binds, and composes below its own 124.455: the algebraic
+    // terms add to it.
     for r in &reports {
         assert!(!r.passes_128, "{:?}", r.regime);
         assert_eq!(r.binding_term, COLLISION_LABEL);
@@ -362,9 +362,9 @@ fn hash_terms() {
 // Review §4.2: GL² and KB⁴ fail every regime on the ungrindable ALI term.
 
 /// The ALI term has no grinding site and is below 128 at every `m`, so no
-/// grinding rescues GL² or KB⁴. Calculator v2 (proof-system review
-/// 2026-12-10) caps KoalaBear grinding at 24 bits (F1, formerly 30), and
-/// proven-JB on GL² is charged the BCIKS20 curve bound (S-1): its binding
+/// grinding rescues GL² or KB⁴. Calculator v2 caps KoalaBear grinding at 24
+/// bits (formerly 30: an honest one-element witness must exist), and
+/// proven-JB on GL² is charged the BCIKS20 curve bound: its binding
 /// term is the opening batch (88.44 at m = 3), below the ALI term (113.69).
 #[test]
 fn small_extensions_fail_every_regime() {
@@ -440,7 +440,7 @@ fn small_extensions_fail_every_regime() {
 
 #[test]
 fn quantum_example() {
-    // With the two limitations of the proof-system review 2026-12-10, S-9.
+    // With its two limitations: random-oracle hashing, no design level.
     assert_eq!(
         QUANTUM_LABEL,
         "QROM-style estimate (CMS19 exponents, constants dropped; heuristic for \
@@ -468,7 +468,7 @@ fn quantum_example() {
 // ---------------------------------------------------------------------------
 // Review §4.4: KB⁵ proven-JB, one configuration at two trace sizes.
 
-/// Calculator v2 charges DEEP `L²` (proof-system review 2026-12-10, S-2):
+/// Calculator v2 charges DEEP `L²` (2024/1553 Thm 2):
 /// the 2^16 configuration takes 2 bits of out-of-domain grinding
 /// ([`queries_at_rho_one_eighth`]), and at 2^20 DEEP binds at 124.91 (125.48
 /// before). Arity 16 is unchanged: its fold term binds.
@@ -523,7 +523,7 @@ fn kb5_jb_is_not_rounded_up_at_2_20() {
 }
 
 // ---------------------------------------------------------------------------
-// Our own terms: the multi-height penalty (S9) and LogUp's list size.
+// Our own terms: the multi-height penalty and LogUp's list size.
 
 fn term(r: &Report, label: &str) -> f64 {
     r.terms
@@ -564,7 +564,7 @@ fn multi_height_penalty() {
     }
 }
 
-/// LogUp at the tight count (proof-system review 2026-12-10, V1 § A2): the
+/// LogUp at the tight count: the
 /// row-0 tuples once, the per-row tuples on the `h = 2^13` rows before the
 /// ZK doubling; charged `L` in proven-JB.
 #[test]
@@ -608,12 +608,12 @@ fn logup_is_charged_the_list_size_in_jb() {
 
 // ---------------------------------------------------------------------------
 // Plonky3's own composites: the same bits on the reference instance, up to
-// calculator v2's changes (proof-system review 2026-12-10).
+// calculator v2's changes.
 
 /// Proven-UDR and conjectured match Plonky3's composites up to the exact
-/// grinding credit (F3: at most 0.0113 bits short of `g` on KoalaBear,
+/// grinding credit (at most 0.0113 bits short of `g` on KoalaBear,
 /// `10^-14` on Goldilocks). Proven-JB is never above Plonky3's: v2 charges
-/// DEEP `L²` (S-2) and, on Goldilocks, the BCIKS20 curve bound (S-1).
+/// DEEP `L²` and, on Goldilocks, the BCIKS20 curve bound.
 #[test]
 fn matches_plonky3_composites() {
     for log_trace in [10, 16, 20] {
@@ -708,7 +708,7 @@ fn matches_plonky3_composites() {
                 // our best m is at most that below. On Goldilocks the batch and
                 // fold terms are BCIKS20's, not Plonky3's, so no lower bound
                 // follows from Plonky3: those are pinned two-sided against the
-                // proof-system review's figures in `tests/v2.rs`
+                // independently computed figures in `tests/v2.rs`
                 // (`gl3_jb_headline_bciks20`, `gl3_jb_retuned_holds_composed`).
                 if ext.field == BaseField::KoalaBear {
                     let p3_security::report::Regime::ListDecoding { m } = ldr.regime else {
@@ -761,14 +761,14 @@ fn salts_cover_the_leaf_count() {
     assert!(z.salts_ok && z.budget_ok && z.passes_128, "{z:?}");
     assert!((z.alpha_subfield - 4.0 * BaseField::KoalaBear.log2_order()).abs() < 1e-9);
     assert!(z.zeta_domain > 128.0, "{}", z.zeta_domain);
-    // Z4 on the floored `log2 |EF|`: `⌊5·log2 p⌋ − log2(|H′| + |K|)`.
+    // The domain event on the floored `log2 |EF|`: `⌊5·log2 p⌋ − log2(|H′| + |K|)`.
     let (lt, lb) = (inst.log_trace as f64, baseline(5).log_blowup as f64);
     let domains = (lt.exp2() + (lt + lb).exp2()).log2();
     assert!(close(z.zeta_domain + domains, ext.modulus_bits() as f64));
     assert!(z.retry_mitigated && z.hvzk.is_infinite());
     // The abort after MAX_ATTEMPTS rejected attempts: Pr[bad]^8, about
     // 2^-990, in the total; at this precision the total is the salt term and
-    // the LogUp zero denominator (proof-system review 2026-12-10, Z1).
+    // the LogUp zero denominator.
     let bad = -((-z.alpha_subfield).exp2() + (-z.zeta_domain).exp2()).log2();
     assert!(close(z.abort, MAX_ATTEMPTS as f64 * bad), "{}", z.abort);
     assert!(z.abort > 990.0 && z.abort < 992.0, "{}", z.abort);
@@ -779,7 +779,8 @@ fn salts_cover_the_leaf_count() {
         z.total
     );
     assert!(z.chacha12.contains("ChaCha12"));
-    // Not mitigated by the retry, Z1 is in the statistical total and KB⁵ fails D4.
+    // Not mitigated by the retry, the subfield event is in the statistical
+    // total and KB⁵ fails D4.
     let no_retry = ZkShape {
         retry_mitigated: false,
         ..zk_shape(ext)

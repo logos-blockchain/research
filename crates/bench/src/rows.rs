@@ -166,8 +166,8 @@ impl Instances {
 /// (`Circuit::logup_count_weight`) were read from the AIR-v1 circuits, built
 /// at the commit before the AIR optimization: 75 / 36 / 41 tuples on
 /// Goldilocks and 142 / 73 / 77 on KoalaBear for ZKTransfer / PoL / PoQ.
-/// The proof-system review of 2026-12-10 (V1, A2) states the KoalaBear
-/// ZKTransfer and PoL counts, 142 and 73, which these match; the Goldilocks
+/// An independent recount of the KoalaBear ZKTransfer and PoL tuples gives
+/// 142 and 73, which these match; the Goldilocks
 /// and PoQ counts come from those circuits alone. The weights equal
 /// `docs/benchmarks/2026-12-08-statement-air-costs.csv`'s.
 #[rustfmt::skip]
@@ -191,7 +191,7 @@ const AIR_V1: &[(&str, CircuitKind, [usize; 14])] = &[
 pub enum Status {
     /// 128 bits in its regime and D4: proven and measured.
     Feasible,
-    /// A baseline row: plan 2b's parameters, no level claimed; proven and
+    /// A baseline row: the non-ZK baseline's parameters, no level claimed; proven and
     /// measured.
     Baseline,
     /// Not proven: the calculator's reason.
@@ -510,7 +510,7 @@ pub fn poq_rows(instances: &Instances) -> Vec<Row> {
 }
 
 /// The baseline rows: every statement, suite and extension at
-/// `ZkParams::baseline` (plan 2b's FRI parameters, in zero knowledge).
+/// `ZkParams::baseline` (the non-ZK baseline's FRI parameters, in zero knowledge).
 pub fn baseline_rows(instances: &Instances) -> Vec<Row> {
     let mut specs = Vec::new();
     for statement in Statement::ALL {

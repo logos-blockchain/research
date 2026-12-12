@@ -1,6 +1,6 @@
-//! The challenge fields of prover B: exactly four extensions (Global
-//! Constraints), GL³, GL⁵, KB⁵ and KB⁸. GL² and KB⁴ are refused (too small
-//! for 128 bits), and so is KB⁶ until the plan that adds it.
+//! The challenge fields of prover B: exactly four extensions, GL³, GL⁵, KB⁵
+//! and KB⁸. GL² and KB⁴ are refused (too small for 128 bits), and so is KB⁶
+//! until a change adds it.
 
 use core::any::TypeId;
 
@@ -86,7 +86,8 @@ pub fn permitted<F: Field, EF: ExtensionField<F>>() -> Result<(), ConfigError> {
 /// `Σ e_i · coords[i]`, `e_i` the `i`-th basis element of `EF` over `F` in
 /// `p3-field`'s basis order (`BasedVectorSpace`): the extension element
 /// whose coordinates are `coords`. B's randomizer is such a combination of
-/// `k` base-field columns (review Z1, spec §12.3).
+/// `k` base-field columns (spec §12.3), so that it is uniform over the
+/// extension, not only over the base field.
 ///
 /// # Panics
 ///
@@ -126,7 +127,7 @@ mod tests {
             })
         );
         // KB⁶ has no type in Plonky3 at the pinned revision: its refusal,
-        // until the plan that adds it, is pinned on the degree rule.
+        // until a change adds it, is pinned on the degree rule.
         assert_eq!(
             permitted_degree("KoalaBear", 6),
             Err(ConfigError::Extension {

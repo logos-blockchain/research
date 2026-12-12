@@ -3,7 +3,7 @@
 //!
 //! Same structure, MDS matrix and S-box as Plonky3's `RpoKoalaBear` (the RPO-M31
 //! layout of eprint 2024/1635 with the concluding linear step and `α = 3`), but
-//! with 8 rounds, the Rescue-Prime formula's count (review D3), and round
+//! with 8 rounds, the Rescue-Prime formula's count (Plonky3 uses 7), and round
 //! constants derived from the RPO seed of this instance.
 //!
 //! Also the round constants of `gl-rpo` ([`gl_rpo_round_constants`]), which

@@ -231,7 +231,7 @@ pub enum Section {
     /// PoQ in its three roles at the smallest configuration per regime.
     Poq,
     /// The like-for-like baseline (`ZkParams::baseline`: ρ = 1/8, 38
-    /// queries, query proof of work 16): plan 2b's parameters in zero
+    /// queries, query proof of work 16): the non-ZK baseline's parameters in zero
     /// knowledge, no level claimed.
     Baseline,
     /// The grinding trade-off: the query proof of work and the cap on every

@@ -14,7 +14,7 @@
 //! - A kb-p2 schedule whose permutations fill the power-of-
 //!   two height exactly proves, and no next-row selector is set on the last
 //!   row.
-//! - Every data lane of every call kind has a binding (handover 3).
+//! - Every data lane of every call kind has a binding.
 //! - Release builds: the next-row openings are declared (a tamper only a
 //!   next-row read sees is rejected by `verify`, not only by `check`).
 

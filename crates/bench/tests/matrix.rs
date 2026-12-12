@@ -1,6 +1,6 @@
 //! The benchmark matrix's row sets and figures.
 //!
-//! - The row set is the matrix of the plan less security review §4.7's
+//! - The row set is the benchmark matrix less security review §4.7's
 //!   forbidden rows, by construction: every axis value is listed here, and
 //!   none of the forbidden configurations can be expressed (no GL² or KB⁴, no
 //!   other proof hash than the suite's own, grinding per site).
@@ -130,7 +130,7 @@ fn main_row_set_is_the_matrix() {
     // The extension decides feasibility, not the suite's columns alone:
     // conjectured at ρ = 1/8 is 38 queries everywhere (security review §4.3)
     // but on GL³, 39 under calculator v2's composed target (the hash term
-    // added, proof-system review 2026-12-10, S-3).
+    // added to the algebraic level, not taken in the minimum).
     for se in SuiteExt::ALL {
         let row = main
             .iter()
@@ -189,7 +189,7 @@ fn poq_baseline_and_grinding_row_sets() {
         check_row(row);
     }
 
-    // The baseline: every statement, suite and extension at plan 2b's
+    // The baseline: every statement, suite and extension at the non-ZK baseline's
     // parameters.
     let baseline = rows::baseline_rows(&instances);
     assert_eq!(baseline.len(), 5 * 8);
@@ -327,12 +327,12 @@ fn fresh_hash(se: SuiteExt) -> HashConfig {
     }
 }
 
-/// The tight LogUp count (proof-system review 2026-12-10, A2, V1): the
+/// The tight LogUp count: the
 /// row-0 tuples' constant denominators count once, the per-row tuples on the
 /// `h` rows before the ZK doubling. kb-p2 KB⁵ ZKTransfer of AIR version 1 in
 /// proven-UDR: 130.77 bits with every tuple on all `2h` rows, 136.00 tight.
-/// The AIR-v1 kb-rpo ZKTransfer reproduces the review's zero-denominator
-/// figure (Z1: `2^-133.67`).
+/// The AIR-v1 kb-rpo ZKTransfer reproduces the independently computed
+/// LogUp zero-denominator figure (`2^-133.67`).
 #[test]
 fn logup_tight_count() {
     let v1 = Instances::air_v1();

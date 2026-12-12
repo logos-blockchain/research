@@ -38,8 +38,8 @@
 //!   is 1 in UDR and the conjectured regime, `(m + ½)/√ρ` in proven-JB
 //!   (BCIKS20, ePrint 2020/654, Johnson list size; as 2024/1553 Thm 2).
 //! - **DEEP** (site `ood`): `L^{e}·max(D·(T + 1) + T − 1, (d′ + 1)·T + 1)/|F|`
-//!   with `e = 1` (UDR, conjectured) or 2 (proven-JB, 2024/1553 Thm 2;
-//!   proof-system review 2026-12-10, S-2): the ethSTARK factor (2021/582) and
+//!   with `e = 1` (UDR, conjectured) or 2 (proven-JB, 2024/1553 Thm 2): the
+//!   ethSTARK factor (2021/582) and
 //!   the chunked-quotient factor, `p3-security`'s `deep_ali_error` (after
 //!   Haböck, 2022/1216 Thm 8). `d′` is `d` rounded up to a power of two, as
 //!   that function requires: the factor grows with `d′`, so the rounding is
@@ -60,7 +60,8 @@
 //!   schedule ([`pq_prover_b::iopp::fri::fold_schedule`]): `p3-security`'s
 //!   `(a − 1)(|K| + 1)/|F|` in UDR and conjectured, BCIKS20 Thm 8.3 /
 //!   DKT26 in proven-JB ([`crate::regimes`]). B commits every matrix on one
-//!   coset `K`, so the multi-height penalty (security review S9) is 0.
+//!   coset `K`, so the multi-height penalty (Plonky3's FRI bounds assume one
+//!   committed height) is 0.
 //! - **Query** (site `query`): `α^q`, `α = (1 + ρ⁺)/2` (UDR),
 //!   `(1 + 1/2m)·√ρ` (proven-JB), the random-words `ρ + η` (conjectured,
 //!   DG25 §1.5).
@@ -68,8 +69,8 @@
 //!   `p3-security`'s `fingerprint_error`), `N_I = (I − I₀)·|H| + I₀`, `W` the
 //!   widest tuple: B's fingerprint `α_L − (b_i + Σ_j β_L^j·f_{i,j})` is monic
 //!   in `α_L` and of degree `W` in `β_L` (spec §12.6), as Plonky3's, and the
-//!   `I₀` row-0 tuples have the same fingerprint on every row (proof-system
-//!   review 2026-12-10, A2).
+//!   `I₀` row-0 tuples have the same fingerprint on every row and count
+//!   once.
 //!
 //! Each grind is credited exactly ([`crate::pow::credit_bits`]) at its own
 //! site, and the level composes with the hash term additively

@@ -1,5 +1,5 @@
 //! The composed soundness level: the algebraic terms and the hash term added
-//! as the Fiat–Shamir bound adds them (proof-system review 2026-12-10, S-3).
+//! as the Fiat–Shamir bound adds them (not their minimum).
 //!
 //! The round-by-round terms compose by their minimum, `alg` (2024/1553
 //! Thm 1–2: `ε_RbR = max_r ε_r`, then `(t + k)·ε_RbR` for the non-interactive
@@ -14,8 +14,7 @@
 //!   ([`crate::hash::GenericTerm`]): the digest collision, the leaf-sponge
 //!   capacity and the duplex capacity (and the meet-in-the-middle compression
 //!   when no lane is fixed). They are one event class, `q²/2^c` of the sponge
-//!   bound, and count once (as the review's verification note models
-//!   it with Goldilocks' `T²/(2p⁴)`).
+//!   bound, and count once (on Goldilocks `T²/(2p⁴)`).
 //! - `b_lin` runs over the exponent-1 terms: the fixed compression lanes and
 //!   the IV hit. They add.
 //!

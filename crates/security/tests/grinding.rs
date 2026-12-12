@@ -1,5 +1,6 @@
 //! The grinding a report credits against the grinding Plonky3's transcripts
-//! demand (`GrindingBudget::check`, security review S6): the interaction
+//! demand (`GrindingBudget::check`: each site credits only its own round):
+//! the interaction
 //! patterns of the batch STARK, the FRI PCS and FRI, built for a ZK PoL
 //! instance from prover A's own configuration (its batch shape and FRI
 //! parameters), carry one proof-of-work step per site (the commit site once

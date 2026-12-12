@@ -1,10 +1,10 @@
 //! Prover B's zero-knowledge machinery (spec §12.6, after Haböck–Al Kindi,
 //! ePrint 2024/1037), with the direct low-degree test of `tests/common`.
 //!
-//! - `two_proofs_share_no_salt_or_mask` (Z8): two proofs of one witness
+//! - `two_proofs_share_no_salt_or_mask` (fresh randomness per proof): two proofs of one witness
 //!   share no salt, no mask, no randomizer value and no commitment; the
 //!   masks drawn are the ones in the committed polynomials.
-//! - `randomizer_is_extension_valued` (Z1): `R_EF` has a nonzero coordinate
+//! - `randomizer_is_extension_valued`: `R_EF` has a nonzero coordinate
 //!   in every basis direction, for 100 seeds, and it is in the DEEP
 //!   polynomial: `f`'s coefficient of `X^{T−1}` is `R_EF`'s (every other
 //!   term has degree `< T − 1`), with every coordinate nonzero.

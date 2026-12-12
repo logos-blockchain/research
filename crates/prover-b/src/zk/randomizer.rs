@@ -2,7 +2,8 @@
 //! Lemma 2): `R_EF = Σ_i e_i·R_i`, `R_0, …, R_{k−1}` uniform in `F[X]_{<T}`,
 //! committed in round 1 as `k` base columns and added, with coefficient 1,
 //! to the DEEP polynomial. It is a genuine extension-field polynomial
-//! (review Z1): its coordinates are independent uniform polynomials.
+//! (not `k` copies of one base polynomial batched with powers of a
+//! challenge): its coordinates are independent uniform polynomials.
 
 use p3_field::{ExtensionField, TwoAdicField};
 use pq_primitives::Suite;

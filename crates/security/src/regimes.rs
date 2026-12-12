@@ -3,8 +3,8 @@
 //!
 //! Each regime's algebraic level is the minimum over labelled terms, every
 //! term `−log2 ε_r + credit(g_r)` with the grinding `g_r` sited immediately
-//! before its challenge (security review S6: grinding on one site does not
-//! help another) and credited exactly ([`crate::pow::credit_bits`]). The
+//! before its challenge (grinding on one site does not help another) and
+//! credited exactly ([`crate::pow::credit_bits`]). The
 //! reported level composes it with the hash term additively
 //! ([`crate::composition`]). The term formulas are `p3-security`'s at the
 //! pinned revision unless stated; the fold and query phases are kept as two
@@ -14,8 +14,7 @@
 //! - **Proven-UDR**: list size 1; batch `(N − 1)·n/|F|`; fold
 //!   `(a − 1)(n + 1)/|F|`; query `((1 + ρ⁺)/2)^q`.
 //! - **Proven-JB** at multiplicity `m`: list size `L = (m + ½)/√ρ` on ALI and
-//!   LogUp, `L²` on DEEP (2024/1553 Thm 2; proof-system review 2026-12-10,
-//!   S-2); query `((1 + 1/2m)·√ρ)^q`. The batch and fold terms follow the
+//!   LogUp, `L²` on DEEP (2024/1553 Thm 2); query `((1 + 1/2m)·√ρ)^q`. The batch and fold terms follow the
 //!   field's [`JbBound`]:
 //!   - [`JbBound::Bciks20Curves`] (Goldilocks), with
 //!     `BC = (m + ½)^7·n²/(3ρ^{3/2})` (BCIKS20 Thm 5.1, as 2024/1553 Thm 2's
@@ -29,7 +28,7 @@
 //!     challenges the folded word agrees exactly where all its parts agree,
 //!     which gives the weighted agreement Lemma 8.2 pays for, so the curve
 //!     count alone bounds the round (`p3-security`'s `fri.rs`). Summing
-//!     costs at most 0.01 bit on the published rows (S-8).
+//!     costs at most 0.01 bit on the published rows.
 //!
 //!   The report takes the `m ∈ [3, LDR_M_CAP]` of the best algebraic level,
 //!   as Plonky3's `proven_security_report` does. On KoalaBear it also gives
@@ -39,16 +38,17 @@
 //!
 //! The LogUp term counts `N_I = (I − I₀)·h + I₀` denominators: the `I₀`
 //! row-0 tuples have the same denominator on every row and count once, and
-//! the sum ranges over the `h` rows before the ZK doubling (proof-system
-//! review 2026-12-10, A2); `p3-security`'s `fingerprint_error` takes them as
+//! the sum ranges over the `h` rows before the ZK doubling; `p3-security`'s `fingerprint_error` takes them as
 //! its per-proof interactions.
 //!
 //! The fold term loses `log2(a/(a − 1))` when the FRI inputs have several
-//! heights (security review S9); the batch STARK commits every matrix of one
+//! heights (Plonky3's FRI bounds assume one committed height); the batch
+//! STARK commits every matrix of one
 //! instance at one height, so the circuits pay nothing, and so does prover B,
 //! which commits every matrix on one LDE coset.
 //!
-//! **Batching** (security review S10). The constraint combination and the
+//! **Batching** (the mode changes the batch and combination terms by about
+//! 10 bits each). The constraint combination and the
 //! opening batch draw their coefficients per [`Batching`]:
 //! - [`Batching::Powers`] (prover A, and prover B's `batching = 0`): the
 //!   powers of one challenge. The `C` constraints combine as a polynomial of
@@ -220,8 +220,8 @@ pub(crate) struct Ctx {
     logup: Option<LogUpAir>,
     /// The LogUp domain: the `h` rows before the ZK doubling.
     logup_shape: InstanceShape,
-    /// The S9 multi-height penalty on the fold term, in bits.
-    s9: f64,
+    /// The multi-height penalty on the fold term, in bits.
+    height_penalty: f64,
     /// How the constraint combination and the opening batch draw their
     /// coefficients.
     batching: Batching,
@@ -229,7 +229,7 @@ pub(crate) struct Ctx {
 
 impl Ctx {
     /// Prover A's: the powers of one challenge, the opening batch of the
-    /// hiding PCS, the S9 penalty when the instance has several heights.
+    /// hiding PCS, the multi-height penalty when the instance has several heights.
     fn new(instance: &Instance, fri: &FriShape, ext: Extension, zk: &ZkShape) -> Self {
         Self::with(
             instance,
@@ -242,7 +242,7 @@ impl Ctx {
     }
 
     /// `instance` under `fri` and `ext` with `n_batched` words in the
-    /// opening batch, `batching` and, unless `single_height`, the S9
+    /// opening batch, `batching` and, unless `single_height`, the
     /// multi-height penalty.
     pub(crate) fn with(
         instance: &Instance,
@@ -252,7 +252,7 @@ impl Ctx {
         batching: Batching,
         single_height: bool,
     ) -> Self {
-        let s9 = if single_height {
+        let height_penalty = if single_height {
             0.0
         } else {
             let a = (fri.log_folding_factor as f64).exp2();
@@ -292,7 +292,7 @@ impl Ctx {
                 log_trace_length: instance.log_rows(),
                 ..shape
             },
-            s9,
+            height_penalty,
             batching,
         }
     }
@@ -423,7 +423,7 @@ impl Ctx {
         if let Some(commit) = commit {
             terms.push(Term {
                 label: LDT_COMMIT_LABEL,
-                bits: (commit - self.s9).max(0.0),
+                bits: (commit - self.height_penalty).max(0.0),
                 grinding: g.commit_per_round,
             });
         }
@@ -650,7 +650,8 @@ pub(crate) fn validate_instance(instance: &Instance) -> Result<(), Error> {
 }
 
 /// What [`tune`] searches over: the regime and the FRI shape but the queries
-/// and the grinding, the query proof of work (an axis, security review S6)
+/// and the grinding, the query proof of work (an axis: each site is ground
+/// separately)
 /// and the largest grinding any other site may take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TuneTarget {
@@ -691,7 +692,7 @@ pub enum Tuned {
 
 /// The fewest queries composing to 128 bits in `target.regime`, then the
 /// least honest proof-of-work work ([`Grinding::work`]), with every site
-/// other than the queries ground to its minimum (security review §4.4, S6);
+/// other than the queries ground to its minimum (security review §4.4);
 /// confirmed by [`assess`].
 ///
 /// Every term is tuned to the algebraic level that composes to 128 with the

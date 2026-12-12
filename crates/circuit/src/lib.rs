@@ -4,7 +4,7 @@
 //! proven by Plonky3's batch STARK as a single instance ([`Circuit::prove`]).
 //!
 //! Each row carries parallel parts — a 4-wire arithmetic gate, a byte range
-//! check and the plan 2a hash AIR (`pq_air::HashAir`) with input and output
+//! check and the hash AIR (`pq_air::HashAir`) with input and output
 //! ports — and values move between cells on one LogUp bus `"wire"` with
 //! preprocessed ids and counts; public values and constants enter it as
 //! row-0 tuples. Merkle levels are chained by adjacency (`Link`), not by the
@@ -198,7 +198,7 @@ impl<S: AirSuite> Circuit<S> {
 
     /// Plonky3's LogUp multiplicity weight: the sum of the declared per-row
     /// count bounds (`build()` asserts `weight · 2h < p`, the zero-knowledge
-    /// height `2h`: handover 4).
+    /// height `2h`).
     pub fn logup_count_weight(&self) -> u64 {
         self.air.total_count_weight()
     }

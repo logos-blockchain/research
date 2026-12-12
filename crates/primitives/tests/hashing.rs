@@ -286,7 +286,7 @@ fn digest_serde_rejects_non_canonical() {
 // their vectors are copied from the Plonky3 unit tests at the pinned revision, so
 // they pin "unmodified upstream". The gl-rpo vector is the Miden-crypto one quoted
 // by Plonky3, and `scripts/rpo_kat.py` re-derives it independently. No HorizenLabs
-// Poseidon2 vector for these two instances is available offline (review H10).
+// Poseidon2 vector for these two instances is available offline.
 
 fn permute_vec<S: Suite>(input: Vec<S::F>) -> Vec<S::F> {
     let mut state = input;
@@ -440,7 +440,7 @@ fn kb_rpo_permutation_kat() {
     assert_eq!(permute_vec::<KbRpo>(input), expected);
 }
 
-/// kb-rpo is the 8-round instance (review D3), not Plonky3's 7-round one: the
+/// kb-rpo is the 8-round instance (the Rescue-Prime formula's count), not Plonky3's 7-round one: the
 /// round count is read off the constants the permutation actually holds.
 #[test]
 fn kb_rpo_has_8_rounds() {

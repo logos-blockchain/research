@@ -18,7 +18,7 @@
 //! - `interaction_set_equals_circuit`: the same buses, tuples and counts,
 //!   in order.
 //! - `no_public_partial_sum`: the accumulator is 0 on the first row, and
-//!   the running sum after the last row is 0 (Z2): nothing to publish.
+//!   the running sum after the last row is 0: nothing to publish.
 //! - `quotient_is_low_degree`: the numerator divided by `Z_H` has degree
 //!   `< (D − 1)·N`, with both batchings; a tampered trace's does not.
 //! - `packed_eval_equals_scalar`: the packed evaluation is the scalar one,

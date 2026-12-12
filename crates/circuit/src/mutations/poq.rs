@@ -5,7 +5,7 @@
 //!   unconstrained (`< p` only, Q0): accepted; N1e `index = quota`, a
 //!   selected quota of `2^20`: rejected. A PoW ticket integer equal to the
 //!   difficulty loses, one below it wins (N3c, Q5).
-//! - L5: the limbs `(v_0 + 2^b, v_1 − 1, …)` of `pol_sl`, with a window they
+//! - Non-canonical slot limbs: the limbs `(v_0 + 2^b, v_1 − 1, …)` of `pol_sl`, with a window they
 //!   pass by the borrow chains alone (shown on the chains): rejected by the
 //!   limb range checks. A window slot with a limb `≥ 2^b` (the same
 //!   integer): rejected (O1).
@@ -408,7 +408,7 @@ fn pow_difficulty_strict<S: AirSuite>() -> Vec<Case<S>> {
     cases
 }
 
-/// L5: `pol_sl = v_0 + 2^b·v_1` (`v_1 = 5`, `v_0 = 100`) in the window
+/// Non-canonical slot limbs: `pol_sl = v_0 + 2^b·v_1` (`v_1 = 5`, `v_0 = 100`) in the window
 /// `[pol_sl − v_0 − 1, pol_sl + 1]`, whose first slot has the low limb
 /// `2^b − 1 > v_0`. The limbs `(v_0 + 2^b, v_1 − 1, …)` (the same integer)
 /// pass both borrow chains of Q1 (shown on the chains alone), so only the

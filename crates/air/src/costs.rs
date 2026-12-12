@@ -10,7 +10,8 @@
 //! states what it measures and what it does not claim.
 //!
 //! **Preliminary:** non-ZK proofs, the spec §1.5 proof-hash separation not
-//! applied, no security claim (plan 2c sizes the parameters).
+//! applied, no security claim (the calculator, `pq-security`, sizes the
+//! parameters).
 
 use std::time::Instant;
 
@@ -495,16 +496,16 @@ pub fn markdown(shapes: &[Shape], rows: &[Measurement], machine: &str) -> String
          > **Preliminary — non-ZK — no security claim.** The proofs are not \
          zero-knowledge (FRI without hiding, no trace randomization). The FRI \
          parameters below are a like-for-like baseline, not a sized \
-         configuration: no security level is claimed here; plan 2c's calculator \
+         configuration: no security level is claimed here; the calculator (`pq-security`) \
          sizes the parameters. The proof hash is the suite's own permutation, \
          but the spec §1.5 separation wiring (reserved tags `PROOF_LEAF_V1` / \
          `PROOF_TRANSCRIPT_V1`, lane `W − 1 = 1`, lane `2D = 1`) is **not \
-         applied** yet (plan 2c). Numbers will move when ZK and §1.5 land.\n\
+         applied** yet. Numbers will move when ZK and §1.5 land.\n\
          \n\
          > **Prove ms measures the proof hash more than the AIR.** The proof \
          hash (Merkle trees, Fiat–Shamir transcript, grinding) runs the \
          suite's permutation {packing} in this table's build. On scalars it \
-         takes ≈76–98% of the prove time (plan 2a final review, one thread, 2^8 permutations, \
+         takes ≈76–98% of the prove time (as profiled on the hash AIR: one thread, 2^8 permutations, \
          Keccak-hash run vs suite-hash run: gl-p2 193 vs 958 ms, gl-rpo 115 vs \
          1974, kb-p2 199 vs 816, kb-rpo 219 vs 9553).{this_run} The prove ms \
          column therefore compares proof-hash implementations more than AIRs: \

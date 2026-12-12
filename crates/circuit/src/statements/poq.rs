@@ -44,7 +44,7 @@
 //! # The circuit, constraint by constraint
 //!
 //! - Role flags (above).
-//! - Q1 (§8.5 Range, L5, O1): every limb of `pol_sl`, `pol_window_first_slot`
+//! - Q1 (§8.5 Range, O1): every limb of `pol_sl`, `pol_window_first_slot`
 //!   and `pol_window_last_slot` range-checked to `b` bits; `first ≤ pol_sl`
 //!   and `pol_sl ≤ last` by two borrow chains on the `b`-bit limbs
 //!   ([`assert_le`], last borrow 0).
@@ -463,7 +463,7 @@ pub fn poq_circuit_wires<S: AirSuite>() -> PoqCircuit<S> {
         (flag_rows, flag_sum_row)
     });
 
-    // Q1: the slots' limbs below 2^b (L5, O1), first ≤ pol_sl ≤ last.
+    // Q1: the slots' limbs below 2^b (O1), first ≤ pol_sl ≤ last.
     let q1 = format!("{RANGES} / Q1");
     let (slot_ranged, slot_range_rows) = b.scoped(&format!("{q1} / pol_sl range"), |b| {
         range_rows(b, &pol_sl, bits)

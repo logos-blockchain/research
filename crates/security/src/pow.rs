@@ -1,5 +1,6 @@
 //! Proof of work: the exact credit of a `g`-bit grind and the largest `g` an
-//! honest prover can always meet (proof-system review 2026-12-10, F3 and F1).
+//! honest prover can always meet (on KoalaBear the witness is one element,
+//! so large grinds can have no solution).
 //!
 //! The challenger checks a grind by sampling one base element `x` after the
 //! witness and testing that its `g` low bits are zero. Over a uniform `x`

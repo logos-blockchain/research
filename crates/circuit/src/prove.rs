@@ -1,15 +1,16 @@
 //! Proving and verifying a circuit with Plonky3's batch STARK, as a **single
-//! instance** (one AIR, one LogUp terminal that must be zero: review Z2),
+//! instance** (one AIR, one LogUp terminal that must be zero: per-AIR
+//! terminals published in clear would fingerprint the private limbs),
 //! and the non-ZK configurations.
 //!
 //! The verifier key — the preprocessed commitment, the degree, the AIR and
 //! its packed lookups — is derived from the circuit alone (its AIR and
 //! height) and the configuration, by prover and verifier alike, never from
-//! a proof or a witness (handover 6). Under a hiding Merkle tree
+//! a proof or a witness. Under a hiding Merkle tree
 //! (`MerkleTreeHidingMmcs`) the preprocessed commitment carries salts drawn
 //! from the configuration's generator: prover A's zero-knowledge
 //! configuration (`pq_prover::ZkConfig`) draws them from a public stream of
-//! the statement and suite (R2), so that its key configuration derives the
+//! the statement and suite (public salts), so that its key configuration derives the
 //! same key on every [`Circuit::setup`] and [`Circuit::verify`] rebuilds it.
 //!
 //! # Configurations
@@ -17,7 +18,8 @@
 //! - [`suite_config`]: the suite's own permutation as the proof hash
 //!   (`pq_air::config::ProofHashSuite`), non-ZK.
 //! - [`test_config`] (feature `test-config`): the Keccak test configuration
-//!   of `pq_air::config`, non-ZK; tests only (handover 8).
+//!   of `pq_air::config`, non-ZK; tests only (Keccak is not a permitted
+//!   proof hash).
 //!
 //! Both use the baseline FRI parameters of `pq_air::config` (`ρ = 1/8`, 38
 //! queries, 16 bits of query grinding). Preliminary: no security level is
@@ -25,7 +27,7 @@
 //!
 //! # Transcript binding
 //!
-//! These configurations are the **unbound** plan 2b baseline: their
+//! These configurations are the **unbound** non-ZK baseline: their
 //! transcript starts from Plonky3's own seed, without the binding of spec
 //! §2.6 O6 (statement ID, suite, configuration, circuit digest, byte inputs
 //! at their fixed length). The binding is prover A's, the product path
@@ -364,7 +366,7 @@ impl<S: AirSuite> Circuit<S> {
 /// ([`Circuit::setup`]) and reused by every proof and verification: the
 /// circuit build and the preprocessed commitment are paid once, not per
 /// proof. The verifier key is the `common` part of that data, derived from
-/// the circuit and the configuration alone (handover 6): a fresh
+/// the circuit and the configuration alone: a fresh
 /// [`Circuit::setup`] gives the same key. Meant for non-ZK configurations:
 /// every proof reuses the one configuration (a hiding one would draw the
 /// randomness of all its proofs from one generator); prover A's

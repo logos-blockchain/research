@@ -19,13 +19,12 @@ pub struct LogUp {
     pub max_message_width: usize,
     /// Of [`Self::interactions`], the row-0 tuples of the wire bus (a public
     /// value or a constant, multiplicity `first·n`): the same denominator on
-    /// every row, counted once in the fingerprint term (proof-system review
-    /// 2026-12-10, A2).
+    /// every row, counted once in the fingerprint term.
     pub row0_interactions: usize,
     /// Plonky3's LogUp multiplicity weight, `Σ` of the declared per-row count
     /// bounds ([`pq_circuit::Circuit::logup_count_weight`]): the per-row
-    /// count the zero-denominator term of zero knowledge charges, as the
-    /// review's Z1 figures do ([`crate::zk::ZkTerms::logup_zero_denominator`]).
+    /// count the zero-denominator term of zero knowledge charges
+    /// ([`crate::zk::ZkTerms::logup_zero_denominator`]).
     pub count_weight: usize,
 }
 
@@ -64,7 +63,7 @@ pub struct Instance {
     /// Opening points per column (DEEP's `max_combo`: 2 for `ζ` and `ζ·g`).
     pub opening_points: usize,
     /// `log2` of every distinct committed trace height. More than one means
-    /// the FRI inputs join at several heights (security review S9).
+    /// the FRI inputs join at several heights (the multi-height penalty).
     pub heights: Vec<usize>,
     /// The LogUp argument, if any.
     pub lookups: Option<LogUp>,
@@ -82,7 +81,7 @@ impl Instance {
     /// the LogUp permutation trace (`2h` rows), the zero-interleaved
     /// preprocessed trace, the quotient chunks and the randomizer — is
     /// committed at `2h·blowup`, so `heights` has one entry and the
-    /// multi-height penalty (S9) never applies here. A multi-instance batch
+    /// multi-height penalty never applies here. A multi-instance batch
     /// would need its own constructor.
     ///
     /// Only `zk = true` describes a proof [`crate::assess`] and
@@ -156,7 +155,8 @@ impl Instance {
         self.log_trace.saturating_sub(1)
     }
 
-    /// Whether the FRI inputs have several heights (security review S9).
+    /// Whether the FRI inputs have several heights (Plonky3's FRI bounds
+    /// assume one committed height).
     pub fn multi_height(&self) -> bool {
         let mut h = self.heights.clone();
         h.sort_unstable();

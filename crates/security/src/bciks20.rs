@@ -1,6 +1,5 @@
 //! BCIKS20's Johnson-regime counts (ePrint 2020/654), the proven-JB batch and
-//! fold terms on Goldilocks ([`crate::JbBound::Bciks20Curves`]; proof-system
-//! review 2026-12-10, S-1).
+//! fold terms on Goldilocks ([`crate::JbBound::Bciks20Curves`]).
 //!
 //! - [`count_log2`]: `BC = (m + ½)^7·n²/(3ρ^{3/2})` exceptional challenges
 //!   per unit of curve degree (2020/654 Thm 5.1, as 2024/1553 Thm 2's
