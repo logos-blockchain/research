@@ -1,0 +1,25 @@
+[package]
+name = "pq-primitives"
+description = "Field encodings, hash suites (Poseidon2 / RPO), sponge and compression for the PQ Logos circuits."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+num-bigint.workspace = true
+p3-field.workspace = true
+p3-goldilocks.workspace = true
+p3-koala-bear.workspace = true
+p3-rescue.workspace = true
+p3-symmetric.workspace = true
+serde.workspace = true
+shake.workspace = true
+
+[features]
+# Per-thread record of hashes, compressions and permutations, for tests only.
+trace = []
+
+[dev-dependencies]
+rand.workspace = true
+serde_json.workspace = true

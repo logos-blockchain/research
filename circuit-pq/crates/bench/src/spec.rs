@@ -1,0 +1,455 @@
+//! The axes of the matrix and the identifier of a row ([`Spec`]).
+
+use pq_prover::StatementId;
+use pq_prover_b::Batching;
+use pq_security::{Extension, HashConfig, Regime};
+
+/// The prover a row is proven with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Prover {
+    /// Prover A (`pq-prover`, Plonky3's STARK in zero knowledge).
+    A,
+    /// Prover B with its FRI candidate (`pq-prover-b`).
+    BFri,
+}
+
+impl Prover {
+    /// The name on the command line and the prefix of B's row keys.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::A => "a",
+            Self::BFri => "b-fri",
+        }
+    }
+
+    /// The prover named `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::A, Self::BFri].into_iter().find(|p| p.name() == name)
+    }
+}
+
+/// A batching's name in the CSV (column `batching`).
+pub const fn batching_name(batching: Batching) -> &'static str {
+    match batching {
+        Batching::Powers => "powers",
+        Batching::Independent => "independent",
+    }
+}
+
+/// The batching named `name`.
+pub fn batching_from_name(name: &str) -> Option<Batching> {
+    [Batching::Powers, Batching::Independent]
+        .into_iter()
+        .find(|b| batching_name(*b) == name)
+}
+
+/// The statements, PoQ in each role (one circuit serves the three).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Statement {
+    /// ZKTransfer (spec §6), four active inputs and eight outputs.
+    ZkTransfer,
+    /// PoL (spec §7).
+    Pol,
+    /// PoQ (spec §8), core role.
+    PoqCore,
+    /// PoQ, leader role.
+    PoqLeader,
+    /// PoQ, proof-of-work role.
+    PoqPow,
+}
+
+/// The circuit a statement is proven with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CircuitKind {
+    /// `transfer_circuit`.
+    Transfer,
+    /// `pol_circuit`.
+    Pol,
+    /// `poq_circuit` (every role).
+    Poq,
+}
+
+impl Statement {
+    /// Every statement, in table order.
+    pub const ALL: [Self; 5] = [
+        Self::ZkTransfer,
+        Self::Pol,
+        Self::PoqCore,
+        Self::PoqLeader,
+        Self::PoqPow,
+    ];
+
+    /// The PoQ roles, in the order of the test vectors.
+    pub const POQ: [Self; 3] = [Self::PoqCore, Self::PoqLeader, Self::PoqPow];
+
+    /// The name printed in the tables.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ZkTransfer => "ZKTransfer",
+            Self::Pol => "PoL",
+            Self::PoqCore => "PoQ Core",
+            Self::PoqLeader => "PoQ Leader",
+            Self::PoqPow => "PoQ Pow",
+        }
+    }
+
+    /// The statement named `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    /// Its circuit.
+    pub const fn circuit(self) -> CircuitKind {
+        match self {
+            Self::ZkTransfer => CircuitKind::Transfer,
+            Self::Pol => CircuitKind::Pol,
+            Self::PoqCore | Self::PoqLeader | Self::PoqPow => CircuitKind::Poq,
+        }
+    }
+
+    /// The statement ID the transcript binds (spec §2.6 O6).
+    pub const fn id(self) -> StatementId {
+        match self.circuit() {
+            CircuitKind::Transfer => StatementId::ZK_TRANSFER,
+            CircuitKind::Pol => StatementId::POL,
+            CircuitKind::Poq => StatementId::POQ,
+        }
+    }
+
+    /// The index of a PoQ role in the test vectors.
+    pub const fn poq_index(self) -> Option<usize> {
+        match self {
+            Self::PoqCore => Some(0),
+            Self::PoqLeader => Some(1),
+            Self::PoqPow => Some(2),
+            _ => None,
+        }
+    }
+}
+
+/// A suite with the challenge extension it is proven over: the four suites
+/// of spec §1, GL³ and GL⁵ on Goldilocks, KB⁵ and KB⁸ on KoalaBear (security
+/// review §4.2: the extensions Plonky3 provides that can reach 128 bits).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SuiteExt {
+    /// gl-p2 over GL³.
+    GlP2Gl3,
+    /// gl-p2 over GL⁵.
+    GlP2Gl5,
+    /// gl-rpo over GL³.
+    GlRpoGl3,
+    /// gl-rpo over GL⁵.
+    GlRpoGl5,
+    /// kb-p2 over KB⁵.
+    KbP2Kb5,
+    /// kb-p2 over KB⁸.
+    KbP2Kb8,
+    /// kb-rpo over KB⁵.
+    KbRpoKb5,
+    /// kb-rpo over KB⁸.
+    KbRpoKb8,
+}
+
+impl SuiteExt {
+    /// Every suite and extension, in table order.
+    pub const ALL: [Self; 8] = [
+        Self::GlP2Gl3,
+        Self::GlP2Gl5,
+        Self::GlRpoGl3,
+        Self::GlRpoGl5,
+        Self::KbP2Kb5,
+        Self::KbP2Kb8,
+        Self::KbRpoKb5,
+        Self::KbRpoKb8,
+    ];
+
+    /// The suite's name (`Suite::NAME`).
+    pub const fn suite(self) -> &'static str {
+        match self {
+            Self::GlP2Gl3 | Self::GlP2Gl5 => "gl-p2",
+            Self::GlRpoGl3 | Self::GlRpoGl5 => "gl-rpo",
+            Self::KbP2Kb5 | Self::KbP2Kb8 => "kb-p2",
+            Self::KbRpoKb5 | Self::KbRpoKb8 => "kb-rpo",
+        }
+    }
+
+    /// The challenge extension.
+    pub const fn ext(self) -> Extension {
+        match self {
+            Self::GlP2Gl3 | Self::GlRpoGl3 => Extension::GL3,
+            Self::GlP2Gl5 | Self::GlRpoGl5 => Extension::GL5,
+            Self::KbP2Kb5 | Self::KbRpoKb5 => Extension::KB5,
+            Self::KbP2Kb8 | Self::KbRpoKb8 => Extension::KB8,
+        }
+    }
+
+    /// The extension's name in the tables.
+    pub const fn ext_name(self) -> &'static str {
+        match self.ext() {
+            Extension::GL3 => "GL3",
+            Extension::GL5 => "GL5",
+            Extension::KB5 => "KB5",
+            _ => "KB8",
+        }
+    }
+
+    /// The suite and extension named `suite`, `ext`.
+    pub fn from_names(suite: &str, ext: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.suite() == suite && s.ext_name() == ext)
+    }
+
+    /// The proof-hash configuration prover A runs for the suite (spec §1.5),
+    /// from the suite's own sizes.
+    pub fn hash(self) -> HashConfig {
+        use pq_primitives::{GlP2, GlRpo, KbP2, KbRpo};
+        match self.suite() {
+            "gl-p2" => HashConfig::of_suite::<GlP2>(),
+            "gl-rpo" => HashConfig::of_suite::<GlRpo>(),
+            "kb-p2" => HashConfig::of_suite::<KbP2>(),
+            _ => HashConfig::of_suite::<KbRpo>(),
+        }
+    }
+
+    /// Salt elements per Merkle leaf (`pq_prover::salt_elems`).
+    pub fn salt_elems(self) -> usize {
+        use pq_primitives::{GlP2, KbP2};
+        match self.ext().field {
+            pq_security::BaseField::Goldilocks => pq_prover::salt_elems::<GlP2>(),
+            pq_security::BaseField::KoalaBear => pq_prover::salt_elems::<KbP2>(),
+        }
+    }
+}
+
+/// The sections of the matrix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Section {
+    /// ZKTransfer and PoL × suite and extension × regime × blowup, binary
+    /// folding to a constant, root as the cap.
+    Main,
+    /// PoQ in its three roles at the smallest configuration per regime.
+    Poq,
+    /// The like-for-like baseline (`ZkParams::baseline`: ρ = 1/8, 38
+    /// queries, query proof of work 16): the non-ZK baseline's parameters in zero
+    /// knowledge, no level claimed.
+    Baseline,
+    /// The grinding trade-off: the query proof of work and the cap on every
+    /// other site swept.
+    Grinding,
+    /// The FRI shape sweep: folding arity, final polynomial, cap height.
+    FriShape,
+    /// The FRI shape sweep beyond the matrix's edge: blowups up to 128 and
+    /// final polynomials up to 128, at arity 8 and 16, for the winning and
+    /// the best Goldilocks suite of each regime.
+    FriExtended,
+    /// Shapes the sweep's top ranks never reach (arity 4 and 16, final
+    /// lengths 8 to 32, caps 3 and 4), proven only to check the size model
+    /// there.
+    ModelCheck,
+    /// The AIR optimization's re-measurement (its own CSV,
+    /// `2026-12-09-prover-a-air-opt.csv`): the smallest configuration of
+    /// every regime for ZKTransfer and PoL on kb-rpo KB⁵ and gl-rpo GL³, and
+    /// kb-rpo KB⁵ in proven-JB at the JB winners' FRI shape, on the
+    /// optimized AIR. Not in [`Section::ALL`]: run on its own.
+    AirOpt,
+}
+
+impl Section {
+    /// Every section, in table order.
+    pub const ALL: [Self; 7] = [
+        Self::Main,
+        Self::Poq,
+        Self::Baseline,
+        Self::Grinding,
+        Self::FriShape,
+        Self::ModelCheck,
+        Self::FriExtended,
+    ];
+
+    /// The name in the CSV.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Poq => "poq",
+            Self::Baseline => "baseline",
+            Self::Grinding => "grinding",
+            Self::FriShape => "fri-shape",
+            Self::ModelCheck => "model-check",
+            Self::FriExtended => "fri-extended",
+            Self::AirOpt => "air-opt",
+        }
+    }
+
+    /// The section named `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .chain([Self::AirOpt])
+            .find(|s| s.name() == name)
+    }
+}
+
+/// A regime's short name in the tables.
+pub const fn regime_name(regime: Regime) -> &'static str {
+    match regime {
+        Regime::ProvenUdr => "proven-UDR",
+        Regime::ProvenJb => "proven-JB",
+        Regime::Conjectured => "conjectured",
+    }
+}
+
+/// The regime named `name`.
+pub fn regime_from_name(name: &str) -> Option<Regime> {
+    Regime::ALL.into_iter().find(|r| regime_name(*r) == name)
+}
+
+/// One row: what the calculator is asked to size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Spec {
+    /// The section.
+    pub section: Section,
+    /// The statement.
+    pub statement: Statement,
+    /// The suite and extension.
+    pub suite_ext: SuiteExt,
+    /// The regime that must reach 128 bits; `None` for the baseline, sized
+    /// by nothing.
+    pub regime: Option<Regime>,
+    /// `log2` of the blowup.
+    pub log_blowup: usize,
+    /// `log2` of the folding arity.
+    pub log_arity: usize,
+    /// `log2` of the final polynomial's length.
+    pub log_final: usize,
+    /// Merkle cap height.
+    pub cap: usize,
+    /// Query proof-of-work bits (`TuneTarget::query_pow`).
+    pub query_pow: usize,
+    /// The most grinding bits of every other site (`TuneTarget::max_grinding`).
+    pub max_grinding: usize,
+    /// The prover.
+    pub prover: Prover,
+    /// How the constraint combination and the opening batch draw their
+    /// coefficients: prover A always takes the powers of one challenge;
+    /// prover B either.
+    pub batching: Batching,
+    /// Whether the input trees' leaves are the first fold's cosets (prover
+    /// B's FRI; always `false` for A).
+    pub coset_leaves: bool,
+}
+
+impl Spec {
+    /// The fields in order, the regime by its index (`Regime` has no order).
+    #[allow(clippy::type_complexity)]
+    fn tuple(
+        &self,
+    ) -> (
+        Prover,
+        Section,
+        Statement,
+        SuiteExt,
+        Option<usize>,
+        [usize; 8],
+    ) {
+        (
+            self.prover,
+            self.section,
+            self.statement,
+            self.suite_ext,
+            self.regime
+                .map(|r| Regime::ALL.iter().position(|x| *x == r).unwrap_or(0)),
+            [
+                self.log_blowup,
+                self.log_arity,
+                self.log_final,
+                self.cap,
+                self.query_pow,
+                self.max_grinding,
+                self.batching.value(),
+                usize::from(self.coset_leaves),
+            ],
+        )
+    }
+
+    /// The row's identifier in the CSV: prover A's as before; prover B's
+    /// prefixed by `b-fri|`, with its batching and input coset leaves after.
+    pub fn key(&self) -> String {
+        let a = format!(
+            "{}|{}|{}|{}|{}|lb{}|a{}|f{}|c{}|qp{}|mg{}",
+            self.section.name(),
+            self.statement.name(),
+            self.suite_ext.suite(),
+            self.suite_ext.ext_name(),
+            self.regime.map_or("baseline", regime_name),
+            self.log_blowup,
+            self.log_arity,
+            self.log_final,
+            self.cap,
+            self.query_pow,
+            self.max_grinding,
+        );
+        match self.prover {
+            Prover::A => a,
+            Prover::BFri => format!(
+                "{}|{a}|{}|cl{}",
+                Prover::BFri.name(),
+                batching_name(self.batching),
+                u8::from(self.coset_leaves)
+            ),
+        }
+    }
+
+    /// The spec of identifier `key` ([`Self::key`]).
+    pub fn from_key(key: &str) -> Option<Self> {
+        let parts: Vec<&str> = key.split('|').collect();
+        let (prover, a, batching, coset_leaves) = match parts[..] {
+            [b, ref a @ .., batching, cl] if b == Prover::BFri.name() => (
+                Prover::BFri,
+                a,
+                batching_from_name(batching)?,
+                match cl {
+                    "cl0" => false,
+                    "cl1" => true,
+                    _ => return None,
+                },
+            ),
+            ref a => (Prover::A, a, Batching::Powers, false),
+        };
+        let [section, statement, suite, ext, regime, lb, a, f, c, qp, mg] = a[..] else {
+            return None;
+        };
+        let num = |s: &str, prefix: &str| s.strip_prefix(prefix)?.parse().ok();
+        Some(Self {
+            section: Section::from_name(section)?,
+            statement: Statement::from_name(statement)?,
+            suite_ext: SuiteExt::from_names(suite, ext)?,
+            regime: if regime == "baseline" {
+                None
+            } else {
+                Some(regime_from_name(regime)?)
+            },
+            log_blowup: num(lb, "lb")?,
+            log_arity: num(a, "a")?,
+            log_final: num(f, "f")?,
+            cap: num(c, "c")?,
+            query_pow: num(qp, "qp")?,
+            max_grinding: num(mg, "mg")?,
+            prover,
+            batching,
+            coset_leaves,
+        })
+    }
+}
+
+impl PartialOrd for Spec {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Spec {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.tuple().cmp(&other.tuple())
+    }
+}
