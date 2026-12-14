@@ -1,0 +1,18 @@
+[package]
+name = "sigbench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ml-dsa = { version = "0.1.2", features = ["getrandom"] }
+slh-dsa = "0.2.0"
+fn-dsa = "0.4.0"
+signature = "3"
+rand = "0.10"
+rand08 = { package = "rand", version = "0.8" }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+lms-signature = "=0.1.0-rc.2"
+
+[profile.release]
+codegen-units = 1
+lto = true

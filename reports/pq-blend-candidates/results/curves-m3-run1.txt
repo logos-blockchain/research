@@ -1,0 +1,12 @@
+Groth16, 20000 constraints, 9 public inputs, single thread
+BN254     | r 254 bits | p 254 bits | proof  128 B | vk   552 B | prove    341.8 ms | verify   2.30 ms | setup   0.3 s
+BLS12-381 | r 255 bits | p 381 bits | proof  192 B | vk   824 B | prove    532.1 ms | verify   2.72 ms | setup   0.5 s
+BLS12-377 | r 253 bits | p 377 bits | proof  192 B | vk   824 B | prove    566.3 ms | verify   2.84 ms | setup   0.4 s
+BW6-761   | r 377 bits | p 761 bits | proof  288 B | vk  1352 B | prove   1774.2 ms | verify  13.10 ms | setup   1.7 s
+MNT4-753  | r 753 bits | p 753 bits | proof  380 B | vk  1623 B | prove   5946.7 ms | verify  27.60 ms | setup   6.3 s
+MNT6-753  | r 753 bits | p 753 bits | proof  475 B | vk  1908 B | prove   8512.0 ms | verify  35.94 ms | setup   8.7 s
+
+Signatures over an 18,878 byte message (microseconds, median of 2000)
+Ed25519     | pk 32 B | sig 64 B | keygen    17.1 | sign   102.3 | verify    90.2
+ECDSA P-384 | pk 49 B | sig 96 B | keygen   476.0 | sign   566.2 | verify   994.0
+ECDSA P-521 | pk 67 B | sig 132 B | keygen   767.5 | sign   893.5 | verify  1417.3

@@ -1,0 +1,98 @@
+-- x-wing crate --
+x-wing 0.1.1 against test vector 1 of draft revision 11: pass
+x-wing crate: key generation from a seed       median     35.0 us   p99     38.6 us
+x-wing crate: encapsulate                      median     68.0 us   p99     72.4 us
+x-wing crate: decapsulate (expands the seed)   median     92.0 us   p99     97.5 us
+
+-- components, RustCrypto --
+rc X25519: key generation                      median     15.7 us   p99     19.8 us
+rc X25519: shared secret                       median     44.0 us   p99     49.0 us
+rc X448: key generation                        median    485.2 us   p99    501.0 us
+rc X448: shared secret                         median    484.3 us   p99    504.8 us
+rc P-384: key generation                       median    188.7 us   p99    202.3 us
+rc P-384: shared secret                        median    799.9 us   p99    836.3 us
+rc P-521: key generation                       median    164.0 us   p99    173.0 us
+rc P-521: shared secret                        median    601.9 us   p99    618.5 us
+rc ML-KEM-768: key generation                  median     23.6 us   p99     27.8 us
+rc ML-KEM-768: key check and parse             median     12.8 us   p99     16.9 us
+rc ML-KEM-768: encapsulate                     median      8.0 us   p99     12.0 us
+rc ML-KEM-768: decapsulate                     median     12.7 us   p99     16.1 us
+rc ML-KEM-1024: key generation                 median     38.2 us   p99     43.0 us
+rc ML-KEM-1024: key check and parse            median     21.7 us   p99     25.8 us
+rc ML-KEM-1024: encapsulate                    median     10.4 us   p99     14.2 us
+rc ML-KEM-1024: decapsulate                    median     16.5 us   p99     20.7 us
+
+-- components, AWS-LC --
+aws X25519: key generation                     median     10.5 us   p99     14.3 us
+aws X25519: shared secret                      median     26.6 us   p99     30.8 us
+aws P-384: key generation                      median     58.4 us   p99     62.5 us
+aws P-384: shared secret                       median    153.8 us   p99    164.6 us
+aws P-521: key generation                      median     86.3 us   p99     88.2 us
+aws P-521: shared secret                       median    232.9 us   p99    237.2 us
+aws ML-KEM-768: key generation                 median     14.6 us   p99     15.5 us
+aws ML-KEM-768: key check and parse            median      0.2 us   p99      0.2 us
+aws ML-KEM-768: encapsulate                    median     14.8 us   p99     15.0 us
+aws ML-KEM-768: decapsulate                    median     14.5 us   p99     14.7 us
+aws ML-KEM-1024: key generation                median     19.4 us   p99     20.4 us
+aws ML-KEM-1024: key check and parse           median      0.2 us   p99      0.2 us
+aws ML-KEM-1024: encapsulate                   median     20.0 us   p99     20.5 us
+aws ML-KEM-1024: decapsulate                   median     20.9 us   p99     24.6 us
+
+-- hybrids, RustCrypto --
+rc X25519 + ML-KEM-768: key generation         median     39.5 us   p99     43.8 us
+rc X25519 + ML-KEM-768: encapsulate            median     81.3 us   p99     89.1 us
+rc X25519 + ML-KEM-768: decapsulate            median     57.2 us   p99     61.8 us
+rc X25519 + ML-KEM-768: encapsulation key 1216 B, ciphertext 1120 B
+
+rc X448 + ML-KEM-768: key generation           median    510.9 us   p99    524.3 us
+rc X448 + ML-KEM-768: encapsulate              median    999.8 us   p99   1028.2 us
+rc X448 + ML-KEM-768: decapsulate              median    500.6 us   p99    518.3 us
+rc X448 + ML-KEM-768: encapsulation key 1240 B, ciphertext 1144 B
+
+rc P-384 + ML-KEM-768: key generation          median    217.0 us   p99    224.9 us
+rc P-384 + ML-KEM-768: encapsulate             median   1007.2 us   p99   1035.3 us
+rc P-384 + ML-KEM-768: decapsulate             median    809.6 us   p99    838.7 us
+rc P-384 + ML-KEM-768: encapsulation key 1281 B, ciphertext 1185 B
+
+rc P-384 + ML-KEM-1024: key generation         median    228.2 us   p99    243.9 us
+rc P-384 + ML-KEM-1024: encapsulate            median   1019.6 us   p99   1054.0 us
+rc P-384 + ML-KEM-1024: decapsulate            median    813.6 us   p99    848.9 us
+rc P-384 + ML-KEM-1024: encapsulation key 1665 B, ciphertext 1665 B
+
+rc P-521 + ML-KEM-1024: key generation         median    204.0 us   p99    213.8 us
+rc P-521 + ML-KEM-1024: encapsulate            median    800.5 us   p99    822.6 us
+rc P-521 + ML-KEM-1024: decapsulate            median    617.7 us   p99    659.8 us
+rc P-521 + ML-KEM-1024: encapsulation key 1701 B, ciphertext 1701 B
+
+-- hybrids, AWS-LC --
+aws X25519 + ML-KEM-768: key generation        median     25.2 us   p99     25.8 us
+aws X25519 + ML-KEM-768: encapsulate           median     52.7 us   p99     54.6 us
+aws X25519 + ML-KEM-768: decapsulate           median     41.6 us   p99     41.8 us
+aws X25519 + ML-KEM-768: encapsulation key 1216 B, ciphertext 1120 B
+
+aws P-384 + ML-KEM-768: key generation         median     73.1 us   p99     75.2 us
+aws P-384 + ML-KEM-768: encapsulate            median    227.9 us   p99    231.8 us
+aws P-384 + ML-KEM-768: decapsulate            median    169.0 us   p99    210.2 us
+aws P-384 + ML-KEM-768: encapsulation key 1281 B, ciphertext 1185 B
+
+aws P-384 + ML-KEM-1024: key generation        median     77.8 us   p99     91.3 us
+aws P-384 + ML-KEM-1024: encapsulate           median    233.5 us   p99    283.4 us
+aws P-384 + ML-KEM-1024: decapsulate           median    175.5 us   p99    183.5 us
+aws P-384 + ML-KEM-1024: encapsulation key 1665 B, ciphertext 1665 B
+
+aws P-521 + ML-KEM-1024: key generation        median    105.8 us   p99    108.0 us
+aws P-521 + ML-KEM-1024: encapsulate           median    340.8 us   p99    345.5 us
+aws P-521 + ML-KEM-1024: decapsulate           median    254.5 us   p99    266.8 us
+aws P-521 + ML-KEM-1024: encapsulation key 1701 B, ciphertext 1701 B
+
+-- summary --
+     hybrid                                   ek B   ct B    msg B encaps us decaps us  124 dec ms
+rc   X25519 + ML-KEM-768 (X-Wing)             1216   1120    22673      81.3      57.2         7.1
+rc   X448 + ML-KEM-768                        1240   1144    22745     999.8     500.6        62.1
+rc   P-384 + ML-KEM-768                       1281   1185    22868    1007.2     809.6       100.4
+rc   P-384 + ML-KEM-1024 (MLKEM1024-P384)     1665   1665    24308    1019.6     813.6       100.9
+rc   P-521 + ML-KEM-1024                      1701   1701    24416     800.5     617.7        76.6
+aws  X25519 + ML-KEM-768 (X-Wing)             1216   1120    22673      52.7      41.6         5.2
+aws  P-384 + ML-KEM-768                       1281   1185    22868     227.9     169.0        21.0
+aws  P-384 + ML-KEM-1024 (MLKEM1024-P384)     1665   1665    24308     233.5     175.5        21.8
+aws  P-521 + ML-KEM-1024                      1701   1701    24416     340.8     254.5        31.6

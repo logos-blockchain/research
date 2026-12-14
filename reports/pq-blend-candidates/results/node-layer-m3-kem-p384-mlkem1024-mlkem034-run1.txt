@@ -1,0 +1,15 @@
+    Finished `bench` profile [optimized] target(s) in 25.59s
+     Running benches/layer.rs (target/release/build/logos-blockchain-blend-message/02dc48a90a7b6023/out/layer-02dc48a90a7b6023)
+Timer precision: 41 ns
+layer                                    fastest       │ slowest       │ median        │ mean          │ samples │ iters
+├─ kem_decapsulate                       KEM: P-384 + ML-KEM-1024 (MLKEM1024-P384), RustCrypto
+encapsulation key 1665 B, ciphertext 1665 B, message 24308 B, 3 layers
+890.2 µs      │ 4.021 ms      │ 904.2 µs      │ 914.1 µs      │ 1000    │ 1000
+├─ kem_encapsulate                       1.669 ms      │ 3.406 ms      │ 1.68 ms       │ 1.696 ms      │ 1000    │ 1000
+├─ node_decapsulate_not_the_receiver     916.7 µs      │ 986.3 µs      │ 926.7 µs      │ 930.8 µs      │ 40      │ 10240
+├─ node_decapsulate_receiver             2.555 ms      │ 9.24 ms       │ 2.731 ms      │ 2.857 ms      │ 1000    │ 1000
+├─ node_decapsulate_receiver_last_layer  1.045 ms      │ 18.89 ms      │ 1.057 ms      │ 1.142 ms      │ 1000    │ 1000
+├─ node_verify_and_decapsulate_receiver  4.637 ms      │ 6.299 ms      │ 4.814 ms      │ 4.876 ms      │ 1000    │ 1000
+├─ relay_verify_public_header            1.564 ms      │ 4.228 ms      │ 1.634 ms      │ 1.699 ms      │ 1000    │ 1000
+╰─ sender_encapsulate_three_layers       5.554 ms      │ 43.9 ms       │ 5.606 ms      │ 5.738 ms      │ 1000    │ 1000
+

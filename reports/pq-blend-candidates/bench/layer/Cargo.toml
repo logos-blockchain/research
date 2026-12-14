@@ -1,0 +1,20 @@
+[package]
+name = "blend-pq-bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+ml-kem = "0.2"
+blake2 = "0.10"
+chacha20 = "0.9"
+rand = "0.8"
+lms-signature = "=0.1.0-rc.2"
+rand_core10 = { package = "rand_core", version = "0.10" }
+getrandom04 = { package = "getrandom", version = "0.4", features = ["sys_rng"] }
+signature3 = { package = "signature", version = "3.0.0-rc.10" }
+
+[profile.release]
+codegen-units = 1
+lto = true

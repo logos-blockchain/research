@@ -1,0 +1,34 @@
+ML-KEM-768 public key 1184 B, ciphertext 1088 B
+
+-- primitives --
+Ed25519 verify_strict (public header)                median      89.0 us   p99      93.6 us
+Ed25519 key -> X25519 + DH                           median      48.3 us   p99      49.0 us
+ML-KEM-768 encaps                                    median      36.6 us   p99      36.9 us
+ML-KEM-768 decaps                                    median      45.5 us   p99      45.7 us
+ChaCha20 over 18,878 B                               median      53.7 us   p99      53.9 us
+ChaCha20 over 22,142 B                               median      63.0 us   p99      63.2 us
+
+-- one layer, receiver (verify + key + decrypt) --
+classical                                            median     191.5 us   p99     197.7 us
+hybrid X25519 + ML-KEM-768                           median     256.0 us   p99     263.7 us
+receiver delta +64.5 us (+33.7%)
+
+-- three layers, sender (keys + key agreement + encrypt, no proofs) --
+classical                                            median     667.2 us   p99     678.2 us
+hybrid X25519 + ML-KEM-768                           median     855.4 us   p99     867.8 us
+sender delta +188.2 us (+28.2%)
+
+-- one-time hash signatures (LM-OTS, SHA-256, n=32) vs Ed25519 --
+Ed25519 keygen                                       median      17.1 us   p99      17.5 us
+Ed25519 sign                                         median      17.2 us   p99      17.5 us
+Ed25519 verify_strict                                median      47.3 us   p99      47.7 us
+LM-OTS W4 keygen (public key from seed)              median      62.0 us   p99      62.4 us
+LM-OTS W4 sign                                       median      31.7 us   p99      36.1 us
+LM-OTS W4 keygen only (subtract from sign)           median       1.9 us   p99       2.0 us
+LM-OTS W4 verify                                     median      27.8 us   p99      28.0 us
+LM-OTS W4 signature bytes 2180
+LM-OTS W8 keygen (public key from seed)              median     512.3 us   p99     518.5 us
+LM-OTS W8 sign                                       median     246.8 us   p99     295.1 us
+LM-OTS W8 keygen only (subtract from sign)           median       1.0 us   p99       1.0 us
+LM-OTS W8 verify                                     median     253.7 us   p99     261.4 us
+LM-OTS W8 signature bytes 1124

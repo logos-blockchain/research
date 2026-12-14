@@ -1,0 +1,1768 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index f4769451..25dc140b 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -570,6 +570,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
+ dependencies = [
+  "aws-lc-sys",
++ "untrusted 0.7.1",
+  "zeroize",
+ ]
+ 
+@@ -1447,6 +1448,12 @@ version = "1.0.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
+ 
++[[package]]
++name = "cpubits"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
++
+ [[package]]
+ name = "cpufeatures"
+ version = "0.2.17"
+@@ -1556,6 +1563,21 @@ version = "0.2.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
+ 
++[[package]]
++name = "crypto-bigint"
++version = "0.7.12"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c20ddcb723ddbfd26159cd407e040dcfd3b07b1021a0d9548a8a63d3bdd47ddd"
++dependencies = [
++ "cpubits",
++ "ctutils",
++ "hybrid-array",
++ "num-traits",
++ "rand_core 0.10.1",
++ "subtle",
++ "zeroize",
++]
++
+ [[package]]
+ name = "crypto-common"
+ version = "0.1.7"
+@@ -1594,6 +1616,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "261af4dc7a06ea8a527a8717d8cbba3417530d6ea14e1edb3de6b67806be474f"
+ dependencies = [
+  "cmov",
++ "subtle",
+ ]
+ 
+ [[package]]
+@@ -1786,6 +1809,16 @@ dependencies = [
+  "uuid",
+ ]
+ 
++[[package]]
++name = "der"
++version = "0.8.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004"
++dependencies = [
++ "const-oid",
++ "zeroize",
++]
++
+ [[package]]
+ name = "der-parser"
+ version = "10.0.0"
+@@ -2052,6 +2085,26 @@ version = "1.19.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+ 
++[[package]]
++name = "elliptic-curve"
++version = "0.14.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "900f37e7e18d74a2347389af6cd69e3a30d5cc9e697f40004865679aa75e9c7c"
++dependencies = [
++ "base16ct",
++ "crypto-bigint",
++ "crypto-common 0.2.2",
++ "digest 0.11.3",
++ "ff",
++ "group",
++ "hkdf",
++ "hybrid-array",
++ "rand_core 0.10.1",
++ "sec1",
++ "subtle",
++ "zeroize",
++]
++
+ [[package]]
+ name = "encode_unicode"
+ version = "1.0.0"
+@@ -2209,6 +2262,16 @@ dependencies = [
+  "windows-sys 0.59.0",
+ ]
+ 
++[[package]]
++name = "ff"
++version = "0.14.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a1f686ab92a9fb0eaf188f6c6c87b89490baa6fdb0db4544ba4dc47f7942489f"
++dependencies = [
++ "rand_core 0.10.1",
++ "subtle",
++]
++
+ [[package]]
+ name = "fiat-crypto"
+ version = "0.3.0"
+@@ -2592,6 +2655,17 @@ dependencies = [
+  "smallvec",
+ ]
+ 
++[[package]]
++name = "group"
++version = "0.14.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "7fd1a1c7a5206c5b7a3f5a0d7ccd3ff85d0c8f5133d62a02680255b0004af5f4"
++dependencies = [
++ "ff",
++ "rand_core 0.10.1",
++ "subtle",
++]
++
+ [[package]]
+ name = "h2"
+ version = "0.4.21"
+@@ -2877,7 +2951,10 @@ version = "0.4.15"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
+ dependencies = [
++ "ctutils",
++ "subtle",
+  "typenum",
++ "zeroize",
+ ]
+ 
+ [[package]]
+@@ -3581,6 +3658,26 @@ dependencies = [
+  "cpufeatures 0.2.17",
+ ]
+ 
++[[package]]
++name = "keccak"
++version = "0.2.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d8f198d1db720e4940b5a493201d199d9f24f568f8f746bd13706243a2f71598"
++dependencies = [
++ "cfg-if",
++ "cpufeatures 0.3.1",
++]
++
++[[package]]
++name = "kem"
++version = "0.3.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "01737161ba802849cfd486b5bd209d38ba4943494c249a8126005170c7621edd"
++dependencies = [
++ "crypto-common 0.2.2",
++ "rand_core 0.10.1",
++]
++
+ [[package]]
+ name = "kinded"
+ version = "0.5.1"
+@@ -4367,6 +4464,7 @@ dependencies = [
+ name = "logos-blockchain-blend-message"
+ version = "0.0.0"
+ dependencies = [
++ "aws-lc-rs",
+  "bincode",
+  "blake2 0.11.0",
+  "divan",
+@@ -4382,13 +4480,18 @@ dependencies = [
+  "logos-blockchain-key-management-system-keys",
+  "logos-blockchain-log-targets",
+  "logos-blockchain-utils",
++ "ml-kem",
++ "p384",
+  "rand 0.10.4",
+  "rand_chacha 0.10.0",
+  "serde",
+  "serde_with",
++ "sha3 0.12.0",
+  "test-log",
+  "thiserror 2.0.21",
+  "tracing",
++ "x-wing",
++ "x25519-dalek",
+  "zeroize",
+ ]
+ 
+@@ -5885,7 +5988,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "58c38e2799fc0978b65dfff8023ec7843e2330bb462f19198840b34b6582397d"
+ dependencies = [
+  "byteorder",
+- "keccak",
++ "keccak 0.1.6",
+  "rand_core 0.6.4",
+  "zeroize",
+ ]
+@@ -5939,6 +6042,31 @@ dependencies = [
+  "windows-sys 0.61.2",
+ ]
+ 
++[[package]]
++name = "ml-kem"
++version = "0.3.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "84ca78b66f46050d49fa21693ae8adab2081d8101b65d8067316b6b70b64a0d1"
++dependencies = [
++ "hybrid-array",
++ "kem",
++ "module-lattice",
++ "rand_core 0.10.1",
++ "sha3 0.12.0",
++ "shake",
++]
++
++[[package]]
++name = "module-lattice"
++version = "0.2.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c4a1e412c8ee83a1c678f427806219c49c96b2511b9f07497514f0e43fb26155"
++dependencies = [
++ "ctutils",
++ "hybrid-array",
++ "num-traits",
++]
++
+ [[package]]
+ name = "moka"
+ version = "0.12.16"
+@@ -6681,6 +6809,18 @@ version = "4.4.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "87951d615e539b79093477ecd12fd25e8870d41a7f842dfb76bbda747f971117"
+ 
++[[package]]
++name = "p384"
++version = "0.14.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d17b851e6b3e378ab4ecb07fa2ed23f4d15f075735f8fec9fa1e7bdce5f8301f"
++dependencies = [
++ "elliptic-curve",
++ "fiat-crypto",
++ "primefield",
++ "primeorder",
++]
++
+ [[package]]
+ name = "parking"
+ version = "2.2.1"
+@@ -7010,6 +7150,31 @@ dependencies = [
+  "smallvec",
+ ]
+ 
++[[package]]
++name = "primefield"
++version = "0.14.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c555a6e4eb7d4e158fcb028c835c3b8642206ddc279b5c6b202ef9a8bdb592f4"
++dependencies = [
++ "crypto-bigint",
++ "crypto-common 0.2.2",
++ "ff",
++ "rand_core 0.10.1",
++ "subtle",
++ "zeroize",
++]
++
++[[package]]
++name = "primeorder"
++version = "0.14.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5c9f42978c78a00e3d68f69fc03e57a234debae69da4020a4fb588fcdcd07b06"
++dependencies = [
++ "elliptic-curve",
++ "primefield",
++ "wnaf",
++]
++
+ [[package]]
+ name = "proc-macro-error-attr3"
+ version = "3.1.1"
+@@ -7724,7 +7889,7 @@ dependencies = [
+  "cfg-if",
+  "getrandom 0.2.17",
+  "libc",
+- "untrusted",
++ "untrusted 0.9.0",
+  "windows-sys 0.52.0",
+ ]
+ 
+@@ -7940,7 +8105,7 @@ dependencies = [
+  "aws-lc-rs",
+  "ring",
+  "rustls-pki-types",
+- "untrusted",
++ "untrusted 0.9.0",
+ ]
+ 
+ [[package]]
+@@ -8001,6 +8166,20 @@ dependencies = [
+  "syn 2.0.119",
+ ]
+ 
++[[package]]
++name = "sec1"
++version = "0.8.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d56d437c2f19203ce5f7122e507831de96f3d2d4d3be5af44a0b0a09d8a80e4d"
++dependencies = [
++ "base16ct",
++ "ctutils",
++ "der",
++ "hybrid-array",
++ "subtle",
++ "zeroize",
++]
++
+ [[package]]
+ name = "secrecy"
+ version = "0.10.3"
+@@ -8071,7 +8250,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "969cde0349344dbbf58b5f9badbfb8f806db13969364eb8007c057ef687007d9"
+ dependencies = [
+  "annotate-snippets",
+- "base64 0.22.1",
++ "base64 0.23.1",
+  "encoding_rs_io",
+  "granit-parser",
+  "nohash-hasher",
+@@ -8279,7 +8458,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
+ dependencies = [
+  "digest 0.10.7",
+- "keccak",
++ "keccak 0.1.6",
++]
++
++[[package]]
++name = "sha3"
++version = "0.12.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
++dependencies = [
++ "digest 0.11.3",
++ "keccak 0.2.2",
++ "sponge-cursor",
++]
++
++[[package]]
++name = "shake"
++version = "0.1.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "09057cb2149ad4cbd2da1e26b351f9a4c354219421229c69c3063e6f61947c4a"
++dependencies = [
++ "digest 0.11.3",
++ "keccak 0.2.2",
++ "sponge-cursor",
+ ]
+ 
+ [[package]]
+@@ -8423,6 +8624,12 @@ dependencies = [
+  "lock_api 0.4.14",
+ ]
+ 
++[[package]]
++name = "sponge-cursor"
++version = "0.1.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
++
+ [[package]]
+ name = "spongefish"
+ version = "0.2.0"
+@@ -8433,9 +8640,9 @@ dependencies = [
+  "ark-serialize",
+  "digest 0.10.7",
+  "hex",
+- "keccak",
++ "keccak 0.1.6",
+  "rand 0.8.8",
+- "sha3",
++ "sha3 0.10.9",
+  "thiserror 2.0.21",
+  "zerocopy",
+  "zeroize",
+@@ -9582,6 +9789,12 @@ version = "0.8.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "eb066959b24b5196ae73cb057f45598450d2c5f71460e98c49b738086eff9c06"
+ 
++[[package]]
++name = "untrusted"
++version = "0.7.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
++
+ [[package]]
+ name = "untrusted"
+ version = "0.9.0"
+@@ -10204,12 +10417,37 @@ version = "0.57.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+ 
++[[package]]
++name = "wnaf"
++version = "0.14.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "795ca18b3fdb5e62bf982199278341ddcf7ebf7d32e25e212ad05d496e95f6fa"
++dependencies = [
++ "ff",
++ "group",
++ "hybrid-array",
++ "primefield",
++]
++
+ [[package]]
+ name = "writeable"
+ version = "0.6.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+ 
++[[package]]
++name = "x-wing"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "01576e56599d01d75c5efcd5b30fa5de29e776f5a225e43fbf8c92c7302d4c8b"
++dependencies = [
++ "kem",
++ "ml-kem",
++ "sha3 0.12.0",
++ "shake",
++ "x25519-dalek",
++]
++
+ [[package]]
+ name = "x25519-dalek"
+ version = "3.0.0"
+diff --git a/Cargo.toml b/Cargo.toml
+index 7e9e6508..625b9efc 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -328,6 +328,11 @@ utoipa-swagger-ui     = { default-features = false, version = "10.0" }
+ uuid                  = { default-features = false, version = "1" }
+ validator             = { default-features = false, version = "0.21.0" }
+ x25519-dalek          = { default-features = false, version = "3" }
++x-wing                = { default-features = false, version = "=0.1.1" }
++ml-kem                = { default-features = false, version = "0.3" }
++p384                  = { default-features = false, version = "0.14" }
++sha3                  = { default-features = false, version = "0.12" }
++aws-lc-rs             = { version = "1" }
+ zerocopy              = { default-features = false, version = "0.8.26" }
+ zeroize               = { default-features = false, version = "1" }
+ 
+diff --git a/blend/message/Cargo.toml b/blend/message/Cargo.toml
+index 6e8e6256..b47ab5e5 100644
+--- a/blend/message/Cargo.toml
++++ b/blend/message/Cargo.toml
+@@ -33,6 +33,13 @@ serde_with                    = { features = ["alloc", "macros"], workspace = tr
+ thiserror                     = { workspace = true }
+ tracing                       = { workspace = true }
+ zeroize                       = { workspace = true }
++# Benchmark branch: candidates for the KEM of the layer key.
++aws-lc-rs    = { optional = true, workspace = true }
++ml-kem       = { optional = true, workspace = true }
++p384         = { features = ["arithmetic", "ecdh"], optional = true, workspace = true }
++sha3         = { optional = true, workspace = true }
++x-wing       = { optional = true, workspace = true }
++x25519-dalek = { features = ["static_secrets"], optional = true, workspace = true }
+ 
+ [dev-dependencies]
+ bincode  = { workspace = true }
+@@ -40,8 +47,23 @@ divan    = { workspace = true }
+ test-log = { features = ["trace"], workspace = true }
+ 
+ [features]
++default               = ["kem-xwing-crate"]
+ unsafe-test-functions = []
++# Exactly one of the following selects the KEM of the layer key.
++kem-xwing-crate        = ["dep:x-wing"]
++kem-rc                 = ["dep:ml-kem", "dep:sha3"]
++kem-xwing              = ["dep:x25519-dalek", "kem-rc"]
++kem-p384-mlkem768      = ["dep:p384", "kem-rc"]
++kem-p384-mlkem1024     = ["dep:p384", "kem-rc"]
++kem-aws                = ["dep:aws-lc-rs", "dep:sha3"]
++kem-aws-xwing          = ["kem-aws"]
++kem-aws-p384-mlkem768  = ["kem-aws"]
++kem-aws-p384-mlkem1024 = ["kem-aws"]
+ 
+ [[bench]]
+ harness = false
+ name    = "verify_public_header"
++
++[[bench]]
++harness = false
++name    = "layer"
+diff --git a/blend/message/benches/layer.rs b/blend/message/benches/layer.rs
+new file mode 100644
+index 00000000..6c77df3d
+--- /dev/null
++++ b/blend/message/benches/layer.rs
+@@ -0,0 +1,346 @@
++//! Blend message path with a KEM in the layer key.
++//!
++//! Run with `cargo bench -p logos-blockchain-blend-message --bench layer`, and
++//! select another candidate with `--no-default-features --features kem-...`.
++//!
++//! The fixture is a real three-layer message with a block-proposal-sized
++//! payload: genuine Ed25519 signatures, three genuine core-branch Proofs of
++//! Quota (one per one-time key) and the Proofs of Selection that follow from
++//! them. Proving happens once up front and is not measured.
++
++use std::sync::LazyLock;
++
++use lb_blend_crypto::{ZkHash, merkle::MerkleTree};
++use lb_blend_proofs::{
++    quota::{
++        KeyIndex, Quota, VerifiedProofOfQuota,
++        inputs::prove::{
++            PrivateInputs, PublicInputs,
++            private::ProofOfCoreQuotaInputs,
++            public::{CoreInputs, LeaderInputs, PowInputs},
++        },
++    },
++    selection::VerifiedProofOfSelection,
++};
++use lb_key_management_system_keys::keys::{UnsecuredEd25519Key, UnsecuredZkKey};
++use logos_blockchain_blend_message::{
++    PaddedPayloadBody, PayloadType,
++    crypto::{
++        kem::{self, KEM_CIPHERTEXT_SIZE, KEM_KEY_SIZE, KEM_NAME, KemPublicKey, KemSecretKey},
++        proofs::{PoQVerificationInputsMinusSigningKey, RealProofsVerifier},
++    },
++    encap::{
++        MessageLayout, ProofsVerifier as _,
++        decapsulated::DecapsulationOutput,
++        encapsulated::EncapsulatedMessage,
++        encapsulated_message_encoded_size,
++        validated::{
++            EncapsulatedMessageWithVerifiedPublicHeader,
++            RequiredProofOfSelectionVerificationInputs,
++        },
++    },
++    input::EncapsulationInput,
++};
++
++/// `ß_max` of the specification.
++const NUM_BLEND_LAYERS: usize = 3;
++/// The largest block proposal of an era that allows four uncles.
++const PAYLOAD_BODY_SIZE: u16 = 18_187;
++const QUOTA: Quota = Quota::new::<3>();
++const CORE_NODES: u64 = 8;
++/// The size of the node set the Proofs of Selection are checked against.
++const MEMBERSHIP_SIZE: u64 = 32;
++const SAMPLE_COUNT: u32 = 1000;
++/// Nodes no layer is addressed to. What a failed attempt costs depends on how
++/// far the wrongly decrypted header parses, so it is averaged over this many.
++const STRANGERS: usize = 256;
++
++fn full_width_value(seed: u64) -> ZkHash {
++    UnsecuredZkKey::new(ZkHash::from(seed))
++        .to_public_key()
++        .into_inner()
++}
++
++/// What a sender holds for one layer before it encapsulates.
++struct Layer {
++    signing_key: UnsecuredEd25519Key,
++    proof_of_quota: VerifiedProofOfQuota,
++    proof_of_selection: VerifiedProofOfSelection,
++    node_index: u64,
++    node_secret_key: KemSecretKey,
++    node_public_key: KemPublicKey,
++}
++
++struct Fixture {
++    layers: Vec<Layer>,
++    verifier: RealProofsVerifier,
++    /// Nodes no layer is addressed to.
++    strangers: Vec<KemSecretKey>,
++    /// The message as its sender releases it.
++    message: EncapsulatedMessage,
++    /// The message after the node of the outermost layer processed it.
++    after_first_hop: EncapsulatedMessage,
++    /// The message as the node of the innermost layer receives it.
++    last_hop: EncapsulatedMessage,
++}
++
++fn inputs(layers: &[Layer]) -> Vec<EncapsulationInput> {
++    layers
++        .iter()
++        .map(|layer| {
++            EncapsulationInput::new(
++                layer.signing_key.clone(),
++                &layer.node_public_key,
++                layer.proof_of_quota,
++                layer.proof_of_selection,
++            )
++        })
++        .collect()
++}
++
++fn encapsulate(layers: &[Layer]) -> EncapsulatedMessage {
++    EncapsulatedMessageWithVerifiedPublicHeader::try_new(
++        &inputs(layers),
++        PayloadType::BlockProposal,
++        PaddedPayloadBody::try_new(b"blend layer benchmark", PAYLOAD_BODY_SIZE)
++            .expect("body fits in the payload"),
++        NUM_BLEND_LAYERS,
++    )
++    .expect("fixture message is valid")
++    .into()
++}
++
++fn selection_inputs(layer: &Layer) -> RequiredProofOfSelectionVerificationInputs {
++    RequiredProofOfSelectionVerificationInputs {
++        expected_node_index: layer.node_index,
++        total_membership_size: MEMBERSHIP_SIZE,
++    }
++}
++
++static FIXTURE: LazyLock<Fixture> = LazyLock::new(|| {
++    let mut zk_keys: Vec<(UnsecuredZkKey, ZkHash)> = (1..=CORE_NODES)
++        .map(|seed| {
++            let secret_key = UnsecuredZkKey::new(ZkHash::from(seed));
++            let public_key = secret_key.to_public_key().into_inner();
++            (secret_key, public_key)
++        })
++        .collect();
++    let merkle_tree = MerkleTree::new(zk_keys.iter().map(|(_, pk)| *pk).collect())
++        .expect("fresh key set is non-empty, deduplicated and within capacity");
++    let (prover_secret_key, prover_public_key) = zk_keys.remove(0);
++    let core = CoreInputs {
++        quota: QUOTA,
++        zk_root: merkle_tree.root(),
++    };
++    let leader = LeaderInputs {
++        pol_epoch_nonce: full_width_value(1001),
++        pol_ledger_aged: full_width_value(1002),
++        message_quota: Quota::ONE,
++        lottery_0: full_width_value(1003),
++        lottery_1: full_width_value(1004),
++    };
++    let pow = PowInputs::disabled();
++
++    let key_indices = [
++        KeyIndex::new::<0>(),
++        KeyIndex::new::<1>(),
++        KeyIndex::new::<2>(),
++    ];
++    let layers: Vec<Layer> = key_indices
++        .into_iter()
++        .zip(1u8..)
++        .map(|(key_index, seed)| {
++            let signing_key = UnsecuredEd25519Key::from_bytes(&[seed; 32]);
++            let public_inputs = PublicInputs {
++                signing_key: *signing_key.public_key().as_inner(),
++                core,
++                leader,
++                pow,
++            };
++            let private_inputs = ProofOfCoreQuotaInputs {
++                core_sk: prover_secret_key.clone().into_inner(),
++                core_path_and_selectors: merkle_tree
++                    .get_proof_for_key(&prover_public_key)
++                    .expect("prover key is a member of the tree"),
++            };
++            let (proof_of_quota, selection_randomness) = VerifiedProofOfQuota::new(
++                &public_inputs,
++                PrivateInputs::new_proof_of_core_quota_inputs(key_index, private_inputs),
++            )
++            .expect("freshly generated witness is valid");
++            let proof_of_selection = VerifiedProofOfSelection::new(selection_randomness);
++            let node_index = proof_of_selection
++                .expected_index(usize::try_from(MEMBERSHIP_SIZE).unwrap())
++                .expect("membership is not empty") as u64;
++            let (node_secret_key, node_public_key) = kem::generate();
++            Layer {
++                signing_key,
++                proof_of_quota,
++                proof_of_selection,
++                node_index,
++                node_secret_key,
++                node_public_key,
++            }
++        })
++        .collect();
++
++    let verifier = RealProofsVerifier::new(PoQVerificationInputsMinusSigningKey { core, leader, pow });
++    let message = encapsulate(&layers);
++
++    // Walk the message through its three nodes, outermost layer first.
++    let mut hops = vec![message.clone()];
++    for layer in layers.iter().rev() {
++        let verified = hops
++            .last()
++            .unwrap()
++            .clone()
++            .verify_public_header(&verifier)
++            .expect("each hop carries a valid public header");
++        match verified
++            .decapsulate(&layer.node_secret_key, &selection_inputs(layer), &verifier)
++            .expect("each node decapsulates its layer")
++        {
++            DecapsulationOutput::Incompleted {
++                remaining_encapsulated_message,
++                ..
++            } => hops.push(*remaining_encapsulated_message),
++            DecapsulationOutput::Completed { .. } => {}
++        }
++    }
++    assert_eq!(hops.len(), NUM_BLEND_LAYERS, "three layers, three hops");
++
++    let layout = MessageLayout {
++        num_blend_layers: core::num::NonZeroU64::new(NUM_BLEND_LAYERS as u64).unwrap(),
++        payload_body_size: PAYLOAD_BODY_SIZE,
++    };
++    eprintln!(
++        "KEM: {KEM_NAME}\nencapsulation key {KEM_KEY_SIZE} B, ciphertext {KEM_CIPHERTEXT_SIZE} B, message {} B, {NUM_BLEND_LAYERS} layers",
++        encapsulated_message_encoded_size(layout)
++    );
++
++    Fixture {
++        after_first_hop: hops[1].clone(),
++        last_hop: hops[2].clone(),
++        message,
++        strangers: (0..STRANGERS).map(|_| kem::generate().0).collect(),
++        layers,
++        verifier,
++    }
++});
++
++fn main() {
++    divan::main();
++}
++
++fn verified(message: &EncapsulatedMessage) -> EncapsulatedMessageWithVerifiedPublicHeader {
++    EncapsulatedMessageWithVerifiedPublicHeader::from_message_unchecked(message.clone())
++}
++
++/// The sender: three encapsulations to three nodes and the message built from
++/// them. Proof generation is not included.
++#[divan::bench(sample_count = SAMPLE_COUNT, sample_size = 1)]
++fn sender_encapsulate_three_layers(bencher: divan::Bencher<'_, '_>) {
++    let fixture = &*FIXTURE;
++    bencher.bench(|| divan::black_box(encapsulate(&fixture.layers)));
++}
++
++/// Every node, every novel message: the signature and the Proof of Quota of
++/// the public header.
++#[divan::bench(sample_count = SAMPLE_COUNT, sample_size = 1)]
++fn relay_verify_public_header(bencher: divan::Bencher<'_, '_>) {
++    let fixture = &*FIXTURE;
++    bencher
++        .with_inputs(|| fixture.message.clone())
++        .bench_values(|message| divan::black_box(message.verify_public_header(&fixture.verifier)).unwrap());
++}
++
++/// Every node, every novel message it is not the receiver of: the attempt to
++/// decapsulate, which ends at the first field of the wrongly decrypted header
++/// that does not parse, or at the Proof of Selection.
++#[divan::bench(sample_count = 40, sample_size = 256)]
++fn node_decapsulate_not_the_receiver(bencher: divan::Bencher<'_, '_>) {
++    let fixture = &*FIXTURE;
++    let inputs = RequiredProofOfSelectionVerificationInputs {
++        expected_node_index: (fixture.layers[2].node_index + 1) % MEMBERSHIP_SIZE,
++        total_membership_size: MEMBERSHIP_SIZE,
++    };
++    let next = core::sync::atomic::AtomicUsize::new(0);
++    bencher
++        .with_inputs(|| {
++            let stranger =
++                next.fetch_add(1, core::sync::atomic::Ordering::Relaxed) % STRANGERS;
++            (verified(&fixture.message), stranger)
++        })
++        .bench_values(|(message, stranger)| {
++            assert!(
++                divan::black_box(message.decapsulate(
++                    &fixture.strangers[stranger],
++                    &inputs,
++                    &fixture.verifier
++                ))
++                .is_err()
++            );
++        });
++}
++
++/// The receiver of the outermost layer: the layer key, both key streams, the
++/// Proof of Selection, and the signature and Proof of Quota of the next header.
++#[divan::bench(sample_count = SAMPLE_COUNT, sample_size = 1)]
++fn node_decapsulate_receiver(bencher: divan::Bencher<'_, '_>) {
++    let fixture = &*FIXTURE;
++    let layer = &fixture.layers[2];
++    let inputs = selection_inputs(layer);
++    bencher
++        .with_inputs(|| verified(&fixture.message))
++        .bench_values(|message| {
++            divan::black_box(message.decapsulate(&layer.node_secret_key, &inputs, &fixture.verifier))
++                .unwrap()
++        });
++}
++
++/// The receiver of the innermost layer, which reveals the payload.
++#[divan::bench(sample_count = SAMPLE_COUNT, sample_size = 1)]
++fn node_decapsulate_receiver_last_layer(bencher: divan::Bencher<'_, '_>) {
++    let fixture = &*FIXTURE;
++    let layer = &fixture.layers[0];
++    let inputs = selection_inputs(layer);
++    bencher
++        .with_inputs(|| verified(&fixture.last_hop))
++        .bench_values(|message| {
++            divan::black_box(message.decapsulate(&layer.node_secret_key, &inputs, &fixture.verifier))
++                .unwrap()
++        });
++}
++
++/// The whole work of a node on a message addressed to it: the public header
++/// and the decapsulation.
++#[divan::bench(sample_count = SAMPLE_COUNT, sample_size = 1)]
++fn node_verify_and_decapsulate_receiver(bencher: divan::Bencher<'_, '_>) {
++    let fixture = &*FIXTURE;
++    let layer = &fixture.layers[1];
++    let inputs = selection_inputs(layer);
++    bencher
++        .with_inputs(|| fixture.after_first_hop.clone())
++        .bench_values(|message| {
++            let message = message.verify_public_header(&fixture.verifier).unwrap();
++            divan::black_box(message.decapsulate(&layer.node_secret_key, &inputs, &fixture.verifier))
++                .unwrap()
++        });
++}
++
++// KEM-ONLY-BEGIN
++/// The mechanism alone, in the build of the node: one encapsulation.
++#[divan::bench(sample_count = SAMPLE_COUNT, sample_size = 1)]
++fn kem_encapsulate(bencher: divan::Bencher<'_, '_>) {
++    let fixture = &*FIXTURE;
++    bencher.bench(|| divan::black_box(fixture.layers[0].node_public_key.encapsulate()));
++}
++
++/// The mechanism alone, in the build of the node: one decapsulation.
++#[divan::bench(sample_count = SAMPLE_COUNT, sample_size = 1)]
++fn kem_decapsulate(bencher: divan::Bencher<'_, '_>) {
++    let fixture = &*FIXTURE;
++    let (ciphertext, _) = fixture.layers[0].node_public_key.encapsulate();
++    bencher.bench(|| divan::black_box(fixture.layers[0].node_secret_key.decapsulate(&ciphertext.0)));
++}
++// KEM-ONLY-END
+diff --git a/blend/message/benches/verify_public_header.rs b/blend/message/benches/verify_public_header.rs
+index 808c17ae..010ebdb8 100644
+--- a/blend/message/benches/verify_public_header.rs
++++ b/blend/message/benches/verify_public_header.rs
+@@ -139,7 +139,7 @@ static FIXTURE: LazyLock<(EncapsulatedMessage, RealProofsVerifier)> = LazyLock::
+     // public-header verification, so an unchecked stand-in is enough.
+     let input = EncapsulationInput::new(
+         ephemeral_signing_key,
+-        &UnsecuredEd25519Key::from_bytes(&[9u8; 32]).public_key(),
++        &logos_blockchain_blend_message::crypto::kem::generate().1,
+         proof_of_quota,
+         VerifiedProofOfSelection::from_bytes_unchecked([0u8; PROOF_OF_SELECTION_SIZE]),
+     );
+diff --git a/blend/message/src/crypto/kem.rs b/blend/message/src/crypto/kem.rs
+new file mode 100644
+index 00000000..eec8bfcf
+--- /dev/null
++++ b/blend/message/src/crypto/kem.rs
+@@ -0,0 +1,435 @@
++//! The key encapsulation mechanism of the layer key.
++//!
++//! BENCHMARK BRANCH. One candidate is compiled in, selected by a cargo
++//! feature, because the ciphertext size is part of the blending header layout:
++//!
++//! - `kem-xwing-crate` (default): X-Wing as the `x-wing` crate ships it, with
++//!   the 32-byte decapsulation key expanded on every decapsulation.
++//! - `kem-xwing`, `kem-p384-mlkem768`, `kem-p384-mlkem1024`: one Diffie-Hellman
++//!   group and one ML-KEM parameter set from the `RustCrypto` crates, combined
++//!   as the CG framework of `draft-irtf-cfrg-concrete-hybrid-kems` does, with
++//!   the decapsulation key held expanded.
++//! - `kem-aws-xwing`, `kem-aws-p384-mlkem768`, `kem-aws-p384-mlkem1024`: the
++//!   same combinations with AWS-LC.
++#![allow(
++    clippy::allow_attributes_without_reason,
++    clippy::missing_panics_doc,
++    clippy::unwrap_used,
++    clippy::expect_used,
++    reason = "Benchmark-only code."
++)]
++
++use blake2::{
++    Blake2b,
++    digest::{Digest as _, consts::U32},
++};
++use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError, take};
++use lb_blend_crypto::cipher::Cipher;
++use lb_key_management_system_keys::keys::Ed25519PublicKey;
++use serde::{Deserialize, Serialize};
++use serde_with::serde_as;
++
++use crate::crypto::key_ext::SharedKeyExt;
++
++/// The size of the ciphertext of the compiled-in mechanism.
++pub const KEM_CIPHERTEXT_SIZE: usize = imp::CT;
++/// The size of the encapsulation key of the compiled-in mechanism.
++pub const KEM_KEY_SIZE: usize = imp::EK;
++/// The name of the compiled-in mechanism.
++pub const KEM_NAME: &str = imp::NAME;
++
++const LAYER_KEY_DOMAIN: &[u8] = b"BlendLayerKey";
++
++/// The shared key of a layer: the hash of the shared secret of the mechanism
++/// and of the one-time signing key of the layer.
++#[derive(Clone, PartialEq, Eq)]
++pub struct LayerKey([u8; 32]);
++
++impl LayerKey {
++    #[must_use]
++    pub fn derive(shared_secret: &[u8; 32], signing_key: &Ed25519PublicKey) -> Self {
++        let mut hasher = Blake2b::<U32>::new();
++        hasher.update(LAYER_KEY_DOMAIN);
++        hasher.update(shared_secret);
++        hasher.update(signing_key.as_bytes());
++        Self(hasher.finalize().into())
++    }
++
++    #[must_use]
++    pub const fn as_slice(&self) -> &[u8] {
++        &self.0
++    }
++}
++
++impl SharedKeyExt for LayerKey {
++    fn cipher(&self, domain: &[u8]) -> Cipher {
++        Cipher::new(domain, self.as_slice())
++    }
++}
++
++/// The ciphertext a blending header carries for the node of its layer.
++#[serde_as]
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++pub struct KemCiphertext(#[serde_as(as = "serde_with::Bytes")] pub [u8; KEM_CIPHERTEXT_SIZE]);
++
++impl BinaryEncode for KemCiphertext {
++    fn encoded_length(&self) -> usize {
++        KEM_CIPHERTEXT_SIZE
++    }
++
++    fn encode_into(&self, out: &mut Vec<u8>) {
++        out.extend_from_slice(&self.0);
++    }
++}
++
++impl BinaryDecode for KemCiphertext {
++    type Context = ();
++
++    fn decode<'input>(
++        input: &'input [u8],
++        (): &Self::Context,
++    ) -> Result<(&'input [u8], Self), DecodeError> {
++        let (bytes, remaining) = take::<Self>(input, KEM_CIPHERTEXT_SIZE)?;
++        Ok((
++            remaining,
++            Self(bytes.try_into().expect("Take guarantees the length")),
++        ))
++    }
++}
++
++/// The encapsulation key of a node, parsed and checked.
++pub struct KemPublicKey(imp::Ek);
++
++/// The decapsulation key of a node, in the form the node holds in memory.
++pub struct KemSecretKey(imp::Dk);
++
++/// Generates the key pair of a node.
++#[must_use]
++pub fn generate() -> (KemSecretKey, KemPublicKey) {
++    let (dk, ek) = imp::generate();
++    (KemSecretKey(dk), KemPublicKey(ek))
++}
++
++impl KemPublicKey {
++    /// Encapsulates a fresh shared secret to this key.
++    #[must_use]
++    pub fn encapsulate(&self) -> (KemCiphertext, [u8; 32]) {
++        let (ciphertext, shared_secret) = imp::encapsulate(&self.0);
++        (
++            KemCiphertext(
++                ciphertext
++                    .try_into()
++                    .expect("The mechanism produces KEM_CIPHERTEXT_SIZE bytes."),
++            ),
++            shared_secret,
++        )
++    }
++}
++
++impl KemSecretKey {
++    /// Returns a shared secret for every ciphertext.
++    #[must_use]
++    pub fn decapsulate(&self, ciphertext: &[u8]) -> [u8; 32] {
++        imp::decapsulate(&self.0, ciphertext)
++    }
++}
++
++#[cfg(feature = "kem-xwing-crate")]
++mod imp {
++    use rand::{SeedableRng as _, rand_core::UnwrapErr, rngs::SysRng};
++    use rand_chacha::ChaCha20Rng;
++    use x_wing::{Decapsulate as _, Decapsulator as _, Encapsulate as _};
++
++    pub const NAME: &str = "X25519 + ML-KEM-768 (X-Wing), x-wing crate";
++    pub const EK: usize = x_wing::ENCAPSULATION_KEY_SIZE;
++    pub const CT: usize = x_wing::CIPHERTEXT_SIZE;
++    pub type Dk = x_wing::DecapsulationKey;
++    pub type Ek = x_wing::EncapsulationKey;
++
++    pub fn generate() -> (Dk, Ek) {
++        let dk = Dk::from(lb_blend_crypto::random_sized_bytes::<32>());
++        let ek = dk.encapsulation_key().clone();
++        (dk, ek)
++    }
++
++    pub fn encapsulate(ek: &Ek) -> (Vec<u8>, [u8; 32]) {
++        let (ct, ss) = ek.encapsulate_with_rng(&mut ChaCha20Rng::from_rng(&mut UnwrapErr(SysRng)));
++        (ct.to_vec(), ss.into())
++    }
++
++    pub fn decapsulate(dk: &Dk, ct: &[u8]) -> [u8; 32] {
++        dk.decapsulate_slice(ct).expect("The ciphertext has the size of the mechanism.").into()
++    }
++}
++
++#[cfg(not(feature = "kem-xwing-crate"))]
++mod imp {
++    use sha3::{Digest as _, Sha3_256};
++
++    pub use self::select::{CT, EK, NAME};
++    use self::select::{G, LABEL, Q};
++
++    /// A Diffie-Hellman group. Public keys travel as bytes, so parsing and
++    /// validation are inside `dh`.
++    pub trait Group {
++        const ELEMENT: usize;
++        type Sk;
++        fn keygen() -> (Self::Sk, Vec<u8>);
++        fn dh(sk: &Self::Sk, pk: &[u8]) -> Vec<u8>;
++    }
++
++    /// A post-quantum KEM with its decapsulation key in expanded form.
++    pub trait Pq {
++        type Dk;
++        type Ek;
++        fn keygen() -> (Self::Dk, Self::Ek);
++        fn encaps(ek: &Self::Ek) -> (Vec<u8>, Vec<u8>);
++        fn decaps(dk: &Self::Dk, ct: &[u8]) -> Vec<u8>;
++    }
++
++    pub struct Dk {
++        pq: <Q as Pq>::Dk,
++        group: <G as Group>::Sk,
++        group_public: Vec<u8>,
++    }
++
++    pub struct Ek {
++        pq: <Q as Pq>::Ek,
++        group: Vec<u8>,
++    }
++
++    fn combine(ss_pq: &[u8], ss_t: &[u8], ct_t: &[u8], ek_t: &[u8]) -> [u8; 32] {
++        let mut hasher = Sha3_256::new();
++        hasher.update(ss_pq);
++        hasher.update(ss_t);
++        hasher.update(ct_t);
++        hasher.update(ek_t);
++        hasher.update(LABEL);
++        hasher.finalize().into()
++    }
++
++    pub fn generate() -> (Dk, Ek) {
++        let (pq_dk, pq_ek) = Q::keygen();
++        let (group_sk, group_pk) = G::keygen();
++        (
++            Dk {
++                pq: pq_dk,
++                group: group_sk,
++                group_public: group_pk.clone(),
++            },
++            Ek {
++                pq: pq_ek,
++                group: group_pk,
++            },
++        )
++    }
++
++    pub fn encapsulate(ek: &Ek) -> (Vec<u8>, [u8; 32]) {
++        let (mut ct, ss_pq) = Q::encaps(&ek.pq);
++        let (ephemeral, ct_t) = G::keygen();
++        let ss_t = G::dh(&ephemeral, &ek.group);
++        let ss = combine(&ss_pq, &ss_t, &ct_t, &ek.group);
++        ct.extend_from_slice(&ct_t);
++        (ct, ss)
++    }
++
++    pub fn decapsulate(dk: &Dk, ct: &[u8]) -> [u8; 32] {
++        let (ct_pq, ct_t) = ct.split_at(ct.len() - G::ELEMENT);
++        let ss_pq = Q::decaps(&dk.pq, ct_pq);
++        let ss_t = G::dh(&dk.group, ct_t);
++        combine(&ss_pq, &ss_t, ct_t, &dk.group_public)
++    }
++
++    #[cfg(feature = "kem-rc")]
++    mod rc {
++        use ml_kem::kem::{Decapsulate as _, Encapsulate as _, Kem};
++        use rand::{SeedableRng as _, rand_core::UnwrapErr, rngs::SysRng};
++        use rand_chacha::ChaCha20Rng;
++
++        use super::{Group, Pq};
++
++        fn rng() -> ChaCha20Rng {
++            ChaCha20Rng::from_rng(&mut UnwrapErr(SysRng))
++        }
++
++        #[cfg(feature = "kem-xwing")]
++        pub struct X25519;
++        #[cfg(feature = "kem-xwing")]
++        impl Group for X25519 {
++            const ELEMENT: usize = 32;
++            type Sk = x25519_dalek::StaticSecret;
++            fn keygen() -> (Self::Sk, Vec<u8>) {
++                let sk = x25519_dalek::StaticSecret::random_from_rng(&mut rng());
++                let pk = x25519_dalek::PublicKey::from(&sk);
++                (sk, pk.as_bytes().to_vec())
++            }
++            fn dh(sk: &Self::Sk, pk: &[u8]) -> Vec<u8> {
++                let pk: [u8; 32] = pk.try_into().unwrap();
++                sk.diffie_hellman(&x25519_dalek::PublicKey::from(pk))
++                    .as_bytes()
++                    .to_vec()
++            }
++        }
++
++        #[cfg(any(feature = "kem-p384-mlkem768", feature = "kem-p384-mlkem1024"))]
++        pub struct P384;
++        #[cfg(any(feature = "kem-p384-mlkem768", feature = "kem-p384-mlkem1024"))]
++        impl Group for P384 {
++            const ELEMENT: usize = 97;
++            type Sk = p384::SecretKey;
++            fn keygen() -> (Self::Sk, Vec<u8>) {
++                let sk = <p384::SecretKey as p384::elliptic_curve::Generate>::generate_from_rng(
++                    &mut rng(),
++                );
++                let pk = p384::elliptic_curve::sec1::ToSec1Point::to_sec1_point(
++                    &sk.public_key(),
++                    false,
++                )
++                .as_bytes()
++                .to_vec();
++                (sk, pk)
++            }
++            fn dh(sk: &Self::Sk, pk: &[u8]) -> Vec<u8> {
++                let pk = p384::PublicKey::from_sec1_bytes(pk).unwrap();
++                p384::ecdh::diffie_hellman(sk.to_nonzero_scalar(), pk.as_affine())
++                    .raw_secret_bytes()
++                    .to_vec()
++            }
++        }
++
++        macro_rules! mlkem {
++            ($T:ident, $K:ty) => {
++                pub struct $T;
++                impl Pq for $T {
++                    type Dk = ml_kem::DecapsulationKey<$K>;
++                    type Ek = ml_kem::EncapsulationKey<$K>;
++                    fn keygen() -> (Self::Dk, Self::Ek) {
++                        <$K>::generate_keypair_from_rng(&mut rng())
++                    }
++                    fn encaps(ek: &Self::Ek) -> (Vec<u8>, Vec<u8>) {
++                        let (ct, ss) = ek.encapsulate_with_rng(&mut rng());
++                        (ct.to_vec(), ss.to_vec())
++                    }
++                    fn decaps(dk: &Self::Dk, ct: &[u8]) -> Vec<u8> {
++                        dk.decapsulate_slice(ct).unwrap().to_vec()
++                    }
++                }
++            };
++        }
++        #[cfg(any(feature = "kem-xwing", feature = "kem-p384-mlkem768"))]
++        mlkem!(MlKem768, ml_kem::MlKem768);
++        #[cfg(feature = "kem-p384-mlkem1024")]
++        mlkem!(MlKem1024, ml_kem::MlKem1024);
++    }
++
++    #[cfg(feature = "kem-aws")]
++    mod aws {
++        use aws_lc_rs::{agreement, kem};
++
++        use super::{Group, Pq};
++
++        macro_rules! group {
++            ($T:ident, $alg:expr, $element:expr) => {
++                pub struct $T;
++                impl Group for $T {
++                    const ELEMENT: usize = $element;
++                    type Sk = agreement::PrivateKey;
++                    fn keygen() -> (Self::Sk, Vec<u8>) {
++                        let sk = agreement::PrivateKey::generate(&$alg).unwrap();
++                        let pk = sk.compute_public_key().unwrap().as_ref().to_vec();
++                        (sk, pk)
++                    }
++                    fn dh(sk: &Self::Sk, pk: &[u8]) -> Vec<u8> {
++                        let pk = agreement::UnparsedPublicKey::new(&$alg, pk);
++                        agreement::agree(sk, pk, (), |ss| Ok(ss.to_vec())).unwrap()
++                    }
++                }
++            };
++        }
++        #[cfg(feature = "kem-aws-xwing")]
++        group!(X25519, agreement::X25519, 32);
++        #[cfg(any(feature = "kem-aws-p384-mlkem768", feature = "kem-aws-p384-mlkem1024"))]
++        group!(P384, agreement::ECDH_P384, 97);
++
++        macro_rules! mlkem {
++            ($T:ident, $alg:expr) => {
++                pub struct $T;
++                impl Pq for $T {
++                    type Dk = kem::DecapsulationKey<kem::AlgorithmId>;
++                    type Ek = kem::EncapsulationKey<kem::AlgorithmId>;
++                    fn keygen() -> (Self::Dk, Self::Ek) {
++                        let dk = kem::DecapsulationKey::generate(&$alg).unwrap();
++                        let ek = dk.encapsulation_key().unwrap();
++                        (dk, ek)
++                    }
++                    fn encaps(ek: &Self::Ek) -> (Vec<u8>, Vec<u8>) {
++                        let (ct, ss) = ek.encapsulate().unwrap();
++                        (ct.as_ref().to_vec(), ss.as_ref().to_vec())
++                    }
++                    fn decaps(dk: &Self::Dk, ct: &[u8]) -> Vec<u8> {
++                        dk.decapsulate(ct.into()).unwrap().as_ref().to_vec()
++                    }
++                }
++            };
++        }
++        #[cfg(any(feature = "kem-aws-xwing", feature = "kem-aws-p384-mlkem768"))]
++        mlkem!(MlKem768, kem::ML_KEM_768);
++        #[cfg(feature = "kem-aws-p384-mlkem1024")]
++        mlkem!(MlKem1024, kem::ML_KEM_1024);
++    }
++
++    #[cfg(feature = "kem-xwing")]
++    mod select {
++        pub const NAME: &str = "X25519 + ML-KEM-768 (X-Wing), RustCrypto";
++        pub const LABEL: &[u8] = br"\.//^\";
++        pub const EK: usize = 1184 + 32;
++        pub const CT: usize = 1088 + 32;
++        pub type G = super::rc::X25519;
++        pub type Q = super::rc::MlKem768;
++    }
++    #[cfg(feature = "kem-p384-mlkem768")]
++    mod select {
++        pub const NAME: &str = "P-384 + ML-KEM-768, RustCrypto";
++        pub const LABEL: &[u8] = b"MLKEM768-P384";
++        pub const EK: usize = 1184 + 97;
++        pub const CT: usize = 1088 + 97;
++        pub type G = super::rc::P384;
++        pub type Q = super::rc::MlKem768;
++    }
++    #[cfg(feature = "kem-p384-mlkem1024")]
++    mod select {
++        pub const NAME: &str = "P-384 + ML-KEM-1024 (MLKEM1024-P384), RustCrypto";
++        pub const LABEL: &[u8] = b"MLKEM1024-P384";
++        pub const EK: usize = 1568 + 97;
++        pub const CT: usize = 1568 + 97;
++        pub type G = super::rc::P384;
++        pub type Q = super::rc::MlKem1024;
++    }
++    #[cfg(feature = "kem-aws-xwing")]
++    mod select {
++        pub const NAME: &str = "X25519 + ML-KEM-768 (X-Wing), AWS-LC";
++        pub const LABEL: &[u8] = br"\.//^\";
++        pub const EK: usize = 1184 + 32;
++        pub const CT: usize = 1088 + 32;
++        pub type G = super::aws::X25519;
++        pub type Q = super::aws::MlKem768;
++    }
++    #[cfg(feature = "kem-aws-p384-mlkem768")]
++    mod select {
++        pub const NAME: &str = "P-384 + ML-KEM-768, AWS-LC";
++        pub const LABEL: &[u8] = b"MLKEM768-P384";
++        pub const EK: usize = 1184 + 97;
++        pub const CT: usize = 1088 + 97;
++        pub type G = super::aws::P384;
++        pub type Q = super::aws::MlKem768;
++    }
++    #[cfg(feature = "kem-aws-p384-mlkem1024")]
++    mod select {
++        pub const NAME: &str = "P-384 + ML-KEM-1024 (MLKEM1024-P384), AWS-LC";
++        pub const LABEL: &[u8] = b"MLKEM1024-P384";
++        pub const EK: usize = 1568 + 97;
++        pub const CT: usize = 1568 + 97;
++        pub type G = super::aws::P384;
++        pub type Q = super::aws::MlKem1024;
++    }
++}
+diff --git a/blend/message/src/crypto/mod.rs b/blend/message/src/crypto/mod.rs
+index c5f86c26..744bfb80 100644
+--- a/blend/message/src/crypto/mod.rs
++++ b/blend/message/src/crypto/mod.rs
+@@ -1,3 +1,4 @@
+ pub mod domains;
++pub mod kem;
+ pub mod key_ext;
+ pub mod proofs;
+diff --git a/blend/message/src/encap/encapsulated.rs b/blend/message/src/encap/encapsulated.rs
+index 7c6ed982..3fc59f5d 100644
+--- a/blend/message/src/encap/encapsulated.rs
++++ b/blend/message/src/encap/encapsulated.rs
+@@ -9,7 +9,7 @@ use lb_blend_proofs::{
+     selection::{self, VerifiedProofOfSelection, inputs::VerifyInputs},
+ };
+ use lb_key_management_system_keys::keys::{
+-    Ed25519PublicKey, Ed25519Signature, SharedKey, UnsecuredEd25519Key,
++    Ed25519PublicKey, Ed25519Signature, UnsecuredEd25519Key,
+ };
+ use lb_log_targets::blend;
+ use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+@@ -17,7 +17,11 @@ use serde_with::{DeserializeAs as _, serde_as};
+ 
+ use crate::{
+     Error, PayloadType,
+-    crypto::{domains, key_ext::SharedKeyExt as _},
++    crypto::{
++        domains,
++        kem::{KEM_CIPHERTEXT_SIZE, KemCiphertext, LayerKey as SharedKey},
++        key_ext::SharedKeyExt as _,
++    },
+     encap::{
+         MessageLayout, ProofsVerifier,
+         decapsulated::{PartDecapsulationOutput, PrivateHeaderDecapsulationOutput},
+@@ -177,6 +181,7 @@ impl EncapsulatedPart {
+         signing_key: &UnsecuredEd25519Key,
+         proof_of_quota: &VerifiedProofOfQuota,
+         proof_of_selection: VerifiedProofOfSelection,
++        kem_ciphertext: &KemCiphertext,
+         is_last: bool,
+     ) -> Self {
+         // Compute the signature of the current encapsulated part.
+@@ -189,6 +194,7 @@ impl EncapsulatedPart {
+             proof_of_quota,
+             signature,
+             proof_of_selection,
++            kem_ciphertext,
+             is_last,
+         );
+ 
+@@ -259,6 +265,16 @@ impl EncapsulatedPart {
+         }
+     }
+ 
++    /// The ciphertext of the current layer: the last bytes of the first
++    /// blending header, which the key stream of the layer leaves as they are.
++    pub(super) fn kem_ciphertext(&self) -> Result<&[u8], Error> {
++        self.private_header
++            .0
++            .first()
++            .map(EncapsulatedBlendingHeader::kem_ciphertext)
++            .ok_or(Error::EmptyEncapsulationInputs)
++    }
++
+     /// Signs the encapsulated part using the provided key.
+     pub(crate) fn sign(&self, key: &UnsecuredEd25519Key) -> Ed25519Signature {
+         key.sign_payload(&signing_body(&self.private_header, &self.payload))
+@@ -437,6 +453,7 @@ impl EncapsulatedPrivateHeader {
+         proof_of_quota: &VerifiedProofOfQuota,
+         signature: Ed25519Signature,
+         proof_of_selection: VerifiedProofOfSelection,
++        kem_ciphertext: &KemCiphertext,
+         is_last: bool,
+     ) -> Self {
+         // Shift blending headers by one rightward.
+@@ -452,12 +469,18 @@ impl EncapsulatedPrivateHeader {
+             signature,
+             proof_of_selection: *proof_of_selection.as_ref(),
+             is_last,
++            kem_ciphertext: kem_ciphertext.clone(),
+         }));
+ 
+-        // Encrypt all blending headers
+-        self.0.iter_mut().for_each(|header| {
++        // Encrypt all blending headers. The ciphertext of the first one stays
++        // readable: the node of this layer derives the key from it.
++        self.0.iter_mut().enumerate().for_each(|(position, header)| {
+             let mut header_cipher = shared_key.cipher(domains::HEADER);
+-            header.encapsulate(&mut header_cipher);
++            if position == 0 {
++                header.encapsulate_before_kem_ciphertext(&mut header_cipher);
++            } else {
++                header.encapsulate(&mut header_cipher);
++            }
+         });
+ 
+         self
+@@ -478,10 +501,15 @@ impl EncapsulatedPrivateHeader {
+             return Err(Error::EmptyEncapsulationInputs);
+         }
+ 
+-        // Decrypt all blending headers
+-        self.0.iter_mut().for_each(|header| {
++        // Decrypt all blending headers. The ciphertext of the first one was
++        // not encrypted by this layer.
++        self.0.iter_mut().enumerate().for_each(|(position, header)| {
+             let mut header_cipher = key.cipher(domains::HEADER);
+-            header.decapsulate(&mut header_cipher);
++            if position == 0 {
++                header.encapsulate_before_kem_ciphertext(&mut header_cipher);
++            } else {
++                header.decapsulate(&mut header_cipher);
++            }
+         });
+ 
+         // Check if the first blending header which was correctly decrypted
+@@ -490,6 +518,7 @@ impl EncapsulatedPrivateHeader {
+         // badly decrypted and verification will fail.
+         let BlendingHeader {
+             is_last,
++            kem_ciphertext: _,
+             proof_of_quota,
+             proof_of_selection,
+             signature,
+@@ -643,6 +672,17 @@ impl EncapsulatedBlendingHeader {
+         cipher.encrypt(&mut self.0[..]);
+     }
+ 
++    /// Add or remove the layer of the node this header is for, which leaves
++    /// the ciphertext as it is.
++    fn encapsulate_before_kem_ciphertext(&mut self, cipher: &mut Cipher) {
++        cipher.encrypt(&mut self.0[..BLENDING_HEADER_ENCODED_SIZE - KEM_CIPHERTEXT_SIZE]);
++    }
++
++    /// The ciphertext field, the last bytes of the header.
++    fn kem_ciphertext(&self) -> &[u8] {
++        &self.0[BLENDING_HEADER_ENCODED_SIZE - KEM_CIPHERTEXT_SIZE..]
++    }
++
+     /// Remove a layer of encapsulation.
+     fn decapsulate(&mut self, cipher: &mut Cipher) {
+         cipher.decrypt(&mut self.0[..]);
+diff --git a/blend/message/src/encap/mod.rs b/blend/message/src/encap/mod.rs
+index c4c62696..d9556a06 100644
+--- a/blend/message/src/encap/mod.rs
++++ b/blend/message/src/encap/mod.rs
+@@ -102,10 +102,9 @@ mod encoded_size_tests {
+     const PAYLOAD_BODY_SIZE: u16 = 64;
+ 
+     fn encapsulated_message(layers: usize, payload_body: &[u8]) -> EncapsulatedMessage {
+-        let recipient = UnsecuredEd25519Key::from_bytes(&[1u8; 32]);
+         let input = EncapsulationInput::new(
+             UnsecuredEd25519Key::generate_with_chacha_rng(),
+-            &recipient.public_key(),
++            &crate::crypto::kem::generate().1,
+             VerifiedProofOfQuota::from_bytes_unchecked([0; PROOF_OF_QUOTA_SIZE]),
+             VerifiedProofOfSelection::from_bytes_unchecked([0; PROOF_OF_SELECTION_SIZE]),
+         );
+diff --git a/blend/message/src/encap/tests.rs b/blend/message/src/encap/tests.rs
+index e6a90ec8..2a1a0934 100644
+--- a/blend/message/src/encap/tests.rs
++++ b/blend/message/src/encap/tests.rs
+@@ -9,9 +9,11 @@ use lb_blend_proofs::{
+     selection::{ProofOfSelection, VerifiedProofOfSelection, inputs::VerifyInputs},
+ };
+ use lb_key_management_system_keys::keys::{
+-    Ed25519PublicKey, Ed25519Signature, UnsecuredEd25519Key, X25519PrivateKey,
++    Ed25519PublicKey, Ed25519Signature, UnsecuredEd25519Key,
+ };
+ 
++use crate::crypto::kem::KemSecretKey;
++
+ use crate::{
+     Error, PaddedPayloadBody, PayloadType,
+     crypto::{key_ext::Ed25519SecretKeyExt as _, proofs::PoQVerificationInputsMinusSigningKey},
+@@ -531,7 +533,7 @@ fn decapsulate_empty_private_headers_returns_error() {
+     };
+     let result = msg.decapsulate(
+         // Dummy private key
+-        &[0; _].into(),
++        &crate::crypto::kem::generate().0,
+         &RequiredProofOfSelectionVerificationInputs::default(),
+         &NeverFailingProofsVerifier,
+     );
+@@ -619,27 +621,21 @@ fn try_new_fully_encapsulated(
+     )
+ }
+ 
+-fn generate_inputs(cnt: usize) -> (Vec<EncapsulationInput>, Vec<X25519PrivateKey>) {
+-    let recipient_signing_keys =
+-        core::iter::repeat_with(UnsecuredEd25519Key::generate_with_chacha_rng)
++fn generate_inputs(cnt: usize) -> (Vec<EncapsulationInput>, Vec<KemSecretKey>) {
++    let (recipient_secret_keys, recipient_kem_keys): (Vec<_>, Vec<_>) =
++        core::iter::repeat_with(crate::crypto::kem::generate)
+             .take(cnt)
+-            .collect::<Vec<_>>();
+-    let inputs = recipient_signing_keys
++            .unzip();
++    let inputs = recipient_kem_keys
+         .iter()
+-        .map(|recipient_signing_key| {
++        .map(|recipient_kem_key| {
+             EncapsulationInput::new(
+                 UnsecuredEd25519Key::generate_with_chacha_rng(),
+-                &recipient_signing_key.public_key(),
++                recipient_kem_key,
+                 VerifiedProofOfQuota::from_bytes_unchecked([0; _]),
+                 VerifiedProofOfSelection::from_bytes_unchecked([0; _]),
+             )
+         })
+         .collect::<Vec<_>>();
+-    (
+-        inputs,
+-        recipient_signing_keys
+-            .iter()
+-            .map(UnsecuredEd25519Key::derive_x25519)
+-            .collect(),
+-    )
++    (inputs, recipient_secret_keys)
+ }
+diff --git a/blend/message/src/encap/validated.rs b/blend/message/src/encap/validated.rs
+index d6355013..cfb2baee 100644
+--- a/blend/message/src/encap/validated.rs
++++ b/blend/message/src/encap/validated.rs
+@@ -5,14 +5,15 @@ use lb_blend_proofs::{
+     quota::{self, VerifiedProofOfQuota},
+     selection::inputs::VerifyInputs,
+ };
+-use lb_key_management_system_keys::keys::{
+-    Ed25519PublicKey, UnsecuredEd25519Key, X25519PrivateKey,
+-};
++use lb_key_management_system_keys::keys::{Ed25519PublicKey, UnsecuredEd25519Key};
+ use serde::{Deserialize, Serialize};
+ 
+ use crate::{
+     Error, MessageIdentifier, PaddedPayloadBody, PayloadType,
+-    crypto::key_ext::Ed25519SecretKeyExt as _,
++    crypto::{
++        kem::{KemSecretKey, LayerKey},
++        key_ext::Ed25519SecretKeyExt as _,
++    },
+     encap::{
+         ProofsVerifier,
+         decapsulated::{DecapsulatedMessage, DecapsulationOutput, PartDecapsulationOutput},
+@@ -168,6 +169,7 @@ impl EncapsulatedMessageWithVerifiedPublicHeader {
+                         &signing_key,
+                         &proof_of_quota,
+                         *input.proof_of_selection(),
++                        input.kem_ciphertext(),
+                         i == 0,
+                     ),
+                     input.ephemeral_signing_key().clone(),
+@@ -228,7 +230,7 @@ impl EncapsulatedMessageWithVerifiedPublicHeader {
+     /// [`Error::ProofOfSelectionVerificationFailed`] will be returned.
+     pub fn decapsulate<Verifier>(
+         self,
+-        private_key: &X25519PrivateKey,
++        private_key: &KemSecretKey,
+         RequiredProofOfSelectionVerificationInputs {
+             expected_node_index,
+             total_membership_size,
+@@ -241,8 +243,9 @@ impl EncapsulatedMessageWithVerifiedPublicHeader {
+         let (validated_public_header, encapsulated_part) = self.into_components();
+         let (signing_key, verified_proof_of_quota, _) = validated_public_header.into_components();
+ 
+-        // Derive the shared key.
+-        let shared_key = private_key.derive_shared_key(&signing_key.derive_x25519());
++        // Derive the shared key from the ciphertext of this layer.
++        let shared_secret = private_key.decapsulate(encapsulated_part.kem_ciphertext()?);
++        let shared_key = LayerKey::derive(&shared_secret, &signing_key);
+ 
+         // Decapsulate the encapsulated part.
+         match encapsulated_part.decapsulate(
+diff --git a/blend/message/src/fixtures/mod.rs b/blend/message/src/fixtures/mod.rs
+index 67fc79d5..541dc809 100644
+--- a/blend/message/src/fixtures/mod.rs
++++ b/blend/message/src/fixtures/mod.rs
+@@ -11,6 +11,7 @@ use lb_key_management_system_keys::keys::{
+ 
+ use crate::{
+     PaddedPayloadBody, PayloadType,
++    crypto::kem::{self, KEM_CIPHERTEXT_SIZE, KemCiphertext},
+     encap::{
+         encapsulated::{
+             EncapsulatedBlendingHeader, EncapsulatedMessage, EncapsulatedPart, EncapsulatedPayload,
+@@ -89,13 +90,20 @@ codec_fixtures!(
+ 
+ // -- Headers ---------------------------------------------------------------
+ 
++// Benchmark branch: the fixtures of the headers and of the messages are the
++// byte snapshots of the layout without a ciphertext and are not regenerated.
++codec_fixtures!(
++    KemCiphertext,
++    Self([5; KEM_CIPHERTEXT_SIZE]) => &"05".repeat(KEM_CIPHERTEXT_SIZE)
++);
++
+ codec_fixtures!(
+     EncapsulatedPrivateHeader,
+     context = core::num::NonZeroU64::new(1).unwrap(),
+     Self::try_initialize(
+         &[EncapsulationInput::new(
+             UnsecuredEd25519Key::from_bytes(&[1u8; 32]),
+-            &UnsecuredEd25519Key::from_bytes(&[2u8; 32]).public_key(),
++            &kem::generate().1,
+             VerifiedProofOfQuota::from_bytes_unchecked([0u8; PROOF_OF_QUOTA_SIZE]),
+             VerifiedProofOfSelection::from_bytes_unchecked([0u8; PROOF_OF_SELECTION_SIZE]),
+         )], 1
+@@ -119,6 +127,7 @@ codec_fixtures!(
+         )
+         .into_inner(),
+         is_last: false,
++        kem_ciphertext: KemCiphertext([5; KEM_CIPHERTEXT_SIZE]),
+     } => "01010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020203030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303040404040404040404040404040404040404040404040404040404040404040400"
+ );
+ 
+@@ -165,10 +174,9 @@ codec_fixtures!(
+ // single-layer encapsulation built by [`wire_fixture_message`].
+ 
+ fn wire_fixture_message() -> EncapsulatedMessageWithVerifiedPublicHeader {
+-    let recipient_signing_key = UnsecuredEd25519Key::from_bytes(&[1u8; 32]);
+     let inputs = [EncapsulationInput::new(
+         UnsecuredEd25519Key::from_bytes(&[2u8; 32]),
+-        &recipient_signing_key.public_key(),
++        &kem::generate().1,
+         VerifiedProofOfQuota::from_bytes_unchecked([0u8; PROOF_OF_QUOTA_SIZE]),
+         VerifiedProofOfSelection::from_bytes_unchecked([0u8; PROOF_OF_SELECTION_SIZE]),
+     )];
+@@ -195,6 +203,7 @@ fn wire_fixture_message() -> EncapsulatedMessageWithVerifiedPublicHeader {
+                     &signing_key,
+                     &proof_of_quota,
+                     *input.proof_of_selection(),
++                    input.kem_ciphertext(),
+                     i == 0,
+                 ),
+                 input.ephemeral_signing_key().clone(),
+diff --git a/blend/message/src/input.rs b/blend/message/src/input.rs
+index 1ed19b31..4cdd0117 100644
+--- a/blend/message/src/input.rs
++++ b/blend/message/src/input.rs
+@@ -1,14 +1,17 @@
+ use lb_blend_proofs::{quota::VerifiedProofOfQuota, selection::VerifiedProofOfSelection};
+-use lb_key_management_system_keys::keys::{Ed25519PublicKey, SharedKey, UnsecuredEd25519Key};
++use lb_key_management_system_keys::keys::UnsecuredEd25519Key;
++
++use crate::crypto::kem::{KemCiphertext, KemPublicKey, LayerKey};
+ 
+ /// Input for a single encapsulation,
+ pub struct EncapsulationInput {
+     /// An ephemeral signing key (ESK) generated by the encapsulating node.
+     ephemeral_signing_key: UnsecuredEd25519Key,
+-    /// A shared key derived from the ephemeral encryption key and
+-    /// the selected blend node's non-ephemeral encryption key.
+-    /// Encryption keys are derived from the signing keys.
+-    shared_key: SharedKey,
++    /// The shared key of the layer, derived from an encapsulation to the KEM
++    /// key of the selected blend node and from the ephemeral signing key.
++    shared_key: LayerKey,
++    /// The ciphertext the selected blend node derives the shared key from.
++    kem_ciphertext: KemCiphertext,
+     /// A proof of quota for the encapsulation.
+     proof_of_quota: VerifiedProofOfQuota,
+     /// A proof of selection of the selected blend node.
+@@ -18,21 +21,20 @@ pub struct EncapsulationInput {
+ impl EncapsulationInput {
+     /// Creates a new [`EncapsulationInput`]
+     ///
+-    /// To derive the shared key, the `signing_key` and `blend_node_signing_key`
+-    /// are converted into encryptions keys.
++    /// The shared key is derived from an encapsulation to `blend_node_kem_key`.
+     #[must_use]
+     pub fn new(
+         ephemeral_signing_key: UnsecuredEd25519Key,
+-        blend_node_signing_key: &Ed25519PublicKey,
++        blend_node_kem_key: &KemPublicKey,
+         proof_of_quota: VerifiedProofOfQuota,
+         proof_of_selection: VerifiedProofOfSelection,
+     ) -> Self {
+-        let ephemeral_encryption_key = ephemeral_signing_key
+-            .derive_x25519()
+-            .derive_shared_key(&blend_node_signing_key.derive_x25519());
++        let (kem_ciphertext, shared_secret) = blend_node_kem_key.encapsulate();
++        let shared_key = LayerKey::derive(&shared_secret, &ephemeral_signing_key.public_key());
+         Self {
+             ephemeral_signing_key,
+-            shared_key: ephemeral_encryption_key,
++            shared_key,
++            kem_ciphertext,
+             proof_of_quota,
+             proof_of_selection,
+         }
+@@ -44,10 +46,15 @@ impl EncapsulationInput {
+     }
+ 
+     #[must_use]
+-    pub const fn ephemeral_encryption_key(&self) -> &SharedKey {
++    pub const fn ephemeral_encryption_key(&self) -> &LayerKey {
+         &self.shared_key
+     }
+ 
++    #[must_use]
++    pub const fn kem_ciphertext(&self) -> &KemCiphertext {
++        &self.kem_ciphertext
++    }
++
+     #[must_use]
+     pub const fn proof_of_quota(&self) -> &VerifiedProofOfQuota {
+         &self.proof_of_quota
+diff --git a/blend/message/src/message/blending_header.rs b/blend/message/src/message/blending_header.rs
+index 7b53a5cc..fa1468db 100644
+--- a/blend/message/src/message/blending_header.rs
++++ b/blend/message/src/message/blending_header.rs
+@@ -10,7 +10,10 @@ use lb_key_management_system_keys::keys::{
+ };
+ use serde::{Deserialize, Serialize};
+ 
+-use crate::crypto::domains;
++use crate::crypto::{
++    domains,
++    kem::{KEM_CIPHERTEXT_SIZE, KemCiphertext},
++};
+ 
+ /// A blending header that is fully decapsulated.
+ /// This must be encapsulated when being sent to the blend network.
+@@ -21,6 +24,7 @@ pub struct BlendingHeader {
+     pub signature: Ed25519Signature,
+     pub proof_of_selection: ProofOfSelection,
+     pub is_last: bool,
++    pub kem_ciphertext: KemCiphertext,
+ }
+ 
+ impl BlendingHeader {
+@@ -45,6 +49,10 @@ impl BlendingHeader {
+             domains::INITIALIZATION,
+             &concat(key, &[4]),
+         );
++        let r5 = pseudo_random_sized_bytes::<KEM_CIPHERTEXT_SIZE>(
++            domains::INITIALIZATION,
++            &concat(key, &[5]),
++        );
+         Self {
+             // Unlike the spec, derive a private key from random bytes
+             // and then derive the public key from it
+@@ -55,6 +63,7 @@ impl BlendingHeader {
+             signature: Ed25519Signature::from_bytes(&r3),
+             proof_of_selection: VerifiedProofOfSelection::from_bytes_unchecked(r4).into_inner(),
+             is_last: false,
++            kem_ciphertext: KemCiphertext(r5),
+         }
+     }
+ }
+@@ -74,4 +83,6 @@ pub const BLENDING_HEADER_ENCODED_SIZE: usize = ED25519_PUBLIC_KEY_SIZE
+     .checked_add(PROOF_OF_SELECTION_SIZE)
+     .unwrap()
+     .checked_add(size_of::<bool>())
++    .unwrap()
++    .checked_add(KEM_CIPHERTEXT_SIZE)
+     .unwrap();
